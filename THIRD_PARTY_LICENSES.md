@@ -8,7 +8,7 @@ Open the Psyche page in iOS Settings and select **Open Source Licenses**. The [p
 
 ## Project lineage
 
-Psyche builds on [OpenMinis](https://github.com/OpenMinis/OpenMinis) ([GPL-3.0](LICENSE)). The [initial import](https://github.com/54zhien/Psyche/commit/ff532b97) records the starting tree in the original repository. The exact upstream import revision was not recorded. Psyche changes include the iOS interface, Bot and room coordination, provider configuration and persistence. See the [history](https://github.com/imnotzhien/Psyche/commits/main/) for changes.
+Psyche builds on [OpenMinis](https://github.com/OpenMinis/OpenMinis) ([GPL-3.0](LICENSE)). The original Psyche repository recorded the initial import in commit `ff532b97f63cc14659af6c4de066d6c718b4e134`. The exact upstream import revision was not recorded. Psyche changes include the iOS interface, Bot and room coordination, provider configuration and persistence. See the [history](https://github.com/imnotzhien/Psyche/commits/main/) for changes.
 
 ## Artwork and motion
 
@@ -72,7 +72,7 @@ Parts of Psyche's multi-bot runtime are adapted from open-source projects (sourc
 | [OpenMausBot](https://github.com/milind-soni/OpenMausBot) — Copyright 2026 Milind Soni and OpenMausBot contributors | **Apache-2.0** (including its `NOTICE` attributions) | `src/ios/Agent/Bots/` (bot models, room engine, handoff ledger/coordinator, prompt builder, thread tools, compaction summary, context rebuild, main-thread runtime) and related chat-runtime integration |
 | [OpenBot](https://github.com/CopilotKit/OpenBot) — Copyright (c) 2026 CopilotKit | **MIT** | Bot prompt guidance, bot templates, bot guides/`read_guide`, context-summary helpers, and related chat-runtime integration in `src/ios/Agent/` |
 
-The [initial Bot port](https://github.com/54zhien/Psyche/commit/2cdbec39) adapted upstream code to Swift. Its exact upstream commit IDs were not recorded. The bundled attribution documents below are from snapshots dated to the initial port period. They identify where the notices came from. Individual files may have been adapted from other revisions.
+The initial Bot port adapted upstream code to Swift in commit `2cdbec39c95eaeff3970e2f6c7ab32a3d53d349b` of the original Psyche repository. Its exact upstream commit IDs were not recorded. The bundled attribution documents below are from snapshots dated to the initial port period. They identify where the notices came from. Individual files may have been adapted from other revisions.
 
 - [OpenMausBot snapshot](https://github.com/milind-soni/OpenMausBot/tree/63c35e8522c0864a6578f962b5cdd5a54729df8a) · [Apache 2.0](docs/licenses/OpenMausBot-LICENSE.txt) · [upstream NOTICE](docs/licenses/OpenMausBot-NOTICE.txt). The full upstream notice also lists components outside the Psyche port.
 - [OpenBot snapshot](https://github.com/CopilotKit/OpenBot/tree/db5fd28aefcb3cda78784fe5c45f080dcbb43928) · [MIT license](docs/licenses/OpenBot-LICENSE.txt).

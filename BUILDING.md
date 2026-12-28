@@ -2,7 +2,7 @@
 
 [CI workflow](.github/workflows/ios-build.yml)
 
-This guide builds the device app, its Share and File Provider extensions and its widget. The app targets iOS 16.0, the widget targets 16.2, and iCloud Sync needs iOS 17. Use a Mac with Xcode 26 and a matching iOS SDK. The reference [build environment](https://github.com/54zhien/Psyche/actions/runs/51827976556) used Xcode 26.6 on macOS 26.
+This guide builds the device app, its Share and File Provider extensions and its widget. The app targets iOS 16.0, the widget targets 16.2, and iCloud Sync needs iOS 17. Use a Mac with Xcode 26 and a matching iOS SDK. The reference build used Xcode 26.6 on macOS 26.
 
 ## Prepare a fresh checkout
 
@@ -46,7 +46,7 @@ Select your device and run from Xcode. Configure an API key in the app. Never pu
 
 ## Unsigned IPA
 
-Official releases are intended for the App Store. [Historical IPAs and checksums](https://github.com/54zhien/Psyche/releases) remain available in the archived repository.
+Official releases are intended for the App Store. Developer builds run only when triggered manually.
 
 For a development build without a Mac, open [Actions](https://github.com/54zhien/psyche-test/actions/workflows/ios-build.yml) on a repository where you have permission to run workflows, such as your fork. Choose **Run workflow → Release** and enable **package_only** to skip the separate checks. Download the unsigned IPA from that run's artifacts before it expires. Check the commit and configuration, then [sign all four targets](#sign-for-a-device). Anyone with read access to the repository can download the artifact while it is available.
 
