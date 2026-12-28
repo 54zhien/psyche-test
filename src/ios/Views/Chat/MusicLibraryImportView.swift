@@ -1,0 +1,446 @@
+import SwiftUI
+import MusicKit
+import PhotosUI
+import UniformTypeIdentifiers
+
+@MainActor
+private final class MusicImportModel: ObservableObject {
+    let ticket: LibraryReviewTicket
+    @Published var source: String
+    @Published var playlist: String
+    @Published var entries = [MusicImportLine]()
+    @Published var index = MusicImportIndex()
+    @Published var busy: String?
+    @Published var message: String?
+    @Published var denied = false
+    @Published var progress: Double?
+    @Published var imported = Set<MusicItemID>()
+    @Published var failed = Set<MusicItemID>()
+    @Published var completed = false
+    private var job: Task<Void, Never>?
+    private var generation = UUID()
+    private var playlistCreated = false
+
+    init(ticket: LibraryReviewTicket, lines: String, playlist: String) {
+        self.ticket = ticket
+        source = lines
+        self.playlist = playlist
+    }
+
+    var playlistTitle: String { playlist.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var selected: [Song] {
+        var seen = MusicImportIndex()
+        return entries.compactMap { entry in
+            guard entry.selected, entry.isAvailable, let song = entry.song, !seen.contains(song) else { return nil }
+            seen.insert(song)
+            return song
+        }
+    }
+
+    var pending: [Song] { selected.filter { !index.contains($0) } }
+    var canSubmit: Bool {
+        !completed && busy == nil && (!pending.isEmpty || (!playlistTitle.isEmpty && !selected.isEmpty))
+    }
+
+    func stop() {
+        generation = UUID()
+        job?.cancel()
+        job = nil
+        busy = nil
+        progress = nil
+    }
+
+    func append(_ content: @escaping () async throws -> String) {
+        run(AppLocalized("Reading list…")) { model in
+            let text = try await content()
+            try Task.checkCancellation()
+            if !model.source.isEmpty && !model.source.hasSuffix("\n") { model.source += "\n" }
+            model.source += text
+            model.message = AppLocalized("Check the text and keep one song per line before matching.")
+        }
+    }
+
+    func match() {
+        run(AppLocalized("Checking Apple Music…")) { model in
+            let lines = try MusicImportSource.lines(model.source)
+            try await MusicImportSource.authorize()
+            let library = try await MusicImportIndex.read()
+            try Task.checkCancellation()
+            model.index = library
+            model.busy = AppLocalized("Matching songs…")
+            var result = [MusicImportLine]()
+            for (i, line) in lines.enumerated() {
+                try Task.checkCancellation()
+                do {
+                    result += try await MusicImportSource.resolve(line)
+                } catch {
+                    try Task.checkCancellation()
+                    result.append(MusicImportLine(input: line, options: [], selected: false, note: error.localizedDescription))
+                }
+                try Task.checkCancellation()
+                model.progress = Double(i + 1) / Double(lines.count)
+            }
+            model.entries = result
+            model.record()
+        }
+    }
+
+    private func record() {
+        let unavailable = entries.filter { !$0.isAvailable }.count
+        let added = imported.count
+        let failures = failed.count
+        ticket.record("Apple Music review: \(entries.count) rows, \(unavailable) unavailable, \(added) added, \(failures) failed, new playlist created: \(playlistCreated). Do not retry or infer any other changes.")
+    }
+
+    func submit() {
+        guard canSubmit, !ticket.cancelled else { return }
+        let tracks = selected
+        let title = playlistTitle
+        ticket.committing = true
+        run(AppLocalized("Adding to library…")) { model in
+            defer {
+                model.record()
+                model.ticket.committing = false
+            }
+            try await MusicImportSource.authorize()
+            var fresh = try await MusicImportIndex.read()
+            for item in tracks where model.imported.contains(item.id) { fresh.insert(item) }
+            model.index = fresh
+            model.failed.removeAll()
+            let additions = tracks.filter { !fresh.contains($0) }
+            for (i, song) in additions.enumerated() {
+                try Task.checkCancellation()
+                guard !model.ticket.cancelled else { throw CancellationError() }
+                do {
+                    try await MusicLibrary.shared.add(song)
+                    model.index.insert(song)
+                    model.imported.insert(song.id)
+                } catch {
+                    try Task.checkCancellation()
+                    model.failed.insert(song.id)
+                }
+                model.progress = Double(i + 1) / Double(max(1, additions.count))
+            }
+            guard model.failed.isEmpty else {
+                model.message = String(format: AppLocalized("Added %ld. Failed %ld. You can retry the remaining songs."), model.imported.count, model.failed.count)
+                return
+            }
+            try Task.checkCancellation()
+            guard !model.ticket.cancelled else { throw CancellationError() }
+            if !title.isEmpty {
+                model.busy = AppLocalized("Creating playlist…")
+                model.progress = nil
+                do {
+                    _ = try await MusicLibrary.shared.createPlaylist(name: title, items: tracks)
+                    model.playlistCreated = true
+                } catch {
+                    model.message = AppLocalized("Songs are in your library. Check Music before retrying playlist creation.")
+                    return
+                }
+            }
+            model.completed = true
+            model.message = String(format: AppLocalized("Added %ld songs to your library."), model.imported.count)
+                + (model.playlistCreated ? " " + AppLocalized("Playlist created.") : "")
+        }
+    }
+
+    func edit() {
+        entries.removeAll()
+        message = nil
+        failed.removeAll()
+    }
+
+    private func run(_ title: String, work: @escaping (MusicImportModel) async throws -> Void) {
+        stop()
+        let token = generation
+        denied = false
+        message = nil
+        busy = title
+        job = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await work(self)
+            } catch is CancellationError {
+            } catch {
+                guard generation == token else { return }
+                denied = MusicAuthorization.currentStatus == .denied || MusicAuthorization.currentStatus == .restricted
+                message = error.localizedDescription
+            }
+            if generation == token {
+                busy = nil
+                progress = nil
+                job = nil
+            }
+        }
+    }
+}
+
+struct MusicLibraryImportView: View {
+    @StateObject private var model: MusicImportModel
+    @ObservedObject private var ticket: LibraryReviewTicket
+    @State private var screenshot: PhotosPickerItem?
+    @State private var pickingFile = false
+    @State private var versionPicker: MusicImportLine?
+    @State private var onlyUnresolved = false
+    @FocusState private var editing: Bool
+
+    init(ticket: LibraryReviewTicket, lines: String, playlist: String) {
+        self.ticket = ticket
+        _model = StateObject(wrappedValue: MusicImportModel(ticket: ticket, lines: lines, playlist: playlist))
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                if let busy = model.busy {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text(busy).font(.headline)
+                            Spacer()
+                            if !ticket.committing { Button(AppLocalized("Stop")) { model.stop() } }
+                        }
+                        if let progress = model.progress { ProgressView(value: progress) }
+                        else { ProgressView() }
+                    }.libraryCard()
+                }
+                if let message = model.message {
+                    LibraryNotice(message: message, settings: model.denied, icon: model.completed ? "checkmark.circle" : "info.circle")
+                        .libraryCard()
+                }
+                if model.entries.isEmpty {
+                    editor.disabled(model.busy != nil)
+                } else {
+                    review.disabled(model.busy != nil || model.completed)
+                }
+            }
+            .padding(16)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .navigationTitle(AppLocalized("Apple Music"))
+        .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom) { footer }
+        .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.plainText, .commaSeparatedText, .tabSeparatedText]) { result in
+            switch result {
+            case .success(let url): model.append { try await MusicImportSource.readTextFile(url) }
+            case .failure(let error): model.message = error.localizedDescription
+            }
+        }
+        .onChange(of: screenshot) { item in
+            guard let item else { return }
+            screenshot = nil
+            model.append {
+                guard let data = try await item.loadTransferable(type: Data.self) else {
+                    throw MusicImportSource.Issue.unreadable
+                }
+                return try await MusicImportSource.recognize(data)
+            }
+        }
+        .sheet(item: $versionPicker) { row in versionChoices(row) }
+        .onDisappear { if !ticket.committing { model.stop() } }
+    }
+
+    private var editor: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(AppLocalized("Song list")).font(.headline)
+            VStack(alignment: .leading, spacing: 8) {
+                ZStack(alignment: .topLeading) {
+                    if model.source.isEmpty {
+                        Text(AppLocalized("Paste one song per line, preferably Title - Artist, or paste an Apple Music playlist link."))
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 8).padding(.horizontal, 5)
+                    }
+                    TextEditor(text: $model.source)
+                        .scrollContentBackground(.hidden)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .focused($editing)
+                        .frame(minHeight: 154, idealHeight: 182)
+                }
+                Divider()
+                HStack(spacing: 20) {
+                    PhotosPicker(selection: $screenshot, matching: .images) {
+                        Label(AppLocalized("Screenshot"), systemImage: "text.viewfinder")
+                    }
+                    Button { pickingFile = true } label: {
+                        Label(AppLocalized("Text file"), systemImage: "doc")
+                    }
+                    Spacer(minLength: 0)
+                    if !model.source.isEmpty {
+                        Button { model.source = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .accessibilityLabel(AppLocalized("Clear"))
+                    }
+                }
+                .font(.subheadline.weight(.medium))
+                .frame(minHeight: 36)
+            }.libraryCard()
+            playlistField
+            LibraryNotice(message: AppLocalized("Screenshots are read on this device. Matching sends the edited list to Apple Music. Review the results before anything is added."), icon: "hand.raised")
+        }
+    }
+
+    private var playlistField: some View {
+        HStack {
+            Image(systemName: "music.note.list").foregroundStyle(.secondary)
+            TextField(AppLocalized("New playlist name (optional)"), text: $model.playlist)
+                .focused($editing)
+                .submitLabel(.done)
+        }.libraryCard()
+    }
+
+    @ViewBuilder private var review: some View {
+        let selected = model.selected.count
+        let additions = model.pending.count
+        let needsReview = model.entries.filter { !$0.selected || !$0.isAvailable }.count
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(String(format: AppLocalized("%ld selected · %ld new"), selected, additions))
+                    .font(.headline).monospacedDigit()
+                Spacer()
+                Button(AppLocalized("Edit list")) { onlyUnresolved = false; model.edit() }
+                    .font(.subheadline.weight(.medium))
+            }
+            Text(AppLocalized("Already in your library and repeated recordings are skipped. A new playlist includes the selected recordings in order."))
+                .font(.footnote).foregroundStyle(.secondary)
+            if needsReview > 0 || onlyUnresolved {
+                Toggle(String(format: AppLocalized("Only to review (%ld)"), needsReview), isOn: $onlyUnresolved)
+                    .font(.subheadline)
+            }
+        }.libraryCard()
+        playlistField
+        ForEach($model.entries) { $row in
+            if !onlyUnresolved || !row.selected || !row.isAvailable {
+                matchRow($row)
+            }
+        }
+    }
+
+    private func matchRow(_ binding: Binding<MusicImportLine>) -> some View {
+        let row = binding.wrappedValue
+        return HStack(spacing: 11) {
+            if let song = row.song {
+                Button {
+                    binding.wrappedValue.selected.toggle()
+                } label: {
+                    Image(systemName: row.selected ? "checkmark.circle.fill" : "circle")
+                        .font(.title2)
+                        .foregroundStyle(row.selected ? Color(uiColor: PsycheUIColors.messageHighlight) : Color.secondary)
+                        .frame(width: 34, height: 44)
+                }
+                .disabled(!row.isAvailable)
+                .accessibilityLabel(Text(song.title))
+                .accessibilityAddTraits(row.selected ? .isSelected : [])
+                Button {
+                    if row.options.count > 1 { versionPicker = row }
+                    else if row.isAvailable { binding.wrappedValue.selected.toggle() }
+                } label: {
+                    HStack(spacing: 10) {
+                        MusicMatchTitle(song: song)
+                        if row.options.count > 1 {
+                            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
+                        }
+                    }.contentShape(Rectangle())
+                }
+            } else {
+                Image(systemName: "questionmark.circle").font(.title3)
+                Text(row.input).font(.body.weight(.medium))
+            }
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 4)
+        .musicReviewCard(row: row, status: status(row))
+    }
+
+    private func status(_ row: MusicImportLine) -> String? {
+        guard let song = row.song else { return row.note }
+        if model.failed.contains(song.id) { return AppLocalized("Could not add. Try again.") }
+        if model.imported.contains(song.id) { return AppLocalized("Added to library") }
+        if !row.isAvailable { return AppLocalized("Unavailable in your region") }
+        if model.index.contains(song) { return AppLocalized("Already in library") }
+        return row.note
+    }
+
+    private func versionChoices(_ row: MusicImportLine) -> some View {
+        NavigationStack {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    Text(row.input).font(.subheadline).foregroundStyle(.secondary)
+                    ForEach(Array(row.options.enumerated()), id: \.offset) { index, song in
+                        Button {
+                            guard let i = model.entries.firstIndex(where: { $0.id == row.id }) else { return }
+                            model.entries[i].index = index
+                            model.entries[i].selected = true
+                            model.entries[i].note = nil
+                            versionPicker = nil
+                        } label: {
+                            HStack(spacing: 12) {
+                                MusicMatchTitle(song: song)
+                                if index == row.index && row.selected { Image(systemName: "checkmark") }
+                            }.libraryCard()
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(song.playParameters == nil)
+                    }
+                }.padding(16)
+            }
+            .navigationTitle(AppLocalized("Choose a version"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(AppLocalized("Cancel")) { versionPicker = nil }
+                }
+            }
+        }.psycheEditorPresentation()
+    }
+
+    @ViewBuilder private var footer: some View {
+        if model.busy == nil && !model.completed {
+            if model.entries.isEmpty {
+                LibraryAction(title: AppLocalized("Match songs"), symbol: "magnifyingglass",
+                              enabled: !model.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                    editing = false
+                    model.match()
+                }
+            } else {
+                let title = model.playlistTitle.isEmpty
+                    ? String(format: AppLocalized("Add %ld to library"), model.pending.count)
+                    : String(format: AppLocalized("Add %ld and create playlist"), model.pending.count)
+                LibraryAction(title: title, symbol: "plus", enabled: model.canSubmit) {
+                    editing = false
+                    model.submit()
+                }
+            }
+        }
+    }
+}
+
+private struct MusicMatchTitle: View {
+    let song: Song
+
+    var body: some View {
+        HStack(spacing: 11) {
+            if let art = song.artwork {
+                ArtworkImage(art, width: 48, height: 48)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(song.title).font(.body.weight(.medium)).lineLimit(2)
+                Text([song.artistName, song.albumTitle].compactMap { $0 }.joined(separator: " · "))
+                    .font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 0)
+        }.multilineTextAlignment(.leading)
+    }
+}
+
+private extension View {
+    func musicReviewCard(row: MusicImportLine, status: String?) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if row.song != nil, row.input != row.song?.title {
+                Text(row.input).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            self
+            if let status { Text(status).font(.footnote.weight(.medium)).foregroundStyle(.secondary) }
+        }.libraryCard()
+    }
+}

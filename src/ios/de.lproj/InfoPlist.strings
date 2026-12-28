@@ -1,0 +1,20 @@
+/* Info.plist permission strings — Deutsch */
+
+"NSLocationWhenInUseUsageDescription" = "Psyche verwendet Ihren Standort, wenn Sie ihn über das Standortwerkzeug anfordern.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Wenn Sie die standortgestützte Hintergrundfortsetzung aktivieren, verwendet Psyche Standortaktualisierungen, um Agent-Aufgaben im Hintergrund weiterzuführen.";
+"NSCalendarsUsageDescription" = "Psyche greift auf den Kalender zu, damit der KI-Agent Ihren Terminplan einsehen, Verfügbarkeiten prüfen und Termine in Ihrem Namen erstellen kann.";
+"NSCalendarsFullAccessUsageDescription" = "Psyche greift auf den Kalender zu, damit der KI-Agent Ihren Terminplan einsehen, Verfügbarkeiten prüfen und Termine in Ihrem Namen erstellen kann.";
+"NSRemindersUsageDescription" = "Psyche greift auf Erinnerungen zu, damit der KI-Agent Erinnerungen in Ihrem Namen suchen und erstellen kann.";
+"NSRemindersFullAccessUsageDescription" = "Psyche greift auf Erinnerungen zu, damit der KI-Agent Erinnerungen in Ihrem Namen suchen und erstellen kann.";
+"NSCameraUsageDescription" = "Psyche benötigt Kamerazugriff, um Fotos für KI-Unterhaltungen aufzunehmen.";
+"NSPhotoLibraryUsageDescription" = "Psyche nutzt Fotos als Chat-Anhänge und vergleicht sie auf diesem Gerät. Du kannst ein Album anlegen und das Löschen ausgewählter Kopien bestätigen.";
+"NSPhotoLibraryAddUsageDescription" = "Psyche benötigt die Berechtigung, Videos und Bilder in Ihrer Fotomediathek zu speichern.";
+"NSHealthShareUsageDescription" = "Psyche greift auf HealthKit zu, damit der KI-Agent Gesundheitsdaten wie Schritte, Herzfrequenz, Schlaf und Workouts in Ihrem Namen lesen kann.";
+"NSHealthUpdateUsageDescription" = "Psyche greift schreibend auf HealthKit zu, damit der KI-Agent Gesundheitsdaten wie Schritte, Gewicht und Wasseraufnahme in Ihrem Namen aufzeichnen kann.";
+"NSContactsUsageDescription" = "Psyche greift auf Kontakte zu, damit der KI-Agent Ihre Kontakte in Ihrem Namen suchen, anzeigen und verwalten kann.";
+"NSAppleMusicUsageDescription" = "Psyche kann Musik suchen und abspielen, vorhandene Titel prüfen und nach deiner Bestätigung Songs oder Playlists zu deiner Mediathek hinzufügen.";
+"NSMicrophoneUsageDescription" = "Psyche benötigt Mikrofonzugriff für die Spracheingabe im Chat.";
+"NSSpeechRecognitionUsageDescription" = "Psyche verwendet Spracherkennung, um Ihre Stimme in Textnachrichten umzuwandeln.";
+"NSHomeKitUsageDescription" = "Psyche greift auf HomeKit zu, damit der KI-Agent Ihre Smart-Home-Geräte in Ihrem Namen abfragen und steuern kann.";
+"NSAlarmKitUsageDescription" = "Psyche verwendet AlarmKit, damit der KI-Agent Wecker und Timer in Ihrem Namen stellen kann.";
+"NSLocalNetworkUsageDescription" = "Psyche nutzt den Zugriff auf das lokale Netzwerk, um Modelle im LAN und lokale Debugging-Dienste zu erreichen.";

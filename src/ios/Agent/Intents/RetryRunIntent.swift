@@ -1,0 +1,266 @@
+import AppIntents
+import Foundation
+
+/// Retries (re-runs) from a specific user message in a session.
+/// At runtime, shows a picker of user messages from the selected session,
+/// then deletes all messages after the chosen one and re-runs the agent.
+@available(iOS 17.0, *)
+struct RetryRunIntent: AppIntent {
+    static var title: LocalizedStringResource = "Retry Run"
+    static var description = IntentDescription("Re-runs the AI agent from a specific user message in a session. Presents a list of user messages to choose from, then retries from that point.")
+    static var openAppWhenRun = false
+
+    @Parameter(title: "Session")
+    var session: SessionEntity
+
+    @Parameter(title: "Message")
+    var message: UserMessageEntity?
+
+    @Parameter(title: "Attachments", description: "Images, videos, or files to replace existing attachments. Accepts output from previous Shortcuts actions. If empty, keeps original attachments.",
+               supportedTypeIdentifiers: ["public.image", "public.movie", "public.data"],
+               inputConnectionBehavior: .connectToPreviousIntentResult)
+    var files: [IntentFile]?
+
+    @Parameter(title: "Wait for Result", description: "When enabled, waits for the AI to finish and returns the full response for use in subsequent actions.", default: false)
+    var waitForResult: Bool
+
+    @Parameter(title: "Send Notifications", description: "When enabled, posts a system notification when the task starts and again when it finishes. Turn this off for automations that run silently. The app's global task-notification setting still applies.", default: true)
+    var sendCompletionNotification: Bool
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<SendPromptResult> & ProvidesDialog {
+        try SessionLockStore.shared.requireShortcutAccess(session.id)
+        BackgroundKeepAliveManager.shared.setup()
+
+        // Arm keep-alive BEFORE any await so
+        // iOS doesn't suspend the AppIntent-woken process before the normal
+        // setActive path (buried behind vm.send() → currentTask → await
+        // ensureSession()) has a chance to fire. No-op unless the user has
+        // enhancedBackgroundEffective on.
+        let eagerResult = BackgroundKeepAliveManager.shared.armEagerlyForShortcut(
+            sessionId: session.id, caller: "RetryRunIntent")
+        // [T-shortcuts-diag-and-pending] Snapshot state and mark pending; the
+        // completion path clears it.
+        ShortcutRunTracker.logPerformEntry(
+            intent: "RetryRunIntent",
+            sessionId: session.id,
+            eagerKeepAliveArmed: eagerResult.armed,
+            eagerKeepAliveSkippedReason: eagerResult.skipReason
+        )
+        let pendingId = ShortcutRunTracker.markPending(
+            intent: "RetryRunIntent",
+            sessionId: session.id,
+            waitForResult: waitForResult,
+            eagerKeepAliveArmed: eagerResult.armed,
+            eagerKeepAliveSkippedReason: eagerResult.skipReason
+        )
+
+        let (vm, isNew) = ViewModelCache.shared.getOrCreate(for: session.id)
+        // See SendPromptIntent.
+        // Note this deliberately does NOT set `sessionSource = "shortcut"`: this
+        // session may have been created by hand in the app, and that tag also
+        // drives near-capacity auto-compaction.
+        let priorSuppression = vm.suppressGeneralCompletionNotification
+        var started = false
+        defer {
+            if !started {
+                vm.suppressGeneralCompletionNotification = priorSuppression
+                ShortcutRunTracker.markCompleted(recordId: pendingId, reason: "retry.notStarted")
+                if eagerResult.armed && !vm.isProcessing {
+                    SessionActivityTracker.shared.setInactive(session.id, source: "RetryRunIntent.notStarted")
+                }
+            }
+        }
+        // [T-headless-mount-activation] Resolve external folder mounts and
+        // WAIT for them before any agent work (issue #335).
+        //
+        // `activateAll()` runs from the root view's `.onAppear`, which a headless
+        // intent (`openAppWhenRun = false`) never builds — so on a cold or
+        // force-quit launch nothing acquired the security scopes, `activeURLs`
+        // stayed empty, and the external-mount snapshot the agent reads was
+        // empty too. `/var/psyche/mounts/<name>` was simply absent until the user
+        // opened the app once.
+        //
+        // Bounded so a slow FileProvider cannot stall the Shortcut: on expiry the
+        // pass keeps running and publishes late (the mount becomes usable
+        // mid-run) instead of being abandoned. 12s because a cold iCloud
+        // FileProvider takes ~5s per bookmark on device and the resolves run
+        // concurrently, so this clears a realistic mount set with headroom
+        // without ever being the thing that hangs a Shortcut.
+        //
+        // Placed OUTSIDE the branch below: the VM may already be cached (isNew
+        // false) while this process still never activated mounts, which is exactly
+        // the force-quit case this fixes.
+        await MountedFoldersManager.shared.ensureActivated(timeout: 12)
+        if isNew {
+            await vm.loadSession()
+        }
+
+        // Wait if session is currently processing
+        if vm.isProcessing {
+            for await processing in vm.$isProcessing.values {
+                if !processing { break }
+            }
+        }
+
+        // Find user messages
+        let entities = await UserMessageEntity.loadFromDB(sessionId: session.id, sessionTitle: session.displayName)
+        guard !entities.isEmpty else {
+            return .result(
+                value: SendPromptResult(sessionId: session.id, modelName: "N/A", status: "Error", isNewSession: false),
+                dialog: IntentDialog(stringLiteral: AppLocalized("No user messages found in this session."))
+            )
+        }
+        let chosenEntity: UserMessageEntity
+        try SessionLockStore.shared.requireShortcutAccess(session.id)
+        if let provided = message {
+            chosenEntity = provided
+        } else if entities.count == 1 {
+            chosenEntity = entities[0]
+        } else {
+            // Runtime disambiguation — shows the correct session's messages
+            chosenEntity = try await $message.requestDisambiguation(
+                among: entities,
+                dialog: IntentDialog("Which message do you want to retry from?")
+            )
+        }
+
+        // Map entity index back to ChatMessage
+        try SessionLockStore.shared.requireShortcutAccess(session.id)
+        let stale = NSError(domain: "Psyche.Retry", code: 1,
+                            userInfo: [NSLocalizedDescriptionKey: AppLocalized("Conversation changed. Select the message again.")])
+        guard !vm.isProcessing, vm.sessionId == session.id, chosenEntity.sessionId == session.id,
+              let key = UserMessageEntity.decode(chosenEntity.id), key.session == session.id,
+              entities.contains(where: { $0.id == chosenEntity.id && $0.preview == chosenEntity.preview }) else { throw stale }
+        let targets = vm.messages.filter { bubble in
+            guard bubble.role == .user, !bubble.awaitingHistoryEntry, let anchor = bubble.historyAnchorId else { return false }
+            return vm.agentHistory.contains { $0.anchorId == anchor && $0.dbMessageId == key.message }
+        }
+        // Coalesced queue bubbles share one persisted row. They are a
+        // single retry group only when every bubble has that same anchor.
+        guard let targetMessage = targets.first, let anchor = targetMessage.historyAnchorId,
+              targets.allSatisfy({ $0.historyAnchorId == anchor }) else { throw stale }
+        let promptPreview = String(targetMessage.content.prefix(50))
+
+        // Convert intent files to InputAttachments for replacement (if provided)
+        var replacementAttachments: [InputAttachment]? = nil
+        if let intentFiles = files, !intentFiles.isEmpty {
+            guard let items = vm.cacheSubmittedAttachments(files: intentFiles.map({
+                ($0.data, SendPromptIntent.resolvedFileName(for: $0))
+            })) else { throw CocoaError(.fileReadUnknown) }
+            replacementAttachments = items
+        }
+
+        // Retry from that message (replacement attachments override the original ones)
+        vm.suppressGeneralCompletionNotification = true
+        guard await vm.retryFromMessage(targetMessage.id, replacementAttachments: replacementAttachments,
+                                       expectedMessageID: key.message) else { throw stale }
+        started = true
+
+        let sid = vm.sessionId ?? session.id
+
+        // Resolve model name
+        var modelName = vm.selectedModel.displayName
+        let store = ProviderConfigStore.shared
+        if let binding = store.binding(for: sid) {
+            let modelEntryId = binding.primarySource.preferredReference
+            if let entry = store.entry(for: modelEntryId) {
+                modelName = entry.model.displayName
+            }
+        }
+
+        // Notification: retry started. See the note in SendPromptIntent.
+        if sendCompletionNotification {
+            ShortcutNotification.post(
+                id: "shortcut-retry-\(sid)",
+                title: AppLocalized("Psyche: Retrying"),
+                body: "\(modelName): \(promptPreview)\(targetMessage.content.count > 50 ? "…" : "")",
+                sessionId: sid
+            )
+        }
+
+        if waitForResult {
+            for await processing in vm.$isProcessing.values {
+                if !processing { break }
+            }
+
+            // [T-shortcuts-diag-and-pending] Loop finished.
+            ShortcutRunTracker.markCompleted(recordId: pendingId, reason: "waitForResult.done")
+
+            try SessionLockStore.shared.requireShortcutAccess(sid)
+            let responseText = SendPromptIntent.extractResponseText(from: vm)
+
+            // Per-run opt-out. ANDs with the app-wide toggle, which
+            // ShortcutNotification.post checks internally — do not duplicate it here.
+            if sendCompletionNotification {
+                ShortcutNotification.post(
+                    id: "shortcut-retry-done-\(sid)",
+                    title: AppLocalized("Psyche: Retry Done"),
+                    body: "\(modelName): \(String(responseText.prefix(200)))",
+                    sessionId: sid
+                )
+            }
+
+            let result = SendPromptResult(
+                sessionId: sid,
+                modelName: modelName,
+                status: "Completed",
+                isNewSession: false,
+                prompt: targetMessage.content,
+                responseText: responseText
+            )
+            return .result(value: result, dialog: "\(responseText.prefix(500))")
+        }
+
+        // Async mode
+        let capturedModelName = modelName
+        let capturedSid = sid
+        let capturedPendingId = pendingId
+        let capturedSendCompletionNotification = sendCompletionNotification
+        Task { @MainActor in
+            for await processing in vm.$isProcessing.values {
+                if !processing { break }
+            }
+
+            // [T-shortcuts-diag-and-pending] Loop finished.
+            ShortcutRunTracker.markCompleted(recordId: capturedPendingId, reason: "async.done")
+
+            let summary = String(SendPromptIntent.extractResponseText(from: vm).prefix(200))
+
+            if capturedSendCompletionNotification {
+                ShortcutNotification.post(
+                    id: "shortcut-retry-done-\(capturedSid)",
+                    title: AppLocalized("Psyche: Retry Done"),
+                    body: "\(capturedModelName): \(summary)",
+                    sessionId: capturedSid
+                )
+            }
+        }
+
+        let result = SendPromptResult(
+            sessionId: sid,
+            modelName: modelName,
+            status: "Retrying",
+            isNewSession: false,
+            prompt: targetMessage.content
+        )
+
+        // Build the elided preview BEFORE interpolating so the localization key
+        // has exactly one placeholder. Inlining the ternary would bake a second
+        // one into the key and make it fragile to translate.
+        let elidedPreview = promptPreview + (targetMessage.content.count > 50 ? "…" : "")
+        return .result(value: result, dialog: IntentDialog(stringLiteral: AppLocalized("Retrying from message: \(elidedPreview)")))
+    }
+
+    static var parameterSummary: some ParameterSummary {
+        // The summary had no trailing closure, so it declared no "Show More"
+        // section and NEITHER `waitForResult` nor `sendCompletionNotification`
+        // was reachable on the action card. Both are optional refinements, so
+        // they belong there rather than on the Summary line.
+        Summary("Retry \(\.$session) from \(\.$message)") {
+            \.$files
+            \.$waitForResult
+            \.$sendCompletionNotification
+        }
+    }
+}

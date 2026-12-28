@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security issue privately / 私密报告安全问题
+    url: https://github.com/imnotzhien/Psyche/security/advisories/new
+    about: Keep sensitive information out of public issues. 请勿公开敏感信息。

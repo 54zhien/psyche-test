@@ -1,0 +1,20 @@
+/* Info.plist permission strings — Bahasa Melayu */
+
+"NSLocationWhenInUseUsageDescription" = "Psyche menggunakan lokasi anda apabila anda memintanya melalui alat lokasi.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Jika anda mengaktifkan penerusan latar belakang berasaskan lokasi, Psyche menggunakan kemas kini lokasi untuk membantu tugas ejen terus berjalan di latar belakang.";
+"NSCalendarsUsageDescription" = "Psyche mengakses Kalendar supaya ejen AI dapat melihat jadual anda, menyemak masa lapang, dan mencipta acara bagi pihak anda.";
+"NSCalendarsFullAccessUsageDescription" = "Psyche mengakses Kalendar supaya ejen AI dapat melihat jadual anda, menyemak masa lapang, dan mencipta acara bagi pihak anda.";
+"NSRemindersUsageDescription" = "Psyche mengakses Peringatan supaya ejen AI dapat mencari dan mencipta peringatan bagi pihak anda.";
+"NSRemindersFullAccessUsageDescription" = "Psyche mengakses Peringatan supaya ejen AI dapat mencari dan mencipta peringatan bagi pihak anda.";
+"NSCameraUsageDescription" = "Psyche memerlukan akses kamera untuk mengambil foto yang digunakan dalam perbualan AI.";
+"NSPhotoLibraryUsageDescription" = "Psyche melampirkan foto pada sembang dan membandingkannya pada peranti ini. Anda boleh mencipta album dan mengesahkan salinan untuk dipadamkan.";
+"NSPhotoLibraryAddUsageDescription" = "Psyche memerlukan kebenaran untuk menyimpan video dan imej ke Galeri Foto anda.";
+"NSHealthShareUsageDescription" = "Psyche mengakses HealthKit supaya ejen AI dapat membaca data kesihatan seperti langkah, kadar denyutan jantung, tidur, dan senaman bagi pihak anda.";
+"NSHealthUpdateUsageDescription" = "Psyche menulis ke HealthKit supaya ejen AI dapat merekod data kesihatan seperti langkah, berat badan, dan pengambilan air bagi pihak anda.";
+"NSContactsUsageDescription" = "Psyche mengakses Kenalan supaya ejen AI dapat mencari, memaparkan, dan mengurus kenalan anda bagi pihak anda.";
+"NSAppleMusicUsageDescription" = "Psyche boleh mencari muzik, mengawal main balik, menyemak pustaka dan menambah lagu atau senarai main yang anda sahkan.";
+"NSMicrophoneUsageDescription" = "Psyche memerlukan akses mikrofon untuk input suara dalam perbualan.";
+"NSSpeechRecognitionUsageDescription" = "Psyche menggunakan pengecaman pertuturan untuk menukar suara anda kepada mesej teks.";
+"NSHomeKitUsageDescription" = "Psyche mengakses HomeKit supaya ejen AI dapat menyemak dan mengawal peranti rumah pintar anda bagi pihak anda.";
+"NSAlarmKitUsageDescription" = "Psyche menggunakan AlarmKit supaya ejen AI dapat menetapkan penggera dan pemasa bagi pihak anda.";
+"NSLocalNetworkUsageDescription" = "Psyche menggunakan akses rangkaian setempat untuk menyambung ke model pada LAN anda dan perkhidmatan penyahpepijatan setempat.";

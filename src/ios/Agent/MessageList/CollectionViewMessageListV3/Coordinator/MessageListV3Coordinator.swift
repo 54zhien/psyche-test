@@ -1,0 +1,377 @@
+// Owns collection view state shared across the coordinator extensions.
+// Keep height measurements, cursor updates and scroll mode on the same
+// coordinator as the active diffable snapshot.
+
+import SwiftUI
+import UIKit
+import Combine
+import UniformTypeIdentifiers
+
+// MARK: - V3 Coordinator
+
+extension CollectionViewMessageListV3 {
+
+    /// Scroll mode: the only two states V3 needs.
+    enum ScrollMode {
+        /// Content growth pins offset to bottom. Self-sizing accepted normally.
+        case autoScrolling
+        /// User is reading above the bottom. Layout changes preserve offset.
+        case userBrowsing
+    }
+
+    @objc(PsycheMessageListV3Coordinator)
+    final class Coordinator: NSObject, UICollectionViewDelegate, UIScrollViewDelegate, UICollectionViewDataSourcePrefetching {
+        var replyOnly = false
+
+        // Callbacks
+        var onRetryMessage: ((UUID) -> Void)?
+        var messageLinkAction = PsycheURLAction { _ in .systemAction }
+        var onOpenSoulSettings: (() -> Void)?
+        var onEdit: ((UUID) -> Void)?
+        var onDeleteFrom: ((UUID) -> Void)?
+        var onWithdraw: ((UUID) -> Void)?
+        var onStop: (() -> Void)?
+        var onCompact: ((UUID) -> Void)?
+        var onRevertCompact: (() -> Void)?
+        var onForceSync: (() -> Void)?
+        var onShareMessages: ((UUID) -> Void)?
+        var maxContentWidth: CGFloat = 0
+
+        #if DEBUG
+        deinit {
+            // [DecelDisplayLink] CADisplayLink retains its target — must
+            // invalidate on Coordinator teardown to break the cycle.
+            decelDisplayLink?.invalidate()
+        }
+        #endif
+
+        // === Scroll mode (replaces V2's 6+ mechanisms) ===
+        var scrollMode: ScrollMode = .autoScrolling {
+            didSet {
+                // Mirror to the layout so its invalidationContext can glue the
+                // streaming cell's bottom to the viewport while pinned (smooth
+                // grow) and skip that adjustment while the user browses.
+                // [T-ios-stream-natural-transitions]
+                viewController?.messageListLayout?.isAutoScrollPinning = scrollMode == .autoScrolling && !isAnimatingScrollToBottom
+                // Re-seed the indirect-scroll
+                // baseline whenever the mode changes. Entering `.autoScrolling`
+                // is always followed by a jump to the bottom (button, first
+                // load, new turn), and that jump's first `scrollViewDidScroll`
+                // would otherwise be compared against a stale offset from
+                // wherever the user had browsed to — a large apparent upward
+                // move that would immediately bounce the mode back out.
+                // Seeding at the single choke point covers every jump site.
+                if let cv = viewController?.collectionView {
+                    lastDidScrollOffsetY = cv.contentOffset.y
+                }
+                // [T-fold-consecutive-tools] Back at the bottom: fold the runs
+                // that were held back while the user was reading above them.
+                if scrollMode == .autoScrolling, oldValue != .autoScrolling, toolFoldDeferred {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.resnapshotIfToolFoldsChanged(caller: "toolFold-backToBottom")
+                    }
+                }
+            }
+        }
+        /// True during settleAfterInteraction flush — suppresses contentSize KVO offset changes.
+        var isFlushing = false
+        /// Suppress reentrant pinning only during the synchronous jump layout.
+        /// The subsequent layer animation never owns the scroll offset.
+        var isAnimatingScrollToBottom = false {
+            didSet {
+                viewController?.messageListLayout?.isAutoScrollPinning =
+                    scrollMode == .autoScrolling && !isAnimatingScrollToBottom
+            }
+        }
+        var jumpGeneration = 0
+        let jumpAnimator = ConversationScrollAnimator()
+        var pendingJumpToBottom = false
+        var idleSettleTimer: Timer?
+        var transcriptHidden = false
+
+        // === O(1) Lookup Indices ===
+        var messageIndex: [UUID: Int] = [:]
+        var blockIndex: [UUID: Int] = [:]
+        var itemToIndex: [MessageListItem: Int] = [:]
+
+        // === Snapshot State ===
+        var previousSnapshotIds: [MessageListItem] = []
+        var bubbleGroups: [MessageListItem: BubbleNeighbors] = [:]
+
+        /// Per-message block count as of the last
+        /// applied snapshot, used to detect the 0 -> >=1 edge that collapses the
+        /// footer. Tracked in the DATA layer on purpose: the first attempt hung
+        /// this off `blockContentFilledSignal`, which only fires for TEXT blocks
+        /// going empty -> non-empty. A tool block is created already populated
+        /// and never takes that path, so the footer was not invalidated until
+        /// some later text block happened to stream — long after the gap was on
+        /// screen. Counting blocks covers every kind (tool, thinking, text).
+        var lastBlockCountByMessage: [UUID: Int] = [:]
+
+        /// Footer shape as of the previous
+        /// `updateBridge` call, per message. Needed because the shape now
+        /// includes fields read from `ChatMessage`, which this function does not
+        /// mutate — the transition to detect happens between calls, not within
+        /// one. Pruned alongside `cellBridges`.
+        var lastFooterShapeByMessage: [UUID: FooterHeightShape] = [:]
+        var snapshotMessages: [ChatMessage] = []
+
+        // === Bridges ===
+        var cellBridges: [UUID: CellStateBridgeV2] = [:]
+
+        // === Height Measurement Cache ===
+        /// [T-ios-listsessions-perf] Caches measureAttributedStringHeight
+        /// results by CONTENT, in an LRU that survives session change.
+        ///
+        /// This used to be `[ObjectIdentifier: CGFloat]` keyed on the identity
+        /// of the NSAttributedString. That made every re-render a guaranteed
+        /// miss even when the text was byte-identical — a streaming block
+        /// finalizing, a re-parse after compaction and a session reload all
+        /// mint a new attributed string object — and the cache was cleared
+        /// outright on session change. The result was the 0.42-0.73 s
+        /// main-thread hangs the CPU Profiler trace recorded on applySnapshot
+        /// (4 of them), where a page of long assistant blocks was measured
+        /// from cold through the near-O(n^2) `sizeThatFits` path.
+        ///
+        /// Keyed and bounded per `HeightCacheKey` / `HeightLRU` below.
+        var attrStringHeightCache = HeightLRU(capacity: 300)
+
+        /// [T-ios-listsessions-perf] Per-applySnapshot instrumentation for the
+        /// height cache. Counted in every build (the arithmetic is three
+        /// increments) but only LOGGED in DEBUG — the on-device pass reads
+        /// these numbers to confirm or refute the hit-rate assumption that
+        /// motivated the content-keyed cache.
+        var heightCacheHits = 0
+        var heightCacheMisses = 0
+        var heightMeasureSeconds: CFAbsoluteTime = 0
+        let heightCacheLogger = AppLogger(category: "HeightCache")
+        /// Caches accurate user-bubble
+        /// heights keyed by "content|width|fontsize" (user text has no
+        /// cachedAttributedString identity to key on).
+        ///
+        /// Still cleared on session change / font change, unlike
+        /// attrStringHeightCache: this one is a plain unbounded dictionary, so
+        /// clearing is what bounds it. [T-ios-listsessions-perf] gave the
+        /// assistant-side cache an LRU and a font-aware key so it could stop
+        /// being cleared; the same could be done here if user bubbles ever show
+        /// up in a profile, but they measure with a cheap UILabel rather than
+        /// the near-O(n^2) sizeThatFits path, so there is no evidence it matters.
+        var userBubbleHeightCache: [String: CGFloat] = [:]
+
+        /// Refreshed on every snapshot, including tool status changes with
+        /// unchanged item IDs. Cells in that snapshot share one live-set walk.
+        var liveIdsMemo: (last: UUID?, count: Int, ids: Set<UUID>)?
+
+        // === Thinking Block Toggle ===
+        var answerToggleSub: AnyCancellable?
+
+        /// The runs folded in the last applied snapshot, per message.
+        var toolFoldRunsByMessage: [UUID: [ToolFoldRun]] = [:]
+        /// Same runs, by first block id — what a `.toolGroup` item carries.
+        var toolFoldRunByFirstBlock: [UUID: ToolFoldRun] = [:]
+        /// Keys of the runs the user opened. In memory only: reopening the
+        /// session shows every run folded again.
+        var expandedToolGroups: Set<String> = []
+        /// Keys of runs that have been shown folded at least once. Once a run
+        /// is folded it stays folded; only a run's FIRST fold may be held back.
+        var presentedToolGroupKeys: Set<String> = []
+        /// [T-fold-tool-notes] `.toolGroup` rows whose run changed in the latest
+        /// plan while keeping their identity; reconfigured on the next apply.
+        var changedToolGroupItems: [MessageListItem] = []
+        /// True when the last plan held back a run (see `planToolFolds`), so
+        /// the next return to the bottom / end of the turn re-plans.
+        var toolFoldDeferred = false
+        /// The session the two sets above belong to.
+        var toolFoldSessionId: String?
+        var toolGroupToggleSub: AnyCancellable?
+
+        // === Attachment mount invalidation ===
+        // [T-ios-user-attach-mount-invalidate] Drain mounts attachments onto an
+        // already-inserted user message; see .psycheUserAttachmentsMounted.
+        var attachMountSub: AnyCancellable?
+
+        // Peer summaries are presentation-only items. Their identities are
+        // deliberately separate from the underlying assistant and user records.
+        var peerSessionID: String?
+        var peerPerspective: String?
+        var peerLoad: Task<Void, Never>?
+        var peerControlMessageIDs: Set<UUID> = []
+        var peerRows: [ConversationPeerRow] = []
+        var peerRowsByID: [UUID: ConversationPeerRow] = [:]
+
+        // === Async attachment size invalidate ===
+        // [T-attachment-size-invalidate 2026-05-21] Image / video / thumbnail
+        // async loads cause cell SwiftUI body to grow from placeholder to fit
+        // size, but SelfSizingCell's broad-width cache short-circuits
+        // preferredLayoutAttributesFitting so the cell never re-measures —
+        // bottom of content gets clipped until the chat is re-entered.
+        var attachmentSizeChangedSub: AnyCancellable?
+        /// [T-ios-image-squish-probe §2] Same-runloop-tick coalescing for
+        /// `.psycheAttachmentSizeChanged` bursts (a six-image message fires up
+        /// to 12: header probe + decode completion per image). The handler is
+        /// a full-list invalidate + reconfigure, so one pass per tick is the
+        /// budget.
+        var attachmentSizeRefreshScheduled = false
+        var pendingAttachmentSizeUrls: [String] = []
+
+        // === Foreground/Background Content Tracking ===
+        /// Total character count of the last assistant message's blocks when the app entered background.
+        /// Used to decide whether layout invalidation is needed on foreground return.
+        var contentLengthAtBackground: Int?
+
+        // === Streaming ===
+        var lastMessageId: UUID?
+        var lastMessageSub: AnyCancellable?
+        var lastMessageBlockCountSub: AnyCancellable?
+
+        /// [T-ios-ui-blocks-lost-suspend-resume] Last observed value of the vm's
+        /// `streamingUIUpdatesSuspended`, tracked so the vm-state subscription can
+        /// detect a true→false transition and flush a snapshot deferred during the
+        /// suspend window (see `suspendResumeSub`).
+        var lastSuspendedValue: Bool = false
+        /// [T-ios-ui-blocks-lost-suspend-resume] Watches the vm for the moment
+        /// `streamingUIUpdatesSuspended` clears, then flushes the pending snapshot.
+        var suspendResumeSub: AnyCancellable?
+
+        /// Adaptive streaming throttle: last time flushStreamingLayout actually ran.
+        var lastStreamingLayoutTime: Date = .distantPast
+        /// Trailing-edge work item so the final streaming update isn't lost.
+        var pendingStreamingLayout: DispatchWorkItem?
+
+
+        /// Scroll coalescing: batches rapid scroll signals into one 80ms action.
+        var pendingScrollWork: DispatchWorkItem?
+
+        // === Session Load ===
+        /// When true, contentSize KVO keeps pinning to bottom until layout stabilizes.
+        var clampAfterSessionLoad: Bool = false
+        /// Hard deadline to stop clamping (2s after session load).
+        var clampDeadline: Date = .distantPast
+
+        // === Sheet Presenters ===
+        let sheetPresenter = ToolSheetPresenter()
+        let compactSummaryPresenter = CompactSummaryPresenter()
+        var sheetOverlayHost: UIHostingController<SheetOverlayView>?
+
+        // === References ===
+        weak var viewController: MessageListViewController?
+        weak var vm: AIChatViewModel?
+        var dataSource: UICollectionViewDiffableDataSource<Section, MessageListItem>!
+        var subscriptions = Set<AnyCancellable>()
+        var contentSizeObservation: NSKeyValueObservation?
+
+        // MARK: - Cell configuration
+
+        let screenshotLogger = AppLogger(category: "TurnScreenshot")
+        /// Verbose stage-by-stage trace of
+        /// captureScrollingTurnScreenshot used to chase the "top blank when
+        /// long-press from middle/bottom" symptom that the first repair
+        /// (5e3c6160) didn't fully eliminate. Separate category from
+        /// TurnScreenshot so users can `grep ChatScreenshot` cleanly to
+        /// pull just the diagnostic frames without the noisier turn-level
+        /// summary lines.
+        let chatScreenshotLogger = AppLogger(category: "ChatScreenshot")
+        /// Counts cells configured since last applySnapshot to detect first-cell timing.
+        var cellConfigCount: Int = 0
+        var firstCellConfigTime: CFAbsoluteTime = 0
+
+        /// Subscriptions for bridge detailBlock → sheet presenter forwarding.
+        var bridgeSheetSubs: [UUID: AnyCancellable] = [:]
+
+        // MARK: - Snapshot
+
+        /// When a snapshot is deferred (e.g. streaming UI updates suspended),
+        /// set to true so we know to re-apply later.
+        var hasPendingSnapshot: Bool = false
+
+        // MARK: - Height estimation
+
+        /// Row IDs live for one load. Reuse the cross-load hash and the
+        /// interactive-layout decision until an input to either changes.
+        enum HeightSignature: Equatable {
+            case user(revision: Int, attachments: String, queued: Bool)
+            case reply(revision: Int, interactive: Bool)
+        }
+        var stableHeightKeyCache: [MessageListItem: (signature: HeightSignature, key: String?)] = [:]
+
+        // MARK: - Scrolling
+
+        /// Only re-arm follow mode at the real bottom. Small deliberate
+        /// trackpad scrolls must not be pulled back to the end.
+        let reacquireAutoScrollThreshold: CGFloat = 4
+
+        /// How far the offset must move UP in one
+        /// callback before it counts as the user scrolling away from the bottom.
+        ///
+        /// Sized to sit above self-sizing noise and below one wheel notch: cells
+        /// at the bottom re-measure by roughly +/-1-5pt while TextKit lays out,
+        /// images load and tables reflow, and treating that as intent would drop
+        /// auto-follow mid-stream. A wheel notch or trackpad flick moves far more.
+        let indirectScrollExitThreshold: CGFloat = 10
+
+        /// Previous `scrollViewDidScroll` offset, for the comparison above.
+        /// Seeded on every mode change and programmatic jump so the first
+        /// callback after one cannot read as a large upward move.
+        var lastDidScrollOffsetY: CGFloat = 0
+
+        /// [T-scheduled-banner] See `CollectionViewMessageListV3.extraTopInset`.
+        var extraTopInset: CGFloat = 0
+
+        /// Measured composer height plus its clearance, before search overrides.
+        var baseBottomInset: CGFloat = 0
+
+        // MARK: Stored state of the composer-shrink absorption  [T-send-composer-shrink-absorb]
+        /// See `ComposerShrinkAbsorption`. `baseBottomInset` already has
+        /// `composerShrink.absorbed` taken out of it.
+        var composerShrink = ComposerShrinkAbsorption()
+        /// The composer's height as layout last reported it (not debounced).
+        /// nil for lists with no composer (the sub agent transcript).
+        var composerLiveHeight: ComposerLiveHeight?
+        /// Absorption only runs for a short while after the user sent a message
+        /// (or asked to follow the bottom): that is when the composer shrinks
+        /// AND rows are appended. Outside it the debounced height alone drives
+        /// the inset, as before, so a one-frame composer height glitch while a
+        /// reply streams cannot reach the list.
+        var composerShrinkAbsorbDeadline: CFAbsoluteTime = 0
+
+        // MARK: - Search
+        // [T-in-chat-search] True while the search bar is open. The composer
+        // and the tool preview are hidden then, so the bottom inset they
+        // reserve (`baseBottomInset`) is given back to the list - with the
+        // keyboard up that space is most of what is left on screen.
+        var searchHidesComposer = false
+        var searchActiveSub: AnyCancellable?
+
+        // MARK: - Deceleration display link
+
+        #if DEBUG
+        var decelDisplayLink: CADisplayLink?
+        var decelDLLastTimestamp: CFTimeInterval = 0
+        var decelDLFrames: Int = 0
+        var decelDLDrops: Int = 0
+        var decelDLMinGapMs: Double = .infinity
+        var decelDLMaxGapMs: Double = 0
+        var decelDLExpectedMs: Double = 16.67
+
+        #endif
+
+        // MARK: - Scroll view delegate
+
+        // [ScrollDecel] Deceleration-phase instrumentation. Lets us pin a
+        // dropped frame to "Xms into the decel, at offset Y" so the
+        // scroll-jank trace's micro-hangs can be aligned to the exact moment
+        // and content region where the costly render started.
+        var decelStartTime: CFTimeInterval = 0
+        var decelStartOffset: CGFloat = 0
+        var decelTargetOffset: CGFloat = 0
+        var decelLastFrameTime: CFTimeInterval = 0
+        var decelFrameCount = 0
+        var decelSlowFrameCount = 0
+        /// A frame gap above this (seconds) during deceleration is a dropped
+        /// frame worth logging. ~32ms ≈ two missed frames at 60Hz / several at
+        /// 120Hz — low enough to catch the jitter, high enough to stay quiet
+        /// on smooth scrolls.
+        let decelSlowFrameThreshold: CFTimeInterval = 0.032
+
+    }
+}

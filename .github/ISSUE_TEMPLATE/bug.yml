@@ -1,0 +1,34 @@
+name: Bug report / 问题反馈
+description: Describe a reproducible problem using sample data / 请使用示例数据描述问题
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For security issues use [private reporting](https://github.com/imnotzhien/Psyche/security/advisories/new).
+        请勿提交密钥、个人服务地址、完整日志、聊天记录或备份。Remove all private data.
+  - type: input
+    id: build
+    attributes:
+      label: App version and build or commit / 版本与构建号或提交
+      description: Settings → About / 设置 → 关于
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device, OS and installation method / 设备、系统、安装方式
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      description: Include any relevant settings, model type or sync state. 请注明相关设置、模型类型或同步状态。
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual behavior / 预期结果和实际表现
+    validations:
+      required: true

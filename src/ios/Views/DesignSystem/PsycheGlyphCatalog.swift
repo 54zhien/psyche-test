@@ -1,0 +1,502 @@
+import Foundation
+#if canImport(UIKit)
+import SwiftUI
+import UIKit
+#endif
+
+/// App and Live Activity glyphs use the same template catalog. String keys
+/// include the names stored in session metadata and extension payloads.
+enum PsycheGlyphCatalog {
+    static let symbolToSlug: [String: String] = [
+        "TerminalCircle": "terminal",
+        "ThinkingIcon": "brain-circuit",
+        "alarm": "alarm-clock",
+        "alarm.fill": "alarm-clock",
+        "apple.logo": "ear-waveform",
+        "apple.terminal": "terminal",
+        "archivebox": "archive",
+        "archivebox.fill": "archive",
+        "arrow.2.squarepath": "repeat",
+        "arrow.branch": "split",
+        "arrow.clockwise": "rotate-cw",
+        "arrow.clockwise.circle": "rotate-cw",
+        "arrow.counterclockwise": "rotate-ccw",
+        "arrow.down": "arrow-down",
+        "arrow.down.circle": "circle-arrow-down",
+        "arrow.down.circle.fill": "circle-arrow-down",
+        "arrow.down.doc": "file-arrow-down",
+        "arrow.down.doc.fill": "file-arrow-down",
+        "arrow.down.right.and.arrow.up.left": "minimize",
+        "arrow.down.to.line": "download",
+        "arrow.down.to.line.compact": "arrow-down-to-line",
+        "arrow.left.and.right": "move-horizontal",
+        "arrow.left.and.right.square": "arrow-left-right",
+        "arrow.right": "arrow-right",
+        "arrow.right.circle": "circle-arrow-right",
+        "arrow.right.to.line": "arrow-right-to-line",
+        "arrow.triangle.2.circlepath": "refresh-cw",
+        "arrow.triangle.2.circlepath.camera": "refresh-cw",
+        "arrow.triangle.2.circlepath.circle.fill": "refresh-cw",
+        "arrow.triangle.2.circlepath.icloud": "cloud-sync",
+        "arrow.triangle.branch": "split",
+        "arrow.triangle.swap": "arrow-up-down",
+        "arrow.turn.down.left": "corner-down-left",
+        "arrow.up": "arrow-up",
+        "arrow.up.arrow.down": "arrow-up-down",
+        "arrow.up.arrow.down.circle": "arrow-up-down",
+        "arrow.up.circle": "circle-arrow-up",
+        "arrow.up.circle.fill": "circle-arrow-up",
+        "arrow.up.doc": "file-arrow-up",
+        "arrow.up.forward.app": "square-arrow-up-right",
+        "arrow.up.left": "arrow-up-left",
+        "arrow.up.left.and.arrow.down.right": "maximize",
+        "arrow.up.message": "send",
+        "arrow.up.right": "arrow-up-right",
+        "arrow.up.right.square": "square-arrow-up-right",
+        "arrow.up.to.line": "arrow-up-to-line",
+        "arrow.uturn.backward": "undo",
+        "arrow.uturn.backward.circle.fill": "undo",
+        "arrowshape.turn.up.left.fill": "reply",
+        "aspectratio": "aspect-ratio",
+        "at": "at",
+        "backward.end.fill": "skip-back",
+        "banknote": "banknote",
+        "banknote.fill": "banknote",
+        "bell": "bell",
+        "bell.fill": "bell",
+        "bolt": "zap",
+        "bolt.badge.checkmark": "zap",
+        "bolt.fill": "zap-filled",
+        "bolt.horizontal": "zap",
+        "bolt.horizontal.circle": "zap",
+        "bolt.horizontal.fill": "zap",
+        "bolt.slash": "zap-off",
+        "book": "book",
+        "book.closed": "book",
+        "book.closed.fill": "book",
+        "bot": "bot",
+        "bot.api": "bot-api",
+        "brain": "brain",
+        "brain.head.profile": "memory",
+        "brain.head.profile.fill": "memory",
+        "bubble.left": "message-square",
+        "bubble.left.and.bubble.right": "messages",
+        "bubble.left.and.bubble.right.fill": "messages",
+        "bubble.left.and.text.bubble.right": "messages-square",
+        "bubble.left.fill": "message-square",
+        "calendar": "calendar",
+        "calendar.badge.checkmark": "calendar-check",
+        "calendar.badge.clock": "calendar-clock",
+        "calendar.badge.minus": "calendar-minus",
+        "camera": "camera",
+        "camera.fill": "camera",
+        "character.bubble": "language",
+        "chart.bar": "chart-bar",
+        "chart.line.uptrend.xyaxis": "chart-line",
+        "chart.pie": "chart-pie",
+        "chart.pie.fill": "chart-pie",
+        "checkmark": "check",
+        "checkmark.circle": "circle-check",
+        "checkmark.circle.fill": "circle-check",
+        "checkmark.seal": "badge-check",
+        "checkmark.seal.fill": "badge-check",
+        "checkmark.shield": "shield-check",
+        "checkmark.shield.fill": "shield-check",
+        "checkmark.square.fill": "square-check",
+        "chevron.backward": "chevron-left",
+        "chevron.compact.right": "chevron-right",
+        "chevron.down": "chevron-down",
+        "chevron.forward": "chevron-right",
+        "chevron.left": "chevron-left",
+        "chevron.left.forwardslash.chevron.right": "code",
+        "chevron.right": "chevron-right",
+        "chevron.up": "chevron-up",
+        "chevron.up.chevron.down": "chevrons-up-down",
+        "circle": "circle",
+        "circle.dashed": "circle-dashed",
+        "circle.fill": "circle-filled",
+        "clock": "clock",
+        "clock.arrow.circlepath": "history",
+        "clock.badge.exclamationmark": "clock-alert",
+        "cloud": "cloud",
+        "command": "command",
+        "composer.send": "send",
+        "control": "chevron-up",
+        "cpu": "cpu",
+        "cpu.fill": "cpu",
+        "cube": "box",
+        "curlybraces": "braces",
+        "cylinder.split.1x2": "database",
+        "cylinder.split.1x2.fill": "database",
+        "database.cog": "database-cog",
+        "delete.left.fill": "delete",
+        "desktopcomputer": "monitor",
+        "diagnostic.logs": "diagnostic-logs",
+        "diamond": "diamond",
+        "doc": "file",
+        "doc.badge.arrow.up": "file-arrow-up",
+        "doc.badge.gearshape": "file-cog",
+        "doc.fill": "file",
+        "doc.on.clipboard": "clipboard-paste",
+        "doc.on.doc": "copy",
+        "doc.on.doc.fill": "copy",
+        "doc.plaintext": "file-text",
+        "doc.richtext": "file-text",
+        "doc.text": "file-text",
+        "doc.text.fill": "file-pen",
+        "doc.text.image": "file-image",
+        "doc.zipper": "file-zip",
+        "document.on.clipboard": "clipboard-paste",
+        "eject": "eject",
+        "ellipsis": "more-horizontal",
+        "ellipsis.circle": "circle-more-horizontal",
+        "escape": "escape",
+        "exclamationmark": "alert",
+        "exclamationmark.bubble": "message-square-alert",
+        "exclamationmark.circle": "circle-alert",
+        "exclamationmark.circle.fill": "circle-alert",
+        "exclamationmark.octagon": "octagon-alert",
+        "exclamationmark.shield.fill": "shield-alert",
+        "exclamationmark.triangle": "triangle-alert",
+        "exclamationmark.triangle.fill": "triangle-alert",
+        "externaldrive": "hard-drive",
+        "externaldrive.badge.questionmark": "hard-drive-alert",
+        "externaldrive.badge.timemachine": "history",
+        "externaldrive.connected.to.line.below": "hard-drive",
+        "externaldrive.fill": "hard-drive",
+        "eye": "eye",
+        "eye.slash": "eye-off",
+        "faceid": "scan-face",
+        "film": "film",
+        "folder": "folder",
+        "folder.badge.person.crop": "folders",
+        "folder.badge.plus": "folder-plus",
+        "folder.external": "folder-arrow-up-right",
+        "folder.fill": "folder",
+        "folder.tree": "folder-tree",
+        "forward.end": "skip-forward",
+        "forward.end.fill": "skip-forward",
+        "gauge.with.dots.needle.33percent": "gauge",
+        "gear": "settings",
+        "gearshape": "settings",
+        "gearshape.fill": "settings",
+        "globe": "globe",
+        "globe.americas.fill": "globe",
+        "globe.badge.chevron.backward": "compass",
+        "globe.badge.gearshape": "globe-cog",
+        "gobackward.10": "rotate-ccw",
+        "goforward.10": "rotate-cw",
+        "group.chat": "group-chat",
+        "hand.point.up.left": "hand-pointer",
+        "hand.point.up.left.fill": "hand-pointer",
+        "hand.raised": "hand-open",
+        "hand.raised.circle": "hand-open",
+        "hand.raised.fill": "hand-open",
+        "heart": "heart",
+        "heart.fill": "heart-filled",
+        "hourglass": "hourglass",
+        "house": "home",
+        "house.fill": "home",
+        "icloud": "cloud",
+        "icloud.and.arrow.down": "cloud-download",
+        "icloud.and.arrow.up": "cloud-upload",
+        "icloud.fill": "cloud",
+        "info.circle": "info",
+        "info.circle.fill": "info",
+        "ipad": "tablet",
+        "iphone": "smartphone",
+        "key": "key",
+        "key.fill": "key",
+        "key.slash": "key-off",
+        "keyboard": "keyboard",
+        "keyboard.chevron.compact.down": "chevron-down",
+        "largecircle.fill.circle": "circle-dot",
+        "lightbulb": "lightbulb",
+        "lightbulb.fill": "lightbulb",
+        "lightbulb.max": "lightbulb",
+        "link": "link",
+        "list.bullet": "list",
+        "list.bullet.circle": "list",
+        "list.bullet.indent": "list-bullet-indent",
+        "list.bullet.rectangle": "list",
+        "lock": "lock",
+        "lock.fill": "lock",
+        "lock.open": "unlock",
+        "lock.open.fill": "unlock",
+        "lock.shield": "shield-lock",
+        "lock.shield.fill": "shield-lock",
+        "lock.slash": "lock-off",
+        "magnifyingglass": "search",
+        "map": "map",
+        "map.fill": "map",
+        "mcp": "plug",
+        "mic": "mic",
+        "mic.and.signal.meter": "mic",
+        "mic.and.signal.meter.fill": "mic",
+        "mic.fill": "mic",
+        "mic.slash": "mic-off",
+        "mic.slash.fill": "mic-off",
+        "minus.circle": "circle-minus",
+        "minus.circle.fill": "circle-minus",
+        "moon": "moon",
+        "moon.fill": "moon",
+        "moon.stars": "moon-star",
+        "mountain.2": "mountain-snow",
+        "network": "network",
+        "nosign": "ban",
+        "note.text": "sticky-note",
+        "number.circle.fill": "hash",
+        "paintbrush": "paintbrush",
+        "paintbrush.pointed.fill": "paintbrush",
+        "paintpalette": "palette",
+        "paintpalette.fill": "palette",
+        "paperclip": "paperclip",
+        "paperplane": "send",
+        "pause": "pause",
+        "pause.circle": "circle-pause",
+        "pause.circle.fill": "circle-pause",
+        "pause.fill": "pause-filled",
+        "pencil": "pen",
+        "pencil.line": "pen-line",
+        "pencil.slash": "pen-off",
+        "percent": "percent",
+        "person": "user",
+        "person.2": "users",
+        "person.2.circle.fill": "users",
+        "person.2.fill": "users",
+        "person.badge.shield.checkmark": "user-shield",
+        "person.crop.circle.fill": "circle-user",
+        "person.fill": "user",
+        "person.text.rectangle": "square-user",
+        "photo": "image",
+        "photo.badge.plus": "image-plus",
+        "photo.on.rectangle": "images",
+        "pin": "pin",
+        "pip": "picture-in-picture",
+        "play": "play",
+        "play.circle": "circle-play",
+        "play.circle.fill": "circle-play",
+        "play.fill": "play-filled",
+        "plus": "plus",
+        "plus.bubble": "message-square-plus",
+        "plus.circle": "circle-plus",
+        "plus.circle.fill": "circle-plus",
+        "plus.rectangle.on.folder": "folder-plus",
+        "printer": "printer",
+        "puzzlepiece": "puzzle",
+        "puzzlepiece.extension": "puzzle",
+        "puzzlepiece.extension.fill": "puzzle",
+        "puzzlepiece.fill": "puzzle",
+        "questionmark.bubble": "message-question",
+        "questionmark.bubble.fill": "message-question",
+        "questionmark.circle": "circle-question",
+        "rectangle": "square",
+        "rectangle.inset.topleft.filled": "picture-in-picture",
+        "rectangle.stack.badge.plus": "layers-plus",
+        "rectangle.topthird.inset.filled": "panel-top-open",
+        "repeat": "repeat",
+        "return": "corner-down-left",
+        "safari": "compass",
+        "safari.fill": "compass",
+        "safari.open": "globe-arrow-in-up-left",
+        "scope": "crosshair",
+        "server.rack": "server",
+        "shield.lefthalf.filled": "shield",
+        "shippingbox": "package",
+        "shippingbox.fill": "package",
+        "slash.circle": "circle-slash",
+        "slider.horizontal.3": "sliders-horizontal",
+        "sparkles": "sparkles",
+        "sparkles.fill": "sparkles",
+        "sparkles.rectangle.stack": "bot-network",
+        "sparkles.rectangle.stack.fill": "bot-network",
+        "speaker": "speaker",
+        "speaker.fill": "speaker",
+        "speaker.slash": "speaker-off",
+        "speaker.slash.fill": "speaker-off",
+        "speaker.wave.1": "volume-low",
+        "speaker.wave.1.fill": "volume-low",
+        "speaker.wave.2": "volume",
+        "speaker.wave.2.fill": "volume",
+        "speaker.wave.3": "volume",
+        "speedometer": "gauge",
+        "square": "square",
+        "square.3.layers.3d": "layers",
+        "square.and.arrow.down": "download",
+        "square.and.arrow.up": "share",
+        "square.and.pencil": "square-pen",
+        "square.grid.2x2": "grid-2x2",
+        "square.grid.2x2.fill": "grid-2x2",
+        "square.stack.3d.up": "layers",
+        "square.stack.3d.up.fill": "layers",
+        "star": "star",
+        "star.fill": "star-filled",
+        "stop": "stop",
+        "stop.circle": "circle-stop",
+        "stop.circle.fill": "circle-stop",
+        "stop.fill": "stop-filled",
+        "sun.max": "sun",
+        "sun.max.fill": "sun-filled",
+        "tablecells": "table",
+        "tablecells.badge.ellipsis": "table-tree",
+        "tachometer": "gauge",
+        "terminal": "terminal",
+        "terminal.environment": "terminal-asterisk",
+        "terminal.fill": "terminal",
+        "text.alignleft": "text-align-start",
+        "text.bubble": "message-square-lines",
+        "text.cursor": "text-cursor",
+        "text.insert": "text-cursor-input",
+        "text.quote": "text-quote",
+        "thinking": "brain-circuit",
+        "timer": "timer",
+        "trash": "bin",
+        "trash.fill": "bin",
+        "trash.slash": "bin-off",
+        "tray": "inbox",
+        "tray.and.arrow.up": "inbox-arrow-up",
+        "video": "video",
+        "video.badge.plus": "video-sparkles",
+        "wand.and.stars": "sparkles",
+        "waveform": "audio-lines",
+        "waveform.and.mic": "audio-lines",
+        "waveform.badge.mic": "audio-lines",
+        "waveform.slash": "volume-off",
+        "wifi.exclamationmark": "wifi-exclamation",
+        "wifi.slash": "wifi-x",
+        "wrench.and.screwdriver": "toolbox",
+        "wrench.and.screwdriver.fill": "toolbox",
+        "x.circle": "circle-x",
+        "xmark": "x",
+        "xmark.bin": "archive-x",
+        "xmark.circle": "circle-x",
+        "xmark.circle.fill": "circle-x",
+        "xmark.octagon.fill": "octagon-x",
+    ]
+
+    static let assetPrefix = "psyche_"
+
+    static func assetName(forSlug slug: String) -> String {
+        assetPrefix + slug.replacingOccurrences(of: "-", with: "_")
+    }
+
+    private static let assets = symbolToSlug.mapValues { assetName(forSlug: $0) }
+
+    static func assetName(forSystemName name: String) -> String {
+        if let exact = assets[name] { return exact }
+        if name.hasSuffix(".fill"), let outline = assets[String(name.dropLast(5))] { return outline }
+        // A newer client may have persisted an icon this build does not know.
+        return "psyche_circle_question"
+    }
+
+    #if canImport(UIKit)
+    // The approved paths use a 24 pt canvas. Balance open and solid silhouettes
+    // within the same layout box in SwiftUI, UIKit and the Live Activity.
+    static func drawingSide(for assetName: String, in side: CGFloat) -> CGFloat {
+        switch assetName {
+        case "psyche_x", "psyche_arrow_up_left", "psyche_arrow_up_right":
+            return side * 1.10
+        case "psyche_plus", "psyche_check", "psyche_more_horizontal",
+             "psyche_chevron_left", "psyche_chevron_right", "psyche_chevron_up", "psyche_chevron_down",
+             "psyche_list", "psyche_list_bullet_indent", "psyche_command":
+            return side * 1.07
+        case "psyche_arrow_up", "psyche_arrow_down", "psyche_arrow_right",
+             "psyche_corner_down_left", "psyche_user":
+            return side * 1.04
+        case "psyche_circle_filled", "psyche_heart_filled", "psyche_star_filled":
+            return side * 0.96
+        default:
+            return side
+        }
+    }
+
+    private static let templates: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 160
+        cache.totalCostLimit = 4 * 1024 * 1024
+        return cache
+    }()
+
+    static func uiImage(forSystemName systemName: String, pointSize side: CGFloat) -> UIImage? {
+        let name = assetName(forSystemName: systemName)
+        let key = "\(name)-\(side)" as NSString
+        if let image = templates.object(forKey: key) { return image }
+        guard let base = PsycheImageResources.uiImage(name) else { return nil }
+        let format = UIGraphicsImageRendererFormat.preferred()
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format)
+        let extent = drawingSide(for: name, in: side)
+        let inset = (side - extent) / 2
+        let rendered = renderer.image { _ in
+            base.draw(in: CGRect(x: inset, y: inset, width: extent, height: extent))
+        }
+        let image = rendered.withRenderingMode(.alwaysTemplate)
+        let pixels = Int(side * image.scale)
+        templates.setObject(image, forKey: key, cost: pixels * pixels * 4)
+        return image
+    }
+    #endif
+}
+
+#if canImport(UIKit)
+/// Shared by the main app and the Live Activity extension.
+enum PsycheImageResources {
+    // xtool's SVG renditions can be present in Assets.car but unresolvable
+    // on-device. Its packaging step exports these same catalog originals.
+    // Xcode builds have no such folder and retain native vector lookup.
+    private static let glyphDirectory: URL? = {
+        guard let folder = Bundle.main.resourceURL?.appendingPathComponent("PsycheGlyphs", isDirectory: true),
+              FileManager.default.fileExists(atPath: folder.path) else { return nil }
+        return folder
+    }()
+
+    private static let originals: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 5 * 1024 * 1024
+        return cache
+    }()
+
+    private static func bundledImage(_ name: String, dark: Bool) -> UIImage? {
+        guard let glyphDirectory else { return nil }
+        let filename = name + (dark ? "-dark" : "") + "@3x.png"
+        let key = filename as NSString
+        if let image = originals.object(forKey: key) { return image }
+        let url = glyphDirectory.appendingPathComponent(filename)
+        guard let image = UIImage(contentsOfFile: url.path) else { return nil }
+        let pixels = image.cgImage
+        originals.setObject(image, forKey: key, cost: (pixels?.bytesPerRow ?? 0) * (pixels?.height ?? 0))
+        return image
+    }
+
+    static func uiImage(_ name: String, dark: Bool = false) -> UIImage? {
+        bundledImage(name, dark: dark) ?? UIImage(named: name)
+    }
+
+    static func artwork(_ name: String, dark: Bool = false) -> Image {
+        if let image = bundledImage(name, dark: dark) { return Image(uiImage: image) }
+        return Image(name)
+    }
+
+    static func shortcutName(forSystemName name: String) -> String {
+        let asset = PsycheGlyphCatalog.assetName(forSystemName: name)
+        return glyphDirectory == nil ? asset : "PsycheGlyphs/" + asset
+    }
+}
+
+/// The outer frame stays fixed even when the glyph needs optical compensation.
+struct PsycheGlyphView: View {
+    let assetName: String
+    let size: CGFloat
+    var renderingMode: Image.TemplateRenderingMode = .template
+
+    var body: some View {
+        let extent = PsycheGlyphCatalog.drawingSide(for: assetName, in: size)
+        PsycheImageResources.artwork(assetName)
+            .renderingMode(renderingMode)
+            .resizable()
+            .scaledToFit()
+            .frame(width: extent, height: extent)
+            .frame(width: size, height: size)
+    }
+}
+#endif

@@ -1,0 +1,20 @@
+/* Info.plist permission strings — 日本語 */
+
+"NSLocationWhenInUseUsageDescription" = "Psyche は、位置情報ツールをユーザーが使用したときに位置情報を取得します。";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "位置情報を利用したバックグラウンド継続を有効にすると、Psyche は位置情報の更新を使用してエージェントのタスクのバックグラウンド実行を支援します。";
+"NSCalendarsUsageDescription" = "Psyche はAIエージェントがあなたの予定を確認し、空き状況をチェックし、代わりにイベントを作成できるようにカレンダーへのアクセスを使用します。";
+"NSCalendarsFullAccessUsageDescription" = "Psyche はAIエージェントがあなたの予定を確認し、空き状況をチェックし、代わりにイベントを作成できるようにカレンダーへのアクセスを使用します。";
+"NSRemindersUsageDescription" = "Psyche はAIエージェントがリマインダーを検索・作成できるようにリマインダーへのアクセスを使用します。";
+"NSRemindersFullAccessUsageDescription" = "Psyche はAIエージェントがリマインダーを検索・作成できるようにリマインダーへのアクセスを使用します。";
+"NSCameraUsageDescription" = "Psyche はAI会話用の写真を撮影するためにカメラへのアクセスが必要です。";
+"NSPhotoLibraryUsageDescription" = "Psyche は写真をチャットに添付し、端末上で重複や類似の写真を比較します。残す写真をアルバムに保存し、選んだコピーを確認後に削除できます。";
+"NSPhotoLibraryAddUsageDescription" = "Psyche は動画や画像をフォトライブラリに保存するための許可が必要です。";
+"NSHealthShareUsageDescription" = "Psyche はAIエージェントが歩数、心拍数、睡眠、ワークアウトなどの健康データを読み取れるようにヘルスケアへのアクセスを使用します。";
+"NSHealthUpdateUsageDescription" = "Psyche はAIエージェントが歩数、体重、水分摂取量などの健康データを記録できるようにヘルスケアの書き込みアクセスを使用します。";
+"NSContactsUsageDescription" = "Psyche はAIエージェントが連絡先を検索、閲覧、管理できるように連絡先へのアクセスを使用します。";
+"NSAppleMusicUsageDescription" = "Psyche は音楽の検索や再生操作、ライブラリ内の曲の確認を行い、確認後に選択した曲やプレイリストを追加します。";
+"NSMicrophoneUsageDescription" = "Psyche はチャットでの音声テキスト入力のためにマイクへのアクセスが必要です。";
+"NSSpeechRecognitionUsageDescription" = "Psyche は音声をテキストメッセージに変換するために音声認識を使用します。";
+"NSHomeKitUsageDescription" = "Psyche はAIエージェントがスマートホームアクセサリを操作・制御できるようにHomeKitへのアクセスを使用します。";
+"NSAlarmKitUsageDescription" = "Psyche はAIエージェントがアラームやタイマーを設定できるようにAlarmKitを使用します。";
+"NSLocalNetworkUsageDescription" = "Psyche はローカルネットワークへのアクセスを使用して、LAN 上のモデルやローカルのデバッグサービスに接続します。";

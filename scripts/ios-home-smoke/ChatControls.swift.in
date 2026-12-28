@@ -1,0 +1,467 @@
+import SwiftUI
+import Combine
+import UIKit
+
+// No app state or credentials in the simulator host.
+final class BotStore: ObservableObject {
+    static let shared = BotStore()
+    let lastPersistenceError: String? = nil
+    let needsMainBotAccessChoice = ProcessInfo.processInfo.arguments.contains("-pendingAccess")
+    let bots: [BotProfile] = ProcessInfo.processInfo.arguments.contains("-freshHome") ? [] : [
+        BotProfile(id: "a", name: "Alpha", flatColor: "#8B5CF6", flatShape: .pebble, activeSessionId: "active"),
+        BotProfile(id: "b", name: "Beta", flatColor: "#18987D", flatShape: .ghost),
+        BotProfile(id: "p", name: "Private", isPrivate: true, pinnedAt: ProcessInfo.processInfo.arguments.contains("-noStars") ? nil : Date())
+    ]
+    func bot(id: String) -> BotProfile? { bots.first { $0.id == id } }
+}
+
+final class BotRoomStore: ObservableObject {
+    static let shared = BotRoomStore()
+    @Published var rooms: [BotRoom] = {
+        let args = ProcessInfo.processInfo.arguments
+        guard !args.contains("-freshHome"), !args.contains("-botsOnly") else { return [] }
+        return [BotRoom(name: "Project", topic: "Design team", memberBotIds: ["a", "b"], defaultResponder: .member(botId: "a"))]
+    }()
+    func room(id: String) -> BotRoom? { rooms.first { $0.id == id } }
+    func updateRoom(_ room: BotRoom, expectedMembers: [String]? = nil) async -> Result<BotRoom, Error> {
+        await MainActor.run { rooms = [room] }
+        return .success(room)
+    }
+    func deleteRoom(id: String) async -> Bool { true }
+    func createGroupRoom(name: String, topic: String, memberBotIds: [String]) async -> Result<BotRoom, Error> {
+        guard memberBotIds == ["a", "b"] else { return .failure(CocoaError(.fileWriteUnknown)) }
+        return .success(BotRoom(name: name))
+    }
+}
+
+struct BotPeerMessage: Identifiable {
+    let id: String
+    let senderBotId: String
+    let text: String
+    let createdAt = Date()
+}
+struct BotPeerExchange {
+    let id = "demo"
+    let requesterBotId = "a"
+    let recipients = ["b"]
+    let messages = [
+        BotPeerMessage(id: "m1", senderBotId: "a", text: "帮我核对一下两个版本的时间。"),
+        BotPeerMessage(id: "m2", senderBotId: "b", text: "已核对，两个版本都是明天上午十点。")
+    ]
+}
+extension BotWorkMotion {
+    static func home(for bot: BotProfile) -> BotWorkMotion { .resting }
+}
+final class BotRoomOrchestrator: ObservableObject {
+    static let shared = BotRoomOrchestrator()
+    func portraitMotion(botID: String, roomID: String?) -> BloubActivity? { nil }
+    func stopRound(roomId: String) {}
+}
+
+struct RoomSettingsFixture: View {
+    @ObservedObject private var store = BotRoomStore.shared
+    @State private var editing = true
+    var body: some View {
+        let room = store.rooms[0]
+        VStack {
+            Text(verbatim: room.memberBotIds.joined(separator: ","))
+                .accessibilityIdentifier("room.savedMembers")
+            if case .auto = room.defaultResponder {
+                Text("Auto").accessibilityIdentifier("room.automatic")
+            }
+        }
+        .sheet(isPresented: $editing) {
+            BotRoomSettingsSheet(room: room) {}
+        }
+    }
+}
+
+struct GroupControlsFixture: View {
+    @State private var created: BotRoom?
+    var body: some View {
+        NavigationStack {
+            if let created {
+                VStack {
+                    Text(verbatim: created.name)
+                    BotPeerSummary(exchange: BotPeerExchange(), perspectiveBotID: "a")
+                }
+            } else {
+                RoomMemberPicker { created = $0 }
+            }
+        }
+    }
+}
+
+extension EnvironmentValues {
+    var chatSnapshotRendering: Bool { false }
+}
+func AppLocalized(_ key: String) -> String { key }
+
+final class AIChatViewModel: ObservableObject {
+    let sessionTokenStats = (context: 512, input: 90, cacheRead: 20, cacheWrite: 10, output: 14, loopCount: 2)
+    let currentModelContextWindow: Int? = 4096
+    let currentModelMaxOutputTokens: Int? = nil
+    let currentModelThinkingInfo: (enabled: Bool, level: String, supported: Bool)? = nil
+    let sessionOutputTokensPerSecond: Double = 11.5
+    let activeBotId: String? = BotProfile.defaultMainId
+    @Published var inputText = ""
+    struct Message: Identifiable {
+        enum Role { case user }
+        let role = Role.user
+        let id = UUID()
+        let text: String
+        let hasAttachment: Bool
+    }
+    struct Tile: Identifiable {
+        enum State { case ready }
+        let loadState = State.ready
+        let id = UUID()
+    }
+    @Published var messages: [Message] = []
+    @Published var attachments: [Tile] = []
+    let forceScrollToBottom = PassthroughSubject<Void, Never>()
+    func tryExecuteInputAsSlashCommand() -> Bool { false }
+    func send() {
+        messages.append(Message(text: inputText, hasAttachment: !attachments.isEmpty))
+        attachments = []
+        inputText = ""
+    }
+    let isProcessing = false
+}
+
+struct ChatControlsFixture: View {
+    @State private var expanded = false
+    @State private var level: ThinkingLevel? = .low
+    @State private var draft = RoomMentionDraft()
+    @State private var focused = false
+    @State private var portraits: [String: UIImage] = [:]
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: BotBubbleMetrics.joinedSpacing) {
+                incoming("我和同事核对过这两段长消息。第一条预留头像位置，换行后左边缘依然保持对齐。", first: true)
+                incoming("第二条也沿用完全相同的文字列宽。头像仅出现在连续消息的最后一条旁边。", first: false)
+                outgoing("这两条都收到了。", first: true)
+                    .padding(.top, PsycheMetrics.Conversation.compactGroupSpacing - BotBubbleMetrics.joinedSpacing)
+                outgoing("明天继续吧。", first: false)
+                Divider().padding(.vertical, 20)
+                BotThinkingControl(
+                    levels: expanded ? [.low, .medium, .high, .xhigh, .ultra] : [.low, .high, .xhigh],
+                    color: "#8B5CF6", selection: $level
+                )
+                Button("Change model") { expanded.toggle() }
+                    .padding()
+                    .accessibilityIdentifier("change.model")
+                mentionControls
+                RoomReplyIndicator(participants: Array(BotStore.shared.bots.prefix(2)), speakerID: "a")
+            }
+            .padding(.horizontal, BotBubbleMetrics.rowMargin)
+        }
+    }
+
+    private var mentionControls: some View {
+        let bot = BotStore.shared.bots[0]
+        let member = RoomMention(bot)
+        return VStack {
+            HStack {
+                BloubAvatar(name: bot.name, size: 42, botID: bot.id, live: false)
+                    .modifier(RoomAvatarMention(member: bot) { _ in
+                        draft.insert(RoomMentionAttachment(member, portrait: portraits[bot.id], dark: false))
+                        focused = true
+                    })
+                RoomMentionField(draft: $draft, focused: $focused, placeholder: "Mention",
+                                 members: [member], portraits: portraits)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            let ids = draft.addressedIDs(members: [member]) ?? []
+            Text(verbatim: ids.joined() + "|" + draft.text)
+                .accessibilityIdentifier("room.mentionDraft")
+        }
+        .task {
+            portraits[bot.id] = await member.portrait(dark: false, scale: 2, size: 24)
+        }
+    }
+
+    private func incoming(_ value: String, first: Bool) -> some View {
+        let group = BubbleNeighbors(above: !first, below: first)
+        return BubbleTextLayout { Text(verbatim: value) }
+            .padding(.horizontal, BotBubbleMetrics.horizontal)
+            .padding(.vertical, BotBubbleMetrics.vertical)
+            .background(ChatBubbleShape(neighbors: group).fill(PsycheColors.bgUserBubble))
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier(first ? "incoming.first" : "incoming.last")
+            .modifier(BotBubbleColumn(neighbors: group) {
+                BloubAvatar(name: "Psyche", size: BotBubbleMetrics.avatarSize, activity: .thinking, live: true)
+            })
+    }
+
+    private func outgoing(_ value: String, first: Bool) -> some View {
+        Text(verbatim: value)
+            .foregroundStyle(.white)
+            .padding(.horizontal, UserMessageBubbleMetrics.horizontalPadding)
+            .padding(.vertical, UserMessageBubbleMetrics.verticalPadding)
+            .modifier(UserBubbleSurface(neighbors: BubbleNeighbors(above: !first, below: first)))
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier(first ? "outgoing.first" : "outgoing.last")
+            .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
+// Exercise the shipping performSend method without any provider or microphone.
+struct SendFocusFixture: View {
+    private final class IdleSpeech {
+        enum Phase { case idle, recording }
+        let state = Phase.idle
+        var recognizedText = ""
+        func stopRecording() {}
+        func clearAndRearm() {}
+    }
+    @StateObject private var vm = AIChatViewModel()
+    @State private var sendSource = ComposerSendSource()
+    @State private var composerExpanded = false
+    @State private var movingDraft = RoomMentionDraft()
+    private final class MotionTrace {
+        var samples: [String] = []
+        var started: TimeInterval?
+    }
+    @State private var trace = MotionTrace()
+    @State private var sampleReport = ""
+    @State private var sawTransition = false
+    @State private var landed = false
+    private let exerciseMotion = ProcessInfo.processInfo.arguments.contains("-sendMotion")
+    private let lateRow = ProcessInfo.processInfo.arguments.contains("-lateRow")
+    @State private var rowReady = false
+    @State private var replayed = false
+    // A bitmap, not a dynamically reconfigured symbol, keeps image identity
+    // stable while the test tracks the moving preview across frames.
+    private static let previewImage = UIGraphicsImageRenderer(size: CGSize(width: 72, height: 72)).image { context in
+        UIColor.systemIndigo.setFill()
+        context.fill(CGRect(x: 0, y: 0, width: 72, height: 72))
+        UIImage(systemName: "paperplane.fill")?.withTintColor(.white, renderingMode: .alwaysOriginal)
+            .draw(in: CGRect(x: 16, y: 16, width: 40, height: 40))
+    }
+    private var thumbnail: UIImage { Self.previewImage }
+    private let isReadOnly = false
+    @State private var showFirstRunAccess = false
+    @FocusState private var inputFocused: Bool
+    @State private var lastRecognizedLength = 0
+    @State private var hasInjectedShareContent = false
+    private let speechManager = IdleSpeech()
+    private let voiceVM = IdleSpeech()
+    private let voiceInputActive = false
+    private func deferSendUntilVoiceFinished() -> Bool { false }
+
+    var body: some View {
+        VStack {
+            if showFirstRunAccess {
+                Text(verbatim: vm.inputText).accessibilityIdentifier("chat.pendingAccessDraft")
+            }
+            if exerciseMotion {
+                Text(landed ? "landed" : "waiting").accessibilityIdentifier("fixture.sentMotion")
+                    .accessibilityValue(Text(verbatim: sampleReport))
+            }
+            ForEach(lateRow && !rowReady ? [] : vm.messages) { row in
+                VStack(alignment: .trailing) {
+                    if row.hasAttachment {
+                        Image(uiImage: thumbnail).resizable().scaledToFit()
+                            .frame(width: 160, height: 160)
+                            .sendDestination(row.id.uuidString, part: .file(0))
+                    }
+                    Text(verbatim: row.text)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, UserMessageBubbleMetrics.horizontalPadding)
+                        .padding(.vertical, UserMessageBubbleMetrics.verticalPadding)
+                        .modifier(UserBubbleSurface())
+                        .sendDestination(row.id.uuidString, part: .text)
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            if exerciseMotion {
+                Spacer()
+                ForEach(vm.attachments) { tile in
+                    Image(uiImage: thumbnail).resizable().scaledToFit()
+                        .frame(width: 64, height: 64)
+                        .background { ComposerSendOrigin(source: sendSource, file: tile.id, preview: thumbnail) }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            HStack {
+                if exerciseMotion {
+                    RoomMentionField(draft: $movingDraft, focused: .constant(false), placeholder: "Message",
+                                     members: [], portraits: [:], sendSource: sendSource)
+                        .onChange(of: vm.inputText) { _, value in
+                            if value.isEmpty { movingDraft = RoomMentionDraft() }
+                        }
+                } else {
+                    TextField("Message", text: $vm.inputText, axis: .vertical)
+                        .focused($inputFocused)
+                        .accessibilityIdentifier("chat.draft")
+                }
+                Button("Send") { performSend() }
+                    .accessibilityIdentifier("chat.submit")
+            }
+        }
+        .padding()
+        .onAppear {
+            if exerciseMotion {
+                vm.inputText = "PsycheMotion"
+                movingDraft.read(NSAttributedString(string: vm.inputText, attributes: RoomMentionDraft.attributes),
+                                 selection: NSRange(location: 0, length: 0))
+                vm.attachments = [.init()]
+            }
+        }
+        .task(id: vm.messages.count) {
+            guard lateRow, !vm.messages.isEmpty else { return }
+            // Simulate a cell installed well after the composer was emptied.
+            do {
+                try await Task.sleep(nanoseconds: 350_000_000)
+                rowReady = true
+                try await Task.sleep(nanoseconds: 500_000_000)
+                landed = !replayed
+            } catch {}
+        }
+        .onReceive(Timer.publish(every: 1.0 / 60.0, on: .main, in: .common).autoconnect()) { _ in
+            guard exerciseMotion, !landed, !vm.messages.isEmpty else { return }
+            let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+            let overlays = windows.flatMap(\.subviews)
+            let text = overlays.first { $0.accessibilityIdentifier == "chat.send.textPreview" }
+            let bubble = overlays.first { $0.accessibilityIdentifier == "chat.send.bubblePreview" }
+            let photo = overlays.compactMap { $0 as? UIImageView }.first { $0.image === thumbnail }
+            if lateRow {
+                if rowReady, text != nil || photo != nil || bubble != nil { replayed = true }
+                return
+            }
+            if sampleReport.isEmpty {
+                let now = CACurrentMediaTime()
+                if trace.started == nil { trace.started = now }
+                let ms = Int((now - (trace.started ?? now)) * 1000)
+                if trace.samples.count < 40 {
+                    let x = Int(text?.frame.minX ?? -1)
+                    let width = Int(photo?.bounds.width ?? -1)
+                    let alpha = Int((bubble?.alpha ?? -1) * 100)
+                    trace.samples.append("\(ms)/\(x)/\(width)/\(alpha)")
+                }
+                if ms > 1200 || (sawTransition && text == nil && photo == nil && bubble == nil) {
+                    sampleReport = trace.samples.joined(separator: " ")
+                }
+            }
+            if let text, let bubble, let photo, photo.bounds.width > 64, photo.bounds.width < 160,
+               bubble.alpha > 0.15, bubble.frame.width > 30, text.frame.minX > 20 {
+                sawTransition = true
+            } else if sawTransition, text == nil, photo == nil, bubble == nil {
+                landed = true
+            }
+        }
+        .onDisappear { sendSource.cancel() }
+    }
+
+    // SEND ACTION
+}
+
+struct ComposerGeometryFixture: View {
+    @State private var draft = RoomMentionDraft()
+    @State private var expanded = false
+    @State private var focused = false
+    @State private var height = 0
+    @State private var portrait: UIImage?
+
+    var body: some View {
+        let member = RoomMention(BotStore.shared.bots[0])
+        VStack(spacing: 20) {
+            Text(verbatim: "\(expanded ? 1 : 0)|\(draft.content.length)|\(height)")
+                .accessibilityIdentifier("fixture.composer.state")
+            Button("Mention") {
+                draft.insert(RoomMentionAttachment(member, portrait: portrait, dark: false))
+                focused = true
+            }.accessibilityIdentifier("fixture.composer.mention")
+            Button("Clear") {
+                draft = RoomMentionDraft()
+                expanded = false
+                focused = true
+            }.accessibilityIdentifier("fixture.composer.clear")
+            Spacer()
+            let showsSend = draft.content.length != 0
+            ComposerInputRowLayout(showsSend: showsSend, expanded: expanded) {
+                Button {} label: { Image(systemName: "plus").frame(width: 32, height: 40) }
+                    .accessibilityIdentifier("fixture.composer.plus")
+                RoomMentionField(draft: $draft, focused: $focused, placeholder: "Message",
+                                 members: [member], portraits: [:], expanded: expanded, onExpand: { expanded = true })
+                Color.clear.frame(width: 0, height: 0)
+                Image(systemName: "mic").frame(width: 32, height: 40)
+                    .offset(x: showsSend ? 0 : PsycheComposerGeometry.sendRevealShift)
+                    .accessibilityIdentifier("fixture.composer.mic")
+                Image(systemName: "arrow.up").foregroundStyle(.white)
+                    .frame(width: 68, height: 40).background(.black, in: Capsule())
+                    .opacity(showsSend ? 1 : 0)
+            }
+            .onGeometryChange(for: Int.self) { Int($0.size.height.rounded()) } action: { height = $0 }
+            .modifier(PsycheFloatingGlassSurface(shape: PsycheComposerGeometry.shape, interactive: false))
+        }
+        .padding(20)
+        .task { portrait = await member.portrait(dark: false, scale: 3, size: 24) }
+    }
+}
+
+struct FilePathFixture: View {
+    @State private var components = ["/", "var", "psyche"]
+    var body: some View {
+        NavigationStack {
+            List(["attachments", "browser", "mcp-servers", "workspace"], id: \.self) { name in
+                Button {
+                    if name == "workspace" {
+                        components += ["var", "psyche", "workspace", "recent-projects", "active", "documents"]
+                    } else {
+                        components.append(name)
+                    }
+                } label: { Label(name, systemImage: "folder") }
+                .accessibilityIdentifier("fixture.folder." + name)
+                .buttonStyle(.plain)
+            }
+            .listStyle(.plain)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                FileBrowserBreadcrumb(components: components, onNavigate: { index in
+                    components = Array(components.prefix(index + 1))
+                }, onBack: { components.removeLast() })
+            }
+            .navigationTitle("Files").navigationBarTitleDisplayMode(.inline)
+        }
+    }
+}
+
+struct DarkPortraitFixture: View {
+    private let bots = [
+        BotProfile(id: "night", name: "Onyx", flatColor: "#0A0A0C", flatShape: .ghost),
+        BotProfile(id: "wave", name: "Wave", flatColor: "#101014", flatShape: .capsule),
+        BotProfile(id: "sky", name: "Sky", flatColor: "#000000", flatShape: .pentagon)
+    ]
+    @State private var finished = 0
+
+    var body: some View {
+        let remaining = Array(bots.dropFirst(finished))
+        VStack(spacing: 22) {
+            ForEach(bots) { bot in
+                HStack(spacing: 16) {
+                    BloubAvatar(name: bot.name, size: 48, botID: bot.id, live: false,
+                                shape: bot.flatShape, hex: bot.flatColor)
+                    Text(verbatim: bot.name)
+                    Spacer()
+                    HStack(spacing: 9) {
+                        BloubPillPortrait(bot: bot, size: 28, mode: .thinking)
+                        Text(verbatim: bot.name)
+                    }
+                    .padding(.horizontal, 16).frame(height: 44)
+                    .modifier(PsycheFloatingGlassSurface(shape: Capsule(), interactive: false))
+                }
+            }
+            Spacer()
+            RoomReplyIndicator(participants: remaining, speakerID: remaining.first?.id,
+                               active: !remaining.isEmpty)
+            Text(verbatim: remaining.first?.name ?? "Done").accessibilityIdentifier("fixture.speaker")
+            Button("Next") { finished = remaining.isEmpty ? 0 : finished + 1 }
+                .accessibilityIdentifier("fixture.next")
+        }
+        .padding(28)
+        .background(PsycheColors.bgCanvas.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+    }
+}

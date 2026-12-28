@@ -1,0 +1,632 @@
+// Owns the home roster, draft session and navigation path. Keep navigation
+// and keyboard ownership stable while a chat is pushed or dismissed.
+
+import SwiftUI
+import Combine
+
+private let shareLog = AppLogger(category: "Share")
+private let draftLog = AppLogger(category: "DraftSession")
+
+/// Sheets triggered from the toolbar menu, consolidated into a single `.sheet(item:)`.
+enum ToolSheet: String, Identifiable {
+    case rootfsManagement
+    case browser
+    case syncMigrationDetail
+    var id: String { rawValue }
+}
+
+struct ContentView: View {
+    /// Prefix for draft session IDs. Each new chat gets a unique suffix
+    /// so SwiftUI's `.id()` correctly destroys old views and creates new ones.
+    private static let newSessionPrefix = "__new__"
+
+    /// Whether a session ID represents an unsaved draft session.
+    static func isNewSessionId(_ id: String?) -> Bool {
+        id?.hasPrefix(newSessionPrefix) == true
+    }
+
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
+    @EnvironmentObject var shareCoordinator: ShareCoordinator
+    @ObservedObject private var deepLink = DeepLinkCoordinator.shared
+    /// Subscribe to the router so changes to its `@Published` fields are
+    /// observed by SwiftUI — without this, `onChange(of: router.newChatTrigger)`
+    /// reads a static value and never fires after the view mounts. Quick
+    /// Actions that arrive before this view's `.onReceive(.newChatRequested)`
+    /// publisher is attached (typical cold-launch race) would otherwise be
+    /// dropped.
+    @ObservedObject private var quickActionRouter = QuickActionRouter.shared
+    /// WP-5: the Bot roster and multi-Bot rooms shown on Home.
+    @ObservedObject var botStore = BotStore.shared
+    @ObservedObject var botRoomStore = BotRoomStore.shared
+    @State var homeSessions = HomeSessionIndex.empty
+    var sessions: [ChatSession] {
+        get { homeSessions.sessions }
+        nonmutating set { homeSessions = HomeSessionIndex(newValue) }
+    }
+    var sessionsByIdCache: [String: ChatSession] { homeSessions.byID }
+    // WP-5 Bot presentations. The sheets themselves live in
+    // BotSheetsModifier so ContentView.body keeps its type-check budget.
+    @State var showHomeInbox = false
+    @State var pendingInboxTarget: HomeInboxTarget?
+    @State var editingBot: BotProfile? = nil
+    @State var deletingRoom: BotRoom?
+    @State var deletingBot: BotProfile? = nil
+    @State var roomSettingsRoom: BotRoom? = nil
+    @State var showTerminal = false
+    @State var showAlarmList = false
+    @State var hasAlarms = false
+    @State var activeToolSheet: ToolSheet?
+    #if DEBUG
+    // [debug] Keep the screen awake (disable the idle/auto-lock timer) while the
+    // app is in the foreground. Memory-only on purpose — NOT persisted, so it
+    // resets to off on every app launch. iOS automatically clears
+    // `isIdleTimerDisabled` when the app leaves the foreground, so this is
+    // re-applied on scenePhase == .active below; "foreground only" falls out for
+    // free. Toggled from the DEBUG-only menu item in the Home settings menu.
+    @State var keepScreenAwake = false
+    #endif
+    @StateObject var browserPool = BrowserTabPool()
+    @State var selectedSessionId: String?
+    /// [T-ios-session-coldload-listsessions-block] Coalesces the delayed
+    /// outgoing-session preview refresh so rapid session switching schedules
+    /// one trailing listSessions() (after the incoming load settles) instead
+    /// of stacking full scans onto the serialized ChatStore actor.
+    @State var outgoingPreviewRefreshWork: DispatchWorkItem?
+    // Serialize session-list refreshes so
+    // the ~12 refresh call sites never run listSessions() concurrently. A second
+    // request that lands while one is in flight sets `pending` and is served by a
+    // single trailing run — instead of each site spawning its own Task and
+    // assigning its own array snapshot (the memgraph showed 3 live [ChatSession]
+    // arrays from concurrent refreshes). Combined with the ChatStore-side cache
+    // (T-ios-listsessions-cache), a clean refresh now returns the same cached
+    // array, so this mainly prevents redundant Task churn.
+    @State var sessionRefreshInFlight = false
+    @State var sessionRefreshPending = false
+    /// [T-ios-listsessions-perf] When the last refresh FINISHED. The cooldown
+    /// is measured from completion, not from the notification that triggered
+    /// it — see `SessionRefreshScheduler`.
+    @State var lastRefreshFinishedAt: Date?
+    /// When the one outstanding cooldown run is due, or nil if none is
+    /// pending; overlapping notifications coalesce onto it rather than
+    /// stacking. A `Date` driving `.task(id:)` rather than a stored
+    /// `DispatchWorkItem`: a work item held in @State keeps a heap closure
+    /// that captures this whole view struct, which is the exact pattern
+    /// behind the objectdestroy.NNTm use-after-free cluster (a stale
+    /// ContentView copy destroyed during graph teardown — see
+    /// [T-ios-crash-contextmenu-uaf]). `.task` is owned by the view graph
+    /// and cancelled with it.
+    @State var sessionRefreshCooldownDeadline: Date?
+    /// Whether the initial session load has completed.
+    @State var didInitialLoad = false
+
+    // One per window. Only the roster and the search dock observe
+    // edits, so typing doesn't rebuild the whole navigation stack.
+    @State var homeControls = HomeListControls()
+    /// Navigation path for stack (compact) layout.
+    @State var navigationPath = NavigationPath()
+    @State var historySessionTarget: HistorySessionTarget?
+    /// The visible compact conversation, at the root or on the navigation stack.
+    @State var currentStackSessionId: String?
+    /// Outgoing pushed destination used to suspend its VM during a stack change.
+    @State var previousStackSessionId: String?
+    /// The real session ID after the displayed draft session is persisted.
+    /// While set, the AIChatView for this session stays alive even though
+    /// selectedSessionId may still be a draft ID.
+    @State var newSessionRealId: String?
+    /// The draft ID that owns the current new-session view.
+    /// Used to redirect back when the user taps the real session row.
+    @State var activeDraftId: String?
+
+    /// Last `QuickActionRouter.newChatTrigger` value we've already routed.
+    /// SwiftUI's `onChange` fires for transitions, not for initial values,
+    /// so we use this to decide whether `onAppear` (or `onChange`) still
+    /// owes a `handleNewChatRequest()` call.
+    @State private var consumedQuickActionTrigger: Int = 0
+
+    /// Set when `handleNewChatRequest()` had to pop the iPhone
+    /// NavigationStack before it could open the new draft session.
+    /// `onChange(of: navigationPath.count == 0)` watches this and
+    /// dispatches the new-draft open once the pop has fully settled.
+    @State var pendingNewChatAfterPop: Bool = false
+    /// Pre-computed session id for the pending pop+open dance, so the
+    /// id we hand to `QuickActionWorkflow.attachTargetSession` here
+    /// matches the one `openSession` will use after the pop commits.
+    @State var pendingNewChatTargetId: String? = nil
+
+    /// Hold navigation until the foreground is active. Pushing a chat in the
+    /// background can force synchronous layout and trigger the watchdog.
+    /// Record when the request was deferred so stale destinations expire.
+    @State var pendingBackgroundNavigation: (path: NavigationPath, deferredAt: Date)?
+
+    /// How long a deferred push stays valid.
+    ///
+    /// The gate above answers "don't push while backgrounded"; this answers
+    /// "…but for how long is that push still what the user wants?". A push
+    /// deferred at 02:00 by a background agent-loop notification is not a
+    /// destination the user asked for when they open the app at 09:00 to
+    /// glance at the session list — flushing it would yank them into an
+    /// unrelated session with no action of theirs behind it. That is a
+    /// navigation-semantics bug, not a crash, but it is the direct cost of the
+    /// deferral this mechanism introduced, so it belongs here.
+    ///
+    /// 90s: the case worth honouring is "user taps a notification / deep link,
+    /// app foregrounds, push lands" — that round trip is seconds, and even a
+    /// slow cold launch with a rootfs warm-up stays well inside a minute.
+    /// Anything older is the app having sat suspended, where the reopen is far
+    /// more likely to be the user's own intent than a reply to that stale
+    /// request. Deliberately much tighter than the 15-minute "latest session is
+    /// stale, open a new one instead" heuristic further down: that one picks
+    /// between two reasonable destinations, whereas this one decides whether to
+    /// override where the user just chose to be.
+    static let pendingBackgroundNavigationTTL: TimeInterval = 90
+
+    private var contentWithToolPresentations: some View {
+        homeNavigationLayout
+        // [T-storage-session-cache] Sessions deleted from Settings › Storage:
+        // drop them from the list now and close the conversation if it is one
+        // of them, as deleting from the sidebar does. Settings is a sheet, so
+        // on iPhone that conversation can be open underneath it.
+        .onReceive(NotificationCenter.default.publisher(for: .sessionsDeletedElsewhere), perform: handleSessionsDeletedElsewhere)
+        .onReceive(NotificationCenter.default.publisher(for: .newChatRequested)) { _ in
+            handleNewChatRequest()
+        }
+        // Cold-launch belt-and-braces: a Home Screen Quick Action that
+        // fires before `.onReceive(.newChatRequested)` is attached
+        // (WindowGroup still mounting) would otherwise be lost. The
+        // router bumps `newChatTrigger` whenever it handles a shortcut.
+        //
+        // `quickActionRouter` is an `@ObservedObject`, so SwiftUI re-runs
+        // body on every bump and `onChange` actually fires. The
+        // `consumedQuickActionTrigger` state below tracks the last value
+        // we've already routed — on cold launch the router might bump to
+        // 1 (or higher, if the user invokes shortcuts multiple times
+        // before the WindowGroup mounts) BEFORE our `.onAppear` runs;
+        // we therefore also check the initial value on appear and route
+        // any unconsumed bumps then.
+        .onChange(of: quickActionRouter.newChatTrigger) { newValue in
+            guard newValue != consumedQuickActionTrigger else { return }
+            consumedQuickActionTrigger = newValue
+            handleNewChatRequest()
+        }
+        .onReceive(QuickActionWorkflow.shared.$state) { newState in
+            // Workflow advanced to pendingDispatch (either same-runloop
+            // because we were already home, or after markHome fired
+            // from a navigation change). Open the new session now.
+            if case .pendingDispatch = newState {
+                // @Published sends before storing the new state.
+                DispatchQueue.main.async { openSessionForPendingQuickAction() }
+            }
+        }
+        .onAppear {
+            if quickActionRouter.newChatTrigger != consumedQuickActionTrigger {
+                consumedQuickActionTrigger = quickActionRouter.newChatTrigger
+                // Defer one runloop so the NavigationStack body has a
+                // chance to attach `$navigationPath` before we append to
+                // it — otherwise the append on a freshly-mounted stack
+                // can be lost.
+                DispatchQueue.main.async {
+                    handleNewChatRequest()
+                }
+            }
+            // The Appearance language picker wrote "pendingSettingsReopen"
+            // right before changing appLanguage, which forced the root
+            // `.id(appLanguage)` rebuild that just dropped + re-mounted us.
+            // Reopen the Settings sheet so the user lands back where they
+            // were instead of stranded on the chat list. SettingsSheet's
+            // own onAppear pushes the saved destination onto its navPath.
+            if UserDefaults.standard.string(forKey: "pendingSettingsReopen") != nil {
+                DispatchQueue.main.async {
+                    presentSettings()
+                }
+            }
+            // Backstop for the scenePhase flush.
+            // `.onChange(of: scenePhase)` only fires on a TRANSITION, so a
+            // deferral that happened before this view mounted — a cold launch
+            // straight into the background, or a root remount (the
+            // `.id(appLanguage)` rebuild above) — would leave the push stranded
+            // with no later transition to release it. Deferred one runloop for
+            // the same reason the quick-action path above is: the
+            // NavigationStack must have attached `$navigationPath` first.
+            DispatchQueue.main.async {
+                flushPendingBackgroundNavigation()
+                PsycheHaptics.preparePatterns()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .sessionDidCreate)) { note in
+            guard let newId = note.object as? String else { return }
+            let noteDraftId = note.userInfo?["draftId"] as? String
+            let shouldNavigate = note.userInfo?["navigate"] as? Bool == true
+            // [T-ios-state-publish-offmain-crash] The store can post off-main.
+            Task { @MainActor in
+                handlePersistedDraft(newId, draftId: noteDraftId)
+                if shouldNavigate { switchToSession(newId) }
+            }
+        }
+        .onReceive(
+            // Throttle (not debounce): session-list updates are infrequent (one
+            // per agent tool round, seconds apart), but a long multi-tool task
+            // emits a steady stream of them. `.debounce` was reset by every new
+            // event, so during a continuously-running task the list NEVER
+            // refreshed until the task fully stopped — the row stayed on its
+            // stale preview ("No messages yet") the whole time. `.throttle`
+            // fires the first event right away and then at most once per second,
+            // so the preview keeps up with each tool round without thrashing
+            // `listSessions`.
+            NotificationCenter.default.publisher(for: .sessionDidUpdate)
+            // [T-ios-listsessions-perf] This 1 s window is now only a cheap
+            // pre-filter on the notification storm; the real floor on refresh
+            // frequency is the completion-measured cooldown in
+            // refreshSessionList (SessionRefreshScheduler).
+                .throttle(for: .seconds(1), scheduler: RunLoop.main, latest: true)
+        ) { _ in
+            // [T-ios-state-publish-offmain-crash] force main-thread @State write
+            Task { @MainActor in
+                refreshSessionList()
+            }
+        }
+        // [T-ios-listsessions-perf] The refresh cooldown timer. See
+        // `sessionRefreshCooldownDeadline` for why this is a task keyed on a
+        // Date rather than a stored DispatchWorkItem.
+        .task(id: sessionRefreshCooldownDeadline) {
+            guard let deadline = sessionRefreshCooldownDeadline else { return }
+            let delay = deadline.timeIntervalSinceNow
+            if delay > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            }
+            // [T-scroll-sync-defer] Clearing the deadline is itself a state
+            // change that re-evaluates the home list; wait out a fling first.
+            while ChatScrollActivity.isMoving, !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(ChatScrollActivity.quietInterval * 1_000_000_000))
+            }
+            guard !Task.isCancelled else { return }
+            sessionRefreshCooldownDeadline = nil
+            refreshSessionList()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .moveInputToSession)) { note in
+            guard let targetId = (note.userInfo as? [String: String])?["targetId"] else { return }
+            guard selectedSessionId != targetId && newSessionRealId != targetId else { return }
+            switchToSession(targetId)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openSessionFromIntent)) { note in
+            guard let sessionId = (note.userInfo as? [String: String])?["sessionId"] else { return }
+            NotificationNavigationStore.shared.markHandled()
+            guard selectedSessionId != sessionId && newSessionRealId != sessionId else { return }
+            switchToSession(sessionId)
+        }
+        .fullScreenCover(isPresented: $showTerminal) {
+            NavigationStack {
+                ISHTerminalView(showCloseButton: true)
+            }
+            .preferredColorScheme(.dark)
+        }
+        // [T-crash-breadcrumbs] Toolbar sheets and the terminal cover: which
+        // one is up (an enum name), and when it goes away.
+        .onChange(of: activeToolSheet) { sheet in
+            CrashBreadcrumbs.record(sheet == nil ? "sheet.hide" : "sheet.show", detail: sheet?.rawValue ?? "")
+            CrashBreadcrumbs.setSlot("sheet", value: sheet?.rawValue ?? "none")
+        }
+        .onChange(of: showTerminal) { shown in
+            CrashBreadcrumbs.record(shown ? "sheet.show" : "sheet.hide", detail: "terminal")
+            CrashBreadcrumbs.setSlot("sheet", value: shown ? "terminal" : "none")
+        }
+        .sheet(isPresented: $showAlarmList, onDismiss: { fetchAlarmsIfNeeded() }) {
+            AlarmListView()
+                .psychePanelPresentation()
+        }
+        .sheet(item: $activeToolSheet) { sheet in
+            switch sheet {
+            case .rootfsManagement:
+                NavigationStack {
+                    RootfsManagementView()
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("Done") { activeToolSheet = nil }
+                            }
+                        }
+                }
+                .psycheEditorPresentation()
+            case .browser:
+                BrowserSheetView(pool: browserPool)
+            case .syncMigrationDetail:
+                NavigationStack {
+                    SyncMigrationDetailView()
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("Done") { activeToolSheet = nil }
+                            }
+                        }
+                }
+                .psycheEditorPresentation()
+            }
+        }
+    }
+
+    private func pushSettingsLink(_ target: SettingsDeepLinkTarget) {
+        searchFocused = false
+        dismissHomeKeyboard()
+        activeToolSheet = nil
+
+        // Resolve the whole path before publishing it. From a conversation,
+        // Back returns to the same chat without an intermediate settings page.
+        var path = navigationPath
+        if path.isEmpty && target != .home && target != .soul {
+            path.append(HomeNavRoute.settings)
+        }
+        if case .providerDetail = target {
+            path.append(SettingsDeepLinkTarget.providers)
+        }
+        path.append(target)
+        navigationPath = path
+    }
+
+    var body: some View {
+        contentWithToolPresentations
+        // Something else is taking over the screen (an incoming share, a
+        // WebApp deep link, a `.psychebak` opened from Files). iOS will not
+        // present a second sheet from the same root while one is up, so a tool
+        // sheet left open here silently swallows the new presentation — which
+        // is exactly how opening a backup while sitting in Settings did
+        // nothing at all. Clearing it lets the incoming content surface.
+        // [T-applock-cover-bypass] Also tear down this view's own
+        // fullScreenCovers, not just the tool sheet: the app-level lock posts
+        // this notification the moment it engages, and a Settings / terminal
+        // cover left up would sit above AppLockOverlay with live controls.
+        .onReceive(NotificationCenter.default.publisher(for: .dismissAllImmersivePresentations)) { _ in
+            if activeToolSheet != nil { activeToolSheet = nil }
+            if showTerminal { showTerminal = false }
+            pendingInboxTarget = nil
+            showHomeInbox = false
+        }
+        .modifier(botSheetsModifier)
+        .sheet(item: $roomSettingsRoom) { room in
+            BotRoomSettingsSheet(room: room) {
+                roomSettingsRoom = nil
+            }
+        }
+        .task {
+            // Home is already mounted. Record progress without holding up the launch fade.
+            CrashBreadcrumbs.record("home.bots", detail: "begin")
+            await botStore.bootstrapIfNeeded()
+            CrashBreadcrumbs.record("home.rooms", detail: "begin")
+            await botRoomStore.bootstrapIfNeeded()
+            ScheduledJobPersistence.shared.restoreAtLaunch()
+            CrashBreadcrumbs.record("home.sessions", detail: "begin")
+            // [T-p1-delegate-task] Hidden child sessions never reach Home;
+            // they are entered from their parent's helper block.
+            await loadHomeSessions()
+            CrashBreadcrumbs.record("home.routes", detail: "begin")
+            let shareAlreadyHandled = shareCoordinator.bufferVersion > 0
+            let workflowActive: Bool = {
+                if case .idle = QuickActionWorkflow.shared.state { return false }
+                return true
+            }()
+            let quickActionPending = quickActionRouter.newChatTrigger != consumedQuickActionTrigger || workflowActive
+            shareLog.info("[Share] .task: hasPendingShare=\(shareCoordinator.hasPendingShare) sessions=\(sessions.count) bufferVersion=\(shareCoordinator.bufferVersion) shareAlreadyHandled=\(shareAlreadyHandled) quickActionPending=\(quickActionPending) workflowActive=\(workflowActive)")
+
+            if let notificationTarget = NotificationNavigationStore.shared.takePending() {
+                shareLog.info("[Share] .task: notification tap target=\(notificationTarget.prefix(8)) — overriding launch default")
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                withTransaction(tx) { openSession(notificationTarget) }
+            } else if let sid = deepLink.pendingSessionId, !sid.isEmpty {
+                openSession(sid)
+                deepLink.pendingSessionId = nil
+            } else if NotificationNavigationStore.shared.handledRecently {
+                shareLog.info("[Share] .task: notification navigation just handled — skipping launch default")
+            } else if quickActionPending {
+                shareLog.info("[Share] .task: quick action pending — deferring launch to QuickActionRouter")
+            } else if shareAlreadyHandled {
+                shareLog.info("[Share] .task: share already handled by onChange — skipping launch default")
+            } else if shareCoordinator.hasPendingShare {
+                shareLog.info("[Share] .task: processing pending share")
+                processPendingShare()
+                shareLog.info("[Share] .task: buffer stored, bufferVersion=\(shareCoordinator.bufferVersion) buffer=\(shareCoordinator.pendingShareBuffer != nil)")
+                let mainBotId = botStore.mainBot?.id ?? BotProfile.defaultMainId
+                if let targetSession = await botStore.openOrCreateActiveSession(for: mainBotId) {
+                    await loadHomeSessions()
+                    shareCoordinator.setBufferTarget(targetSession.id)
+                    shareLog.info("[Share] .task: cold launch — opening Main Bot session \(targetSession.id.prefix(16)) for share")
+                    var tx = Transaction()
+                    tx.disablesAnimations = true
+                    withTransaction(tx) { openSession(targetSession.id) }
+                }
+            } else if CrashReporter.shared.shouldBypassSessionRestore {
+                CrashReporter.shared.clearCrashLoopFlag()
+                shareLog.warning("[Share] .task: crash-loop detected — skipping session restore, staying on Home")
+            }
+            // Stay on the Home Bot List on normal cold launch.
+            didInitialLoad = true
+            CrashBreadcrumbs.record("home.loaded", detail: "end")
+            fetchAlarmsIfNeeded()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .cloudSyncDidFetchChanges)) { _ in
+            // [T-ios-state-publish-offmain-crash] cloud-sync fetch fires off-main;
+            // force the @State write onto the main thread.
+            Task { @MainActor in
+                refreshSessionList()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .chatStoreDidReopen)) { _ in
+            Task { @MainActor in
+                await botStore.rebootstrapIfEmpty()
+                await botRoomStore.reload()
+                refreshSessionList()
+            }
+        }
+        .onChange(of: selectedSessionId) { newValue in
+            if ExternalEntryGate.accessible {
+                ExternalEntryGate.cancelPending()
+                OffloadPermissionManager.shared.cancelAllPending()
+            }
+            CrashBreadcrumbs.record("nav.select", detail: newValue.map { CrashBreadcrumbs.hash8($0) } ?? "none")
+            AlwaysOnController.shared.chatSelectionChanged(to: newValue)
+        }
+        .onChange(of: navigationPath) { _ in
+            // [T-crash-breadcrumbs] Record the depth above the Home root.
+            CrashBreadcrumbs.record("nav", detail: "depth=\(navigationPath.count)")
+            HangDetector.mark("nav depth=\(navigationPath.count)")
+            // [T-nav-stack-diag] Every change, with the running sessions and
+            // whether the app itself wrote this path (see NavDiag).
+            NavDiag.observe(navigationPath, currentTarget: currentStackSessionId)
+            if !navigationPath.isEmpty {
+                searchFocused = false
+            }
+            // Record unexpected nested chat routes.
+            if navigationPath.count > 1 {
+                let ids = navigationPath.codable
+                    .flatMap { try? JSONEncoder().encode($0) }
+                    .map { String(decoding: $0, as: UTF8.self) } ?? "?"
+                shareLog.warning("[NavStack] depth=\(navigationPath.count) top=\(currentStackSessionId ?? "nil") path=\(ids)")
+            }
+            let top = NavDiag.ids(navigationPath)?.last
+            let outgoing = previousStackSessionId
+            previousStackSessionId = top
+            // Pause the
+            // outgoing publisher while its hosting view is being removed.
+            if let outgoing, outgoing != top {
+                suspendChatSessionForTransition(persistedSessionId(for: outgoing))
+            }
+            if let top {
+                chatAppeared(top, isPushed: true)
+            } else if navigationPath.isEmpty {
+                historySessionTarget = nil
+                AIChatViewModel.activeSessionId = nil
+                AlwaysOnController.shared.chatSelectionChanged(to: nil)
+                currentStackSessionId = nil
+                selectedSessionId = nil
+                if !searchFocused { dismissHomeKeyboard() }
+                scheduleOutgoingPreviewRefresh()
+                if case .ensuringHome = QuickActionWorkflow.shared.state {
+                    QuickActionWorkflow.shared.markHome()
+                }
+            }
+            fetchAlarmsIfNeeded()
+        }
+        .onChange(of: shareCoordinator.hasPendingShare) { hasPending in
+            if hasPending {
+                let hadRecord = SharedContainerStore.loadPendingShare() != nil
+                processPendingShare()
+                if hadRecord {
+                    if let foreground = foregroundShareSessionId, !Self.isNewSessionId(foreground) {
+                        shareCoordinator.setBufferTarget(foreground)
+                        shareLog.info("[Share] onChange: routing share into the foreground session \(foreground.prefix(16)) (no navigation needed)")
+                    } else {
+                        let mainBotId = botStore.mainBot?.id ?? BotProfile.defaultMainId
+                        Task { @MainActor in
+                            if let targetSession = await botStore.openOrCreateActiveSession(for: mainBotId) {
+                                await loadHomeSessions()
+                                shareCoordinator.setBufferTarget(targetSession.id)
+                                shareLog.info("[Share] onChange: no real Bot session on screen — opening Main Bot session \(targetSession.id.prefix(16)) for share")
+                                var tx = Transaction()
+                                tx.disablesAnimations = true
+                                withTransaction(tx) { openSession(targetSession.id) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .onChange(of: deepLink.showEnvironmentVariables) { show in
+            guard show else { return }
+            deepLink.showEnvironmentVariables = false
+            deepLink.openEnvironmentVariables(prefilling: nil)
+        }
+        .onChange(of: deepLink.showPermissions) { show in
+            guard show else { return }
+            deepLink.showPermissions = false
+            deepLink.pendingSettingsTarget = .permissions
+        }
+        .onChange(of: deepLink.showAlarmList) { show in
+            if show {
+                showAlarmList = true
+                deepLink.showAlarmList = false
+            }
+        }
+        // The publisher also delivers a request received before the stack mounted.
+        // Defer past @Published's willSet before consuming or clearing the request.
+        .onReceive(deepLink.$pendingSettingsTarget.receive(on: DispatchQueue.main)) { target in
+            guard let target, target == deepLink.pendingSettingsTarget else { return }
+            pushSettingsLink(target)
+            deepLink.pendingSettingsTarget = nil
+        }
+        .onChange(of: deepLink.pendingRootfsManagement) { pending in
+            if pending {
+                activeToolSheet = .rootfsManagement
+                deepLink.pendingRootfsManagement = false
+            }
+        }
+        .onChange(of: deepLink.pendingSessionId) { sid in
+            guard let sid, !sid.isEmpty else { return }
+            // Switch to the requested session if it exists in the loaded
+            // list. If not loaded yet (cold launch with deep link), set
+            // it now — the session-load path will pick it up once the
+            // list refresh completes.
+            openSession(sid)
+            deepLink.pendingSessionId = nil
+        }
+        .onChange(of: scenePhase) { phase in
+            // [T-ios-scenephase-active-sigkill] Defer ALL .active work off the
+            // synchronous callback. Writing @Published (SyncCore.isAppInBackground)
+            // here triggers objectWillChange → SwiftUI view invalidation in the
+            // same runloop tick as the foreground view-graph re-evaluation → SIGTRAP.
+            if phase == .active {
+                Task { @MainActor in
+                    await Task.yield()
+                    // Guard against rapid bg→fg→bg: if scenePhase already
+                    // changed back, skip the stale .active work.
+                    guard scenePhase == .active else { return }
+                    RoomCloudSync.shared.schedule()
+                    PsycheHaptics.preparePatterns()
+                    // Commit any push that arrived
+                    // while backgrounded. Runs here — after the `Task.yield()`
+                    // that keeps .active work off the synchronous callback — so
+                    // the pushed screen's first layout pass lands on its own
+                    // runloop turn with a full frame budget, never inside the
+                    // foreground-transition tick.
+                    flushPendingBackgroundNavigation()
+                    fetchAlarmsIfNeeded()
+                    if #available(iOS 17.0, *) {
+                        SyncCore.shared.isAppInBackground = false
+                        // [T-icloud-migration-keeps-going] A migration that
+                        // suspended (no progress for a window, or left
+                        // suspended by an older build) picks up again on
+                        // foreground instead of waiting for a cold launch.
+                        // No-op unless suspended and idle.
+                        Task { await MigrationEngine.shared.resumeIfSuspended(trigger: "foreground") }
+                    }
+                    #if DEBUG
+                    IdleTimerLease.set(.debugMenu, held: keepScreenAwake, reason: "active")
+                    #endif
+                    // Defense-in-depth behind the
+                    // structural .ignoresSafeArea immunity on the session lists:
+                    // on foreground return with the HOME screen actually showing
+                    // (no pushed chat on compact, no selected session on split —
+                    // a split chat column may legitimately hold composer focus)
+                    // and the inline search bar not focused, no responder is
+                    // legitimate. Resign whatever UIKit resurrected during the
+                    // background snapshot pass so its stale keyboard inset can't
+                    // inflate the window's bottom safe area.
+                    if !searchFocused, navigationPath.isEmpty, selectedSessionId == nil {
+                        UIApplication.shared.sendAction(
+                            #selector(UIResponder.resignFirstResponder),
+                            to: nil, from: nil, for: nil)
+                    }
+                }
+            } else {
+                if #available(iOS 17.0, *) {
+                    SyncCore.shared.isAppInBackground = (phase != .active)
+                }
+            }
+        }
+    }
+
+    // MARK: Stored state used by the extension files
+    //
+    // Swift extensions cannot declare stored properties, so the state the
+    // ContentView+*.swift files need is declared here, in the order it had
+    // when ContentView was a single file.
+
+    // Search field focus (shared with HomeBotListView).
+    @State var searchFocused = false
+}

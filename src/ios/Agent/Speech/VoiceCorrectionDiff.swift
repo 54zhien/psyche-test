@@ -1,0 +1,174 @@
+import Foundation
+
+/// Pure text-diff helpers for voice correction, split out of `VoiceCorrectionEngine`.
+///
+/// The engine itself depends on the provider stack (it calls an LLM), which would drag half
+/// the app into any target that wants to unit-test the diff logic. These functions are pure
+/// string math with no such dependency, so they live here and the unit tests can compile
+/// them on their own.
+enum VoiceCorrectionDiff {
+
+    // MARK: - Diff helpers
+
+    /// Share of the text that changed, by Levenshtein over edit units: each CJK character
+    /// or symbol is one unit, and each run of ASCII letters/digits is ONE unit.
+    ///
+    /// [T-voice-mixed-term-restore] Counting raw characters made restoring an English
+    /// term look like a rewrite: "看看遗穴" -> "看看Issue" is one word swapped, but 5 of 7
+    /// characters differ (0.71 > 0.5) and the correction was thrown away. A Latin word is
+    /// one spoken word, so it is one unit here (2 of 4 = 0.5, accepted).
+    static func charChangeRatio(from: String, to: String) -> Double {
+        let a = editUnits(from), b = editUnits(to)
+        if a.isEmpty && b.isEmpty { return 0 }
+        return Double(levenshtein(a, b)) / Double(max(a.count, b.count, 1))
+    }
+
+    static func editUnits(_ text: String) -> [String] {
+        var units: [String] = []
+        var word = ""
+        for c in text {
+            if c.isASCII && (c.isLetter || c.isNumber) { word.append(c); continue }
+            if !word.isEmpty { units.append(word); word = "" }
+            units.append(String(c))
+        }
+        if !word.isEmpty { units.append(word) }
+        return units
+    }
+
+    private static func levenshtein(_ a: [String], _ b: [String]) -> Int {
+        if a.isEmpty { return b.count }
+        if b.isEmpty { return a.count }
+        var previous = Array(0...b.count)
+        var current = [Int](repeating: 0, count: b.count + 1)
+        for i in 1...a.count {
+            current[0] = i
+            for j in 1...b.count {
+                current[j] = min(previous[j] + 1, current[j - 1] + 1,
+                                 previous[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1))
+            }
+            swap(&previous, &current)
+        }
+        return previous[b.count]
+    }
+
+    /// Align segmented words and report each contiguous replacement as one
+    /// pair, even when token boundaries change (张山|说 → 张三说). This keeps
+    /// abbreviations such as MediaS → Media Server intact. Ignore stand-alone
+    /// insertions and deletions when assigning dictionary feedback.
+    static func tokenPairs(from: String, to: String) -> [(from: String, to: String)] {
+        let aTokens = TextSegmenter.shared.segment(from)
+        let bTokens = TextSegmenter.shared.segment(to)
+        guard !aTokens.isEmpty || !bTokens.isEmpty else { return [] }
+
+        var pairs: [(from: String, to: String)] = []
+        for op in LCSDiff.diff(aTokens, bTokens) {
+            guard case .replace(let old, let new) = op else { continue }
+            let was = joinTokens(old)
+            let became = joinTokens(new)
+            guard !was.isEmpty, !became.isEmpty, was != became else { continue }
+            // [T-correction-admission-multisignal] Loose sanity cap only — the
+            // real "homophone vs rewrite / acronym / digit" judgement is
+            // CorrectionAdmission's, applied per-pair by the recorder. A cap
+            // keeps a pathological many-token replace from ballooning into a
+            // whole-clause span (which admission would reject as too_global
+            // anyway); the real decision is one layer up.
+            let ratio = Double(max(was.count, became.count)) / Double(max(1, min(was.count, became.count)))
+            guard ratio <= 8.0 else { continue }
+            pairs.append((from: was, to: became))
+        }
+        return pairs
+    }
+
+    /// Join tokens back into a readable span. Latin tokens are space-joined
+    /// ("Media" + "Server" → "Media Server"); CJK/punctuation tokens abut with
+    /// no separator ("张三" + "说" → "张三说"). Mixed runs put a space only
+    /// between two Latin/digit tokens, matching how the source text reads.
+    private static func joinTokens(_ tokens: [String]) -> String {
+        var out = ""
+        for token in tokens {
+            if !out.isEmpty,
+               let last = out.last, let first = token.first,
+               isLatinOrDigit(last), isLatinOrDigit(first) {
+                out.append(" ")
+            }
+            out.append(token)
+        }
+        return out
+    }
+
+    private static func isLatinOrDigit(_ c: Character) -> Bool {
+        c.isASCII && (c.isLetter || c.isNumber)
+    }
+}
+
+// MARK: - LCS token diff
+
+/// Token-level LCS diff (design §5). Used both by the recorder (to learn from a manual
+/// edit) and by the engine (to summarise what the model changed).
+enum LCSDiff {
+    enum Op: Equatable {
+        case equal([String])
+        case replace(old: [String], new: [String])
+        case insert([String])
+        case delete([String])
+    }
+
+    static func diff(_ a: [String], _ b: [String]) -> [Op] {
+        // Classic LCS table. Transcripts are sentence-sized, so O(n·m) is fine here — and
+        // it runs off the main actor anyway (§12.6).
+        let n = a.count, m = b.count
+        if n == 0 && m == 0 { return [] }
+        if n == 0 { return [.insert(b)] }
+        if m == 0 { return [.delete(a)] }
+
+        var lengths = Array(repeating: Array(repeating: 0, count: m + 1), count: n + 1)
+        for i in stride(from: n - 1, through: 0, by: -1) {
+            for j in stride(from: m - 1, through: 0, by: -1) {
+                lengths[i][j] = a[i] == b[j]
+                    ? lengths[i + 1][j + 1] + 1
+                    : max(lengths[i + 1][j], lengths[i][j + 1])
+            }
+        }
+
+        var ops: [Op] = []
+        var i = 0, j = 0
+        var pendingOld: [String] = [], pendingNew: [String] = [], pendingEqual: [String] = []
+
+        func flushChanges() {
+            guard !pendingOld.isEmpty || !pendingNew.isEmpty else { return }
+            if !pendingOld.isEmpty && !pendingNew.isEmpty {
+                ops.append(.replace(old: pendingOld, new: pendingNew))
+            } else if !pendingOld.isEmpty {
+                ops.append(.delete(pendingOld))
+            } else {
+                ops.append(.insert(pendingNew))
+            }
+            pendingOld = []; pendingNew = []
+        }
+        func flushEqual() {
+            guard !pendingEqual.isEmpty else { return }
+            ops.append(.equal(pendingEqual)); pendingEqual = []
+        }
+
+        while i < n && j < m {
+            if a[i] == b[j] {
+                flushChanges()
+                pendingEqual.append(a[i]); i += 1; j += 1
+            } else {
+                flushEqual()
+                if lengths[i + 1][j] >= lengths[i][j + 1] {
+                    pendingOld.append(a[i]); i += 1
+                } else {
+                    pendingNew.append(b[j]); j += 1
+                }
+            }
+        }
+        flushEqual()
+        while i < n { pendingOld.append(a[i]); i += 1 }
+        while j < m { pendingNew.append(b[j]); j += 1 }
+        flushChanges()
+        return ops
+    }
+}
+
+

@@ -1,0 +1,213 @@
+//  AIChatView, message area: the message list container with its top inset,
+//  scroll-to-top / bottom buttons, the floating tool preview, and the content
+//  width cap for regular size classes.
+
+import AVFoundation
+import AVKit
+import Combine
+import GameController
+import PhotosUI
+import QuickLook
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+import WebKit
+
+extension AIChatView {
+    // MARK: - Messages
+
+    /// [T-scheduled-banner] On iOS 26 the content runs behind the navigation
+    /// bar and the top banners, so the list adds their height to its top
+    /// inset; earlier iOS lays the list out below both.
+    static func listTopInset(forTopBanners height: CGFloat) -> CGFloat {
+        if #available(iOS 26, *) { return height }
+        return 0
+    }
+
+    @ViewBuilder
+    var chatMessagesWithBottomBar: some View {
+        let composerStack = VStack(spacing: 0) {
+            #if DEBUG
+            if isReadOnly {
+                forkBanner
+            } else {
+                inputBar
+                    .modifier(ChatSearchComposerHider(hidden: isChatSearchActive))
+            }
+            #else
+            inputBar
+                .modifier(ChatSearchComposerHider(hidden: isChatSearchActive))
+            #endif
+        }
+        .sheet(item: $helperSheetTarget) { target in
+            HelperTranscriptPage(target: target)
+                .helperTranscriptSheetStyle()
+        }
+        .sheet(item: $agentCallbackDetail) { target in
+            if target.opensScheduledTaskPage {
+                ScheduledTaskDetailView(callback: target.callback,
+                                        hostSessionId: target.hostSessionId)
+            } else {
+                ToolLiveSheet(toolBlocks: [target.block], initialIdx: 0, browserPool: nil)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openAgentCallback)) { note in
+            if let block = note.userInfo?["block"] as? AssistantBlock {
+                agentCallbackDetail = AgentCallbackDetailTarget(block: block)
+                return
+            }
+            guard let cb = note.userInfo?["callback"] as? AgentCallback else { return }
+            if let sid = note.userInfo?["sessionId"] as? String, !sid.isEmpty,
+               let mine = vm.sessionId, sid != mine { return }
+            agentCallbackDetail = AgentCallbackDetailTarget(callback: cb, hostSessionId: vm.sessionId)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openHelperSheet)) { note in
+            guard let childId = note.userInfo?["childSessionId"] as? String else { return }
+            if let parent = note.userInfo?["parentSessionId"] as? String, !parent.isEmpty,
+               let mine = vm.sessionId, parent != mine { return }
+            let title = (note.userInfo?["title"] as? String) ?? ""
+            helperSheetTarget = HelperSheetTarget(id: childId, title: title)
+        }
+
+        messagesArea
+            .overlay(alignment: .bottom) {
+                ZStack(alignment: .bottom) {
+                    if vm.showSlashMenu || vm.showMentionMenu {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if vm.showSlashMenu { vm.dismissSlashMenu() }
+                                else if vm.showMentionMenu { vm.dismissMentionMenu() }
+                            }
+                            .modifier(ComposerThinkingVisibility(mode: thinkingMode))
+                    }
+                    // Pending per-Bot tool approvals (BotApprovalPolicy .ask)
+                    // ride directly above the composer, so the prompt is
+                    // always visible in the active session, follows the
+                    // keyboard, and never competes with the pinned top
+                    // banner stack. Empty when nothing is pending.
+                    VStack(spacing: 0) {
+                        // Pin the button to the actual composer stack, including
+                        // keyboard, attachment and approval transitions.
+                        jumpControls
+                            .padding(.bottom, -PsycheSpacing.xs)
+                            .zIndex(1)
+                        if let sid = vm.sessionId, !isChatSearchActive {
+                            PsychePendingQuestions(sessions: [sid], panel: $pendingQuestionPanel) { dismissChatKeyboard() }
+                        }
+                        BotApprovalBannerHost(sessionId: vm.sessionId)
+                        composerStack
+                    }
+                    inputPopupOverlay
+                        .padding(.bottom, inputBarHeight)
+                        .modifier(ComposerThinkingVisibility(mode: thinkingMode))
+                }
+            }
+            .padding(.bottom, composerAttachmentPanel.keyboardReservation)
+    }
+
+    var messagesArea: some View {
+        ZStack {
+            CollectionViewMessageListV3(
+                vm: vm,
+                replyOnly: true,
+                onRetryMessage: { id in
+                    Task { if await vm.retryFromMessage(id) { vm.forceScrollToBottom.send() } }
+                },
+                // The avatar belongs to the active Bot when one is present.
+                // Use the same editor as the chat title for that Bot.
+                onOpenSoulSettings: {
+                    if let bot = vm.activeBotProfile {
+                        guard !isReadOnly else { return }
+                        dismissChatKeyboard()
+                        editingChatBot = BotStore.shared.bot(id: bot.id) ?? bot
+                        return
+                    }
+                    guard let url = URL(string: "psyche://settings/soul") else { return }
+                    _ = handlePsycheURLTap(url)
+                },
+                onEdit: { [self] msgId in
+                    vm.editMessage(msgId)
+                    inputFocused = true
+                },
+                onDeleteFrom: { vm.deleteFromMessage($0) },
+                onWithdraw: { vm.withdrawQueuedMessage($0) },
+                onStop: { vm.stopCurrentCommand() },
+                onBrowserTakeover: { vm.browserTakeoverActive = true },
+                onTakeoverDone: { vm.resumeFromBrowserTakeover() },
+                onCompact: { msgId in compactConfirmMessageId = msgId },
+                onRevertCompact: { Task { await vm.revertCompact() } },
+                onForceSync: { [self] in
+                    guard let sid = vm.sessionId else { return }
+                    Task {
+                        let count = await ChatStore.shared.forceSyncSession(sid)
+                        if #available(iOS 17.0, *), count > 0 {
+                            SyncCore.shared.scheduleSend(delay: 1)
+                        }
+                    }
+                },
+                onShareMessages: { messageId in openSharePicker(selecting: messageId) },
+                maxContentWidth: maxContentWidth ?? 0,
+                inputBarHeight: inputBarHeight,
+                extraTopInset: Self.listTopInset(forTopBanners: topBannersHeight),
+                composerLiveHeight: composerLiveHeight,
+                bottomFadeClearance: composerFadeClearance,
+                composerBlurHeight: showsComposerFade ? measuredComposerHeight : 0,
+                indicatorSource: transcriptIndicator,
+                composerPanel: composerAttachmentPanel
+            )
+            .ignoresSafeArea(.container, edges: .bottom)
+            .modifier(ConversationScrollEdges())
+            // Empty/loading overlay for tap-to-dismiss-keyboard.
+            if vm.isLoadingSession || (vm.messages.isEmpty && vm.activeBotProfile == nil) {
+                Color.clear
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture { inputFocused = false }
+            }
+        }
+    }
+
+    private var jumpControls: some View {
+        ZStack(alignment: .bottomTrailing) {
+            ConversationJumpButton(visible: showsJumpToLatest) {
+                dismissChatKeyboard()
+                vm.forceScrollToBottom.send()
+            }
+            .frame(width: 44, height: 44)
+            BrowserDownloadFloatingButton(sessionId: vm.sessionId ?? "") {
+                dismissChatKeyboard()
+                showDownloadsPanel = true
+            }
+            .padding(.bottom, showsJumpToLatest ? 48 : 0)
+        }
+        .frame(maxWidth: maxContentWidth ?? .infinity, alignment: .trailing)
+        .modifier(ComposerDockInset(inset: composerSideInset))
+    }
+
+    private var showsComposerFade: Bool {
+        inputBarHeight > 0 && !isChatSearchActive && !vm.messages.isEmpty && !reduceTransparencyForComposerBlur
+    }
+
+    /// Use the same full measurement as the coordinator's live resize path.
+    /// The collection controller adds the bottom safe area and overlap once.
+    private var measuredComposerHeight: CGFloat {
+        max(0, latestInputBarFrameH > 0 ? latestInputBarFrameH : inputBarHeight)
+    }
+
+    /// Resting message clearance is independent of the visual blur extent.
+    private var composerFadeClearance: CGFloat {
+        guard showsComposerFade else { return 0 }
+        return 22
+    }
+
+    private var showsJumpToLatest: Bool {
+        !isChatSearchActive && !vm.isLoadingSession && !vm.isNearBottom
+    }
+
+    /// Max content width — unconstrained in compact (portrait iPhone),
+    /// capped in regular (landscape / iPad) for readability.
+    var maxContentWidth: CGFloat? {
+        hSizeClass == .regular ? 900 : nil
+    }
+}

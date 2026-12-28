@@ -1,0 +1,193 @@
+//  ChatStore, the persisted session preview: updating / recomputing the
+//  stored list preview when messages change, so listSessions need not decode
+//  messages.
+
+import Foundation
+import SQLite3
+import SwiftAnthropic
+import UIKit
+import os.log
+
+extension ChatStore {
+    /// Older part flags have no media bit. Look for a top-level encoded
+    /// media part only when there's no text; a tool's nested mediaRef field
+    /// doesn't have this type discriminator.
+    static let userPreviewPredicateSQL = """
+        ((m.part_flags & \(partFlagHasText)) != 0 OR instr(m.parts_json, '"type":"mediaRef"') > 0)
+        """
+    // MARK: - Persisted session preview [T-ios-listsessions-perf]
+
+    /// Apply a freshly-written message to its session's stored preview.
+    ///
+    /// The rule reproduces exactly what listSessions used to derive by
+    /// re-reading both candidate rows on every refresh: the latest ASSISTANT
+    /// message with text or a tool_use wins, UNLESS the latest USER text
+    /// message is strictly newer by sort_order (the user has just sent
+    /// something the assistant has not answered yet). Ties go to the
+    /// assistant, matching the old `uo > ao` comparison.
+    ///
+    /// Applied incrementally, that becomes: overwrite the stored preview when
+    /// this message's sort_order is >= the stored one (it is at least as
+    /// recent), and additionally require that a user message not displace an
+    /// assistant message at the SAME sort_order. Because sort_order increases
+    /// monotonically per session, a message arriving now always has the
+    /// highest sort_order in its session, so the common path is a plain
+    /// overwrite — the comparison only matters for out-of-order arrivals from
+    /// an iCloud merge.
+    ///
+    /// Messages carrying no displayable part (a tool_result, an empty
+    /// assistant row) leave the stored preview alone: they are exactly the
+    /// rows the old SQL's part_flags filter excluded.
+    @discardableResult
+    func updateStoredPreview(
+        sessionId: String, parts: [ContentPart], flags: Int,
+        role: MessageRole, sortOrder: Int
+    ) -> Bool {
+        // A top-level media reference can be the whole user turn. Nested
+        // tool result images must not replace the conversation preview.
+        let qualifies = role == .assistant
+            ? (flags & (Self.partFlagHasText | Self.partFlagHasToolUse)) != 0
+            : (flags & Self.partFlagHasText) != 0 || parts.contains {
+                if case .mediaRef = $0 { return true }
+                return false
+            }
+        guard qualifies else { return true }
+        if role == .user && (peerPreviewSessions.contains(sessionId) || parts.contains(where: { part in
+            guard case .text(let text) = part else { return false }
+            return text.contains("psyche-peer-assignment") || text.contains("[From @")
+        })) {
+            for case .text(let text) in parts where !text.isEmpty {
+                let visible = RawMessage.stripSystemReminders(text).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !visible.isEmpty, !RawMessage.isInternalUserNudgeText(visible) else { continue }
+                if BotHandoffLedger.peerPromptKind(visible) == .assignment {
+                    peerPreviewSessions.insert(sessionId)
+                } else {
+                    peerPreviewSessions.remove(sessionId)
+                }
+                break
+            }
+        }
+        guard !peerPreviewSessions.contains(sessionId) else { return true }
+
+        // Avoid decoding the message we just encoded for the INSERT.
+        guard let preview = previewText(from: parts) else { return true }
+
+        // `>=` for an assistant row (it wins ties), `>` for a user row (it must
+        // be strictly newer to displace the assistant).
+        // A stored position above every row of the session is stale (an older
+        // repair renumbered the rows below it) and loses to any new message.
+        let comparison = role == .assistant ? ">=" : ">"
+        let sql = SessionOrderRules.storedPreviewUpdateSQL(comparison: comparison)
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            bindText(stmt, index: 1, value: preview)
+            sqlite3_bind_int64(stmt, 2, Int64(sortOrder))
+            bindText(stmt, index: 3, value: sessionId)
+            sqlite3_bind_int64(stmt, 4, Int64(sortOrder))
+            bindText(stmt, index: 5, value: sessionId)
+            defer { sqlite3_finalize(stmt) }
+            return sqlite3_step(stmt) == SQLITE_DONE
+        }
+        sqlite3_finalize(stmt)
+        return false
+    }
+
+    /// Recompute one session's preview from its messages the way listSessions
+    /// always has, and store it. Used for the NULL fallback (rows written
+    /// before the column existed) and after a delete, where the winning
+    /// message may have been the one removed and the preview must move
+    /// BACKWARDS — something the incremental rule deliberately cannot do.
+    func recomputeStoredPreview(sessionId: String) {
+        let asstMask = Self.partFlagHasText | Self.partFlagHasToolUse
+        let sql = """
+            SELECT
+              (SELECT m.parts_json FROM messages m
+                WHERE m.session_id = ? AND m.role = 'assistant'
+                  AND (m.part_flags & \(asstMask)) != 0
+                ORDER BY m.sort_order DESC LIMIT 1),
+              (SELECT m.parts_json FROM messages m
+                WHERE m.session_id = ? AND m.role = 'user'
+                  AND \(Self.userPreviewPredicateSQL)
+                ORDER BY m.sort_order DESC LIMIT 1),
+              (SELECT m.sort_order FROM messages m
+                WHERE m.session_id = ? AND m.role = 'assistant'
+                  AND (m.part_flags & \(asstMask)) != 0
+                ORDER BY m.sort_order DESC LIMIT 1),
+              (SELECT m.sort_order FROM messages m
+                WHERE m.session_id = ? AND m.role = 'user'
+                  AND \(Self.userPreviewPredicateSQL)
+                ORDER BY m.sort_order DESC LIMIT 1)
+            """
+        var stmt: OpaquePointer?
+        var preview: String?
+        var order: Int?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            for i in 1...4 {
+                bindText(stmt, index: Int32(i), value: sessionId)
+            }
+            if sqlite3_step(stmt) == SQLITE_ROW {
+                let asstRaw = Self.colTextOpt(stmt, 0)
+                let userRaw = Self.colTextOpt(stmt, 1)
+                let asstOrder: Int? = sqlite3_column_type(stmt, 2) != SQLITE_NULL
+                    ? Int(sqlite3_column_int64(stmt, 2)) : nil
+                let userOrder: Int? = sqlite3_column_type(stmt, 3) != SQLITE_NULL
+                    ? Int(sqlite3_column_int64(stmt, 3)) : nil
+                let asstText = isPeerAssignmentJSON(userRaw) ? nil : asstRaw.flatMap { extractTextFromPartsJSON($0) }
+                let userText = userRaw.flatMap { extractTextFromPartsJSON($0) }
+                switch (asstText, userText) {
+                case let (a?, u?):
+                    if let ao = asstOrder, let uo = userOrder, uo > ao {
+                        preview = u; order = uo
+                    } else {
+                        preview = a; order = asstOrder
+                    }
+                case let (a?, nil): preview = a; order = asstOrder
+                case let (nil, u?): preview = u; order = userOrder
+                default: break
+                }
+            }
+        }
+        sqlite3_finalize(stmt)
+        // Empty-string sentinel rather than NULL when nothing is displayable —
+        // NULL means "never computed" and would re-trigger the slow backfill
+        // path on every refresh. See the backfill write in listSessions.
+        storePreview(sessionId: sessionId, text: preview ?? "", sortOrder: order)
+    }
+
+    /// The session a message belongs to, or nil if the row is gone.
+    func sessionIdForMessage(_ messageId: String) -> String? {
+        let sql = "SELECT session_id FROM messages WHERE id = ?"
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        sqlite3_bind_text(stmt, 1, (messageId as NSString).utf8String, -1, nil)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        let sid = Self.colText(stmt, 0)
+        return sid.isEmpty ? nil : sid
+    }
+
+    func isPeerAssignmentJSON(_ json: String?) -> Bool {
+        guard let json, json.contains("psyche-peer-assignment") || json.contains("[From @"),
+              let parts = try? JSONDecoder().decode([ContentPart].self, from: Data(json.utf8)) else { return false }
+        for case .text(let text) in parts {
+            let visible = RawMessage.stripSystemReminders(text).trimmingCharacters(in: .whitespacesAndNewlines)
+            if BotHandoffLedger.peerPromptKind(visible) == .assignment { return true }
+        }
+        return false
+    }
+
+    /// Unconditional write of the preview pair (used by the recompute paths,
+    /// which have already decided the winner).
+    func storePreview(sessionId: String, text: String?, sortOrder: Int?) {
+        let sql = "UPDATE sessions SET preview_text = ?, preview_sort_order = ? WHERE id = ?"
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            bindOptionalText(stmt, index: 1, value: text)
+            if let sortOrder { sqlite3_bind_int64(stmt, 2, Int64(sortOrder)) }
+            else { sqlite3_bind_null(stmt, 2) }
+            bindText(stmt, index: 3, value: sessionId)
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
+    }
+}

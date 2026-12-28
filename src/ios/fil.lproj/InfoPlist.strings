@@ -1,0 +1,20 @@
+/* Info.plist permission strings — Filipino */
+
+"NSLocationWhenInUseUsageDescription" = "Ginagamit ng Psyche ang iyong lokasyon kapag hiniling mo ito sa tool ng lokasyon.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Kung pinagana mo ang pagpapatuloy sa background gamit ang lokasyon, gumagamit ang Psyche ng mga update sa lokasyon upang makatulong na magpatuloy ang mga gawain ng agent sa background.";
+"NSCalendarsUsageDescription" = "Ina-access ng Psyche ang Kalendaryo para matingnan ng AI agent ang iyong iskedyul, masuri ang bakanteng oras, at makagawa ng mga event para sa iyo.";
+"NSCalendarsFullAccessUsageDescription" = "Ina-access ng Psyche ang Kalendaryo para matingnan ng AI agent ang iyong iskedyul, masuri ang bakanteng oras, at makagawa ng mga event para sa iyo.";
+"NSRemindersUsageDescription" = "Ina-access ng Psyche ang Reminders para makahanap at makagawa ang AI agent ng mga paalala para sa iyo.";
+"NSRemindersFullAccessUsageDescription" = "Ina-access ng Psyche ang Reminders para makahanap at makagawa ang AI agent ng mga paalala para sa iyo.";
+"NSCameraUsageDescription" = "Kailangan ng Psyche ng access sa camera para kumuha ng litrato para sa mga usapan sa AI.";
+"NSPhotoLibraryUsageDescription" = "Ginagamit ng Psyche ang mga larawan sa chat at inihahambing ang mga ito sa device. Puwede kang gumawa ng album at kumpirmahin ang mga kopyang buburahin.";
+"NSPhotoLibraryAddUsageDescription" = "Kailangan ng Psyche ng pahintulot para mag-save ng mga video at larawan sa iyong Photo Library.";
+"NSHealthShareUsageDescription" = "Ina-access ng Psyche ang HealthKit para mabasa ng AI agent ang datos ng kalusugan gaya ng hakbang, tibok ng puso, tulog, at workout para sa iyo.";
+"NSHealthUpdateUsageDescription" = "Nagsusulat ang Psyche sa HealthKit para maitala ng AI agent ang datos ng kalusugan gaya ng hakbang, timbang, at inom ng tubig para sa iyo.";
+"NSContactsUsageDescription" = "Ina-access ng Psyche ang Contacts para makahanap, makapagpakita, at makapamahala ang AI agent ng iyong mga contact para sa iyo.";
+"NSAppleMusicUsageDescription" = "Makakahanap at makakapagpatugtog ang Psyche ng musika, makakapagsuri ng library at makakapagdagdag ng mga kanta o playlist na kinumpirma mo.";
+"NSMicrophoneUsageDescription" = "Kailangan ng Psyche ng access sa mikropono para sa voice input sa chat.";
+"NSSpeechRecognitionUsageDescription" = "Gumagamit ang Psyche ng speech recognition para gawing text message ang iyong boses.";
+"NSHomeKitUsageDescription" = "Ina-access ng Psyche ang HomeKit para masuri at makontrol ng AI agent ang iyong mga smart home device para sa iyo.";
+"NSAlarmKitUsageDescription" = "Gumagamit ang Psyche ng AlarmKit para makapag-set ang AI agent ng mga alarm at timer para sa iyo.";
+"NSLocalNetworkUsageDescription" = "Ginagamit ng Psyche ang access sa lokal na network upang kumonekta sa mga model sa LAN at sa mga lokal na serbisyo sa pag-debug.";

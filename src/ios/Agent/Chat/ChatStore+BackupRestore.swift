@@ -1,0 +1,374 @@
+//  ChatStore, backup restore writes (docs/backup-restore-design.md section
+//  8): restoring sessions, messages and compaction markers, and clearing
+//  restore tombstones.
+
+import Foundation
+import SQLite3
+import SwiftAnthropic
+import UIKit
+import os.log
+
+private let logger = AppLogger(category: "ChatStore")
+
+// MARK: - Backup Restore (docs/backup-restore-design.md §8)
+
+/// Restore-side writes for the backup importer (docs/backup-restore-design.md §8.3).
+///
+/// These deliberately do NOT reuse `mergeRemoteSession` / `mergeRemoteMessage`.
+/// Those are the CloudKit inbound path and carry three behaviours that are
+/// correct for sync and wrong for a restore:
+///
+///  1. **`remote_origin_device_id`** — the sync insert stamps the originating
+///     device, which makes the row render with a ☁️ remote badge and become
+///     eligible for `deleteLocalSessionIfFromDevice`. Restored data is THIS
+///     device's data; it must be indistinguishable from locally-authored rows,
+///     so this column stays NULL. (The parameter is a non-optional `String`, so
+///     the sync path physically cannot write NULL — passing "" would read back
+///     as non-nil and still show the badge.)
+///  2. **Tombstone resurrection guards** — `isResurrectionOfDeleted` silently
+///     drops a record whose id was recently deleted locally. That is right for
+///     a late CloudKit echo and wrong for a user explicitly asking to restore a
+///     backup: they would get a "success" report with rows missing. The
+///     importer clears the tombstone only once the session is known to exist
+///     (see `clearRestoreTombstone`).
+///  3. **`SessionActivityTracker` deferral** — a running agent loop makes the
+///     sync path skip the session entirely. A restore must not silently skip;
+///     the importer refuses to touch a running session up front and reports it
+///     instead.
+///
+/// Everything here is "last-writer-wins by updated_at", matching §8.2's Merge
+/// semantics, and none of it writes `sync_pushed_records` or tombstones (§8.3).
+extension ChatStore {
+
+    enum RestoreOutcome {
+        case inserted
+        case updated
+        /// Local copy is newer — Merge mode keeps it (§8.2).
+        case skippedLocalNewer
+        /// Parent session missing, so the row would dangle.
+        case skippedNoParent
+        /// The database rejected a read or write during restore.
+        case failed
+    }
+
+    // MARK: - Sessions
+
+    /// Upsert a session as locally-authored data.
+    ///
+    /// LWW on `updated_at`, so re-running a restore is a no-op and a newer local
+    /// edit survives.
+    func restoreSession(_ session: ChatSession,
+                        memoryEnabled: Bool,
+                        modelBinding: String?) -> RestoreOutcome {
+        let incoming = session.updatedAt.timeIntervalSince1970
+        var localUpdatedAt: Double?
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT updated_at FROM sessions WHERE id = ?", -1, &stmt, nil) == SQLITE_OK else {
+            logger.error("[Restore] session lookup prepare failed id=\(session.id.prefix(8)): \(String(cString: sqlite3_errmsg(db)))")
+            return .failed
+        }
+        sqlite3_bind_text(stmt, 1, (session.id as NSString).utf8String, -1, nil)
+        let lookupResult = sqlite3_step(stmt)
+        if lookupResult == SQLITE_ROW {
+            localUpdatedAt = sqlite3_column_double(stmt, 0)
+        } else if lookupResult != SQLITE_DONE {
+            logger.error("[Restore] session lookup failed id=\(session.id.prefix(8)): \(String(cString: sqlite3_errmsg(db)))")
+            sqlite3_finalize(stmt)
+            return .failed
+        }
+        sqlite3_finalize(stmt)
+
+        if let local = localUpdatedAt {
+            guard incoming > local else { return .skippedLocalNewer }
+            let sql = """
+                UPDATE sessions SET title = ?, category = ?, model_id = ?, updated_at = ?,
+                                    memory_enabled = ?, model_binding = ?, pinned_at = ?, folder_id = ?,
+                                    parent_session_id = ?, parent_tool_use_id = ?, source = ?,
+                                    bot_id = ?, segment_index = ?, is_archived_segment = ?
+                WHERE id = ?
+                """
+            var up: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &up, nil) == SQLITE_OK else {
+                logger.error("[Restore] session update prepare failed id=\(session.id.prefix(8)): \(String(cString: sqlite3_errmsg(db)))")
+                return .failed
+            }
+            bindText(up, 1, session.title)
+            bindText(up, 2, session.category)
+            sqlite3_bind_text(up, 3, (session.modelId as NSString).utf8String, -1, nil)
+            sqlite3_bind_double(up, 4, incoming)
+            sqlite3_bind_int(up, 5, memoryEnabled ? 1 : 0)
+            bindText(up, 6, modelBinding)
+            if let p = session.pinnedAt { sqlite3_bind_double(up, 7, p.timeIntervalSince1970) }
+            else { sqlite3_bind_null(up, 7) }
+            bindText(up, 8, session.folderId)
+            bindText(up, 9, session.parentSessionId)
+            bindText(up, 10, session.parentToolUseId)
+            bindText(up, 11, session.source)
+            bindText(up, 12, session.botId)
+            sqlite3_bind_int(up, 13, Int32(clamping: max(1, session.segmentIndex ?? 1)))
+            sqlite3_bind_int(up, 14, (session.isArchivedSegment ?? false) ? 1 : 0)
+            sqlite3_bind_text(up, 15, (session.id as NSString).utf8String, -1, nil)
+            let updateResult = sqlite3_step(up)
+            guard updateResult == SQLITE_DONE, sqlite3_changes(db) == 1 else {
+                logger.error("[Restore] session update failed id=\(session.id.prefix(8)): \(String(cString: sqlite3_errmsg(db)))")
+                sqlite3_finalize(up)
+                return .failed
+            }
+            sqlite3_finalize(up)
+            invalidateSessionListCache()
+            return .updated
+        }
+
+        // NOTE: remote_origin_device_id is intentionally omitted from the column
+        // list so it defaults to NULL — see the type doc above.
+        let sql = """
+            INSERT INTO sessions (id, title, category, model_id, created_at, updated_at,
+                                  memory_enabled, model_binding, pinned_at, folder_id,
+                                  parent_session_id, parent_tool_use_id, source,
+                                  bot_id, segment_index, is_archived_segment)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """
+        var ins: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &ins, nil) == SQLITE_OK else {
+            logger.error("[Restore] session insert prepare failed id=\(session.id.prefix(8)): \(String(cString: sqlite3_errmsg(db)))")
+            return .failed
+        }
+        sqlite3_bind_text(ins, 1, (session.id as NSString).utf8String, -1, nil)
+        bindText(ins, 2, session.title)
+        bindText(ins, 3, session.category)
+        sqlite3_bind_text(ins, 4, (session.modelId as NSString).utf8String, -1, nil)
+        sqlite3_bind_double(ins, 5, session.createdAt.timeIntervalSince1970)
+        sqlite3_bind_double(ins, 6, incoming)
+        sqlite3_bind_int(ins, 7, memoryEnabled ? 1 : 0)
+        bindText(ins, 8, modelBinding)
+        if let p = session.pinnedAt { sqlite3_bind_double(ins, 9, p.timeIntervalSince1970) }
+        else { sqlite3_bind_null(ins, 9) }
+        bindText(ins, 10, session.folderId)
+        bindText(ins, 11, session.parentSessionId)
+        bindText(ins, 12, session.parentToolUseId)
+        bindText(ins, 13, session.source)
+        bindText(ins, 14, session.botId)
+        sqlite3_bind_int(ins, 15, Int32(clamping: max(1, session.segmentIndex ?? 1)))
+        sqlite3_bind_int(ins, 16, (session.isArchivedSegment ?? false) ? 1 : 0)
+        let insertResult = sqlite3_step(ins)
+        guard insertResult == SQLITE_DONE else {
+            logger.error("[Restore] session insert failed id=\(session.id.prefix(8)): \(String(cString: sqlite3_errmsg(db)))")
+            sqlite3_finalize(ins)
+            return .failed
+        }
+        sqlite3_finalize(ins)
+        invalidateSessionListCache()
+        return .inserted
+    }
+
+    // MARK: - Messages
+
+    /// Upsert one message, preserving its id and its ORIGINAL `sort_order`.
+    ///
+    /// The append path (`appendMessages`) can't be used: it re-derives
+    /// `sort_order` from the local tail and bumps the session's `updated_at` to
+    /// now, which would both reorder a restored transcript and destroy the
+    /// timestamps the session LWW depends on.
+    func restoreMessage(id: String, sessionId: String, role: String, partsJson: String,
+                        createdAt: Date, tokenUsageJson: String?, sortOrder: Int,
+                        reasoningContent: String?, streamInterruptCount: Int,
+                        updatedAt: Date,
+                        // [T-token-attribution-snapshot] Carried through backup
+                        // restore so a restored package keeps its attribution.
+                        // nil for packages written before the fields existed.
+                        modelId: String? = nil, modelDisplayName: String? = nil,
+                        providerType: String? = nil, providerInstanceId: String? = nil,
+                        errorInfo: String? = nil, reasoningEchoJSON: String? = nil) -> RestoreOutcome {
+        var exists = false
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT id FROM sessions WHERE id = ?", -1, &stmt, nil) == SQLITE_OK else {
+            logger.error("[Restore] message parent lookup prepare failed session=\(sessionId.prefix(8)): \(String(cString: sqlite3_errmsg(db)))")
+            return .failed
+        }
+        sqlite3_bind_text(stmt, 1, (sessionId as NSString).utf8String, -1, nil)
+        let parentResult = sqlite3_step(stmt)
+        exists = parentResult == SQLITE_ROW
+        sqlite3_finalize(stmt)
+        guard exists || parentResult == SQLITE_DONE else {
+            logger.error("[Restore] message parent lookup failed session=\(sessionId.prefix(8)): \(String(cString: sqlite3_errmsg(db)))")
+            return .failed
+        }
+        guard exists else { return .skippedNoParent }
+
+        var localUpdated: Double?
+        var chk: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT updated_at FROM messages WHERE id = ?", -1, &chk, nil) == SQLITE_OK else {
+            logger.error("[Restore] message lookup prepare failed id=\(id.prefix(8)): \(String(cString: sqlite3_errmsg(db)))")
+            return .failed
+        }
+        sqlite3_bind_text(chk, 1, (id as NSString).utf8String, -1, nil)
+        let messageLookupResult = sqlite3_step(chk)
+        if messageLookupResult == SQLITE_ROW {
+            localUpdated = sqlite3_column_double(chk, 0)
+        }
+        sqlite3_finalize(chk)
+        guard messageLookupResult == SQLITE_ROW || messageLookupResult == SQLITE_DONE else {
+            logger.error("[Restore] message lookup failed id=\(id.prefix(8)): \(String(cString: sqlite3_errmsg(db)))")
+            return .failed
+        }
+
+        let incoming = updatedAt.timeIntervalSince1970
+        if let local = localUpdated, incoming <= local { return .skippedLocalNewer }
+
+        // part_flags is a derived column the list query uses for previews; it is
+        // computed from parts_json by the same SQL expression the sync backfill
+        // uses, so restored rows behave identically in listSessions.
+        let sql = """
+            INSERT INTO messages
+              (id, session_id, role, parts_json, created_at, token_usage, sort_order,
+               reasoning_content, stream_interrupt_count, updated_at, part_flags,
+               model_id, model_display_name, provider_type, provider_instance_id, error_info, reasoning_echo)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \(Self.partFlagsSQLExpr("?4")), ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+              session_id = excluded.session_id, role = excluded.role,
+              parts_json = excluded.parts_json, created_at = excluded.created_at,
+              token_usage = excluded.token_usage, sort_order = excluded.sort_order,
+              reasoning_content = excluded.reasoning_content,
+              stream_interrupt_count = excluded.stream_interrupt_count,
+              updated_at = excluded.updated_at, part_flags = excluded.part_flags,
+              model_id = COALESCE(excluded.model_id, messages.model_id),
+              model_display_name = COALESCE(excluded.model_display_name, messages.model_display_name),
+              provider_type = COALESCE(excluded.provider_type, messages.provider_type),
+              provider_instance_id = COALESCE(excluded.provider_instance_id, messages.provider_instance_id),
+              error_info = COALESCE(excluded.error_info, messages.error_info),
+              reasoning_echo = COALESCE(excluded.reasoning_echo, messages.reasoning_echo)
+            """
+        var ins: OpaquePointer?
+        var outcome: RestoreOutcome = localUpdated == nil ? .inserted : .updated
+        if sqlite3_prepare_v2(db, sql, -1, &ins, nil) == SQLITE_OK {
+            sqlite3_bind_text(ins, 1, (id as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(ins, 2, (sessionId as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(ins, 3, (role as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(ins, 4, (partsJson as NSString).utf8String, -1, nil)
+            sqlite3_bind_double(ins, 5, createdAt.timeIntervalSince1970)
+            bindText(ins, 6, tokenUsageJson)
+            sqlite3_bind_int(ins, 7, Int32(clamping: sortOrder))
+            bindText(ins, 8, reasoningContent)
+            sqlite3_bind_int(ins, 9, Int32(clamping: streamInterruptCount))
+            sqlite3_bind_double(ins, 10, incoming)
+            bindText(ins, 11, modelId)
+            bindText(ins, 12, modelDisplayName)
+            bindText(ins, 13, providerType)
+            bindText(ins, 14, providerInstanceId)
+            bindText(ins, 15, errorInfo)
+            bindText(ins, 16, reasoningEchoJSON)
+            if sqlite3_step(ins) != SQLITE_DONE {
+                logger.warning("[Restore] message insert failed id=\(id.prefix(8)): \(String(cString: sqlite3_errmsg(db)))")
+                outcome = .failed
+            }
+        } else {
+            logger.error("[Restore] message insert prepare failed id=\(id.prefix(8)): \(String(cString: sqlite3_errmsg(db)))")
+            outcome = .failed
+        }
+        sqlite3_finalize(ins)
+        return outcome
+    }
+
+    // MARK: - Compact markers
+
+    /// Markers are immutable, so presence alone decides — no LWW needed.
+    ///
+    /// Delegates the write to `insertCompactMarker` rather than re-deriving its
+    /// column list: that table has eleven columns including four legacy
+    /// migration fields, and a hand-written copy here would silently rot the
+    /// next time one is added. Its internal `markDirty` is exactly what §8.3
+    /// asks for, so it is left in place.
+    func restoreCompactMarker(_ marker: CompactMarker) -> RestoreOutcome {
+        var parentExists = false
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT id FROM sessions WHERE id = ?", -1, &stmt, nil) == SQLITE_OK else {
+            logger.error("[Restore] compact marker parent lookup prepare failed session=\(marker.sessionId.prefix(8)): \(String(cString: sqlite3_errmsg(db)))")
+            return .failed
+        }
+        sqlite3_bind_text(stmt, 1, (marker.sessionId as NSString).utf8String, -1, nil)
+        let parentResult = sqlite3_step(stmt)
+        parentExists = parentResult == SQLITE_ROW
+        sqlite3_finalize(stmt)
+        guard parentExists || parentResult == SQLITE_DONE else {
+            logger.error("[Restore] compact marker parent lookup failed session=\(marker.sessionId.prefix(8)): \(String(cString: sqlite3_errmsg(db)))")
+            return .failed
+        }
+        guard parentExists else { return .skippedNoParent }
+
+        var exists = false
+        var chk: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT id FROM compact_markers WHERE id = ?", -1, &chk, nil) == SQLITE_OK else {
+            logger.error("[Restore] compact marker lookup prepare failed id=\(marker.id.prefix(8)): \(String(cString: sqlite3_errmsg(db)))")
+            return .failed
+        }
+        sqlite3_bind_text(chk, 1, (marker.id as NSString).utf8String, -1, nil)
+        let markerResult = sqlite3_step(chk)
+        exists = markerResult == SQLITE_ROW
+        sqlite3_finalize(chk)
+        guard exists || markerResult == SQLITE_DONE else {
+            logger.error("[Restore] compact marker lookup failed id=\(marker.id.prefix(8)): \(String(cString: sqlite3_errmsg(db)))")
+            return .failed
+        }
+        if exists { return .skippedLocalNewer }
+
+        insertCompactMarker(marker)
+        guard getCompactMarker(id: marker.id) != nil else {
+            logger.error("[Restore] compact marker insert failed id=\(marker.id.prefix(8)): \(String(cString: sqlite3_errmsg(db)))")
+            return .failed
+        }
+        return .inserted
+    }
+
+    // MARK: - Tombstones
+
+    /// Clear any local delete tombstone for `sessionId` so a restore can put the
+    /// session back.
+    ///
+    /// Without this the resurrection guards would silently drop exactly the rows
+    /// a user is asking to recover — the "I deleted it, then restored an older
+    /// backup to get it back" case, which is a primary reason to have backups at
+    /// all. Restoring is an explicit user action, so it outranks the guard.
+    @discardableResult
+    func clearRestoreTombstone(sessionId: String) -> Bool {
+        // Both tables: the session tombstone blocks the session itself, and the
+        // per-record table (keyed by record_type + record_id) blocks its
+        // messages / compact markers. Matching on record_id alone clears every
+        // type for this id, which is what a full-session restore needs.
+        var succeeded = true
+        for sql in ["DELETE FROM deleted_session_tombstones WHERE session_id = ?",
+                    "DELETE FROM deleted_record_tombstones WHERE record_id = ?"] {
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+                logger.error("[Restore] tombstone clear prepare failed session=\(sessionId.prefix(8)): \(String(cString: sqlite3_errmsg(db)))")
+                sqlite3_finalize(stmt)
+                succeeded = false
+                continue
+            }
+            let bindResult = sqlite3_bind_text(stmt, 1, (sessionId as NSString).utf8String, -1, nil)
+            let stepResult = bindResult == SQLITE_OK ? sqlite3_step(stmt) : bindResult
+            if stepResult != SQLITE_DONE {
+                logger.error("[Restore] tombstone clear failed session=\(sessionId.prefix(8)): \(String(cString: sqlite3_errmsg(db)))")
+                succeeded = false
+            }
+            sqlite3_finalize(stmt)
+        }
+        return succeeded
+    }
+
+    /// True when a session is mid agent-loop. The importer refuses to write into
+    /// one rather than silently skipping it the way the sync path does.
+    nonisolated func isSessionRunning(_ sessionId: String) -> Bool {
+        SessionActivityTracker.isActiveThreadSafe(sessionId)
+    }
+
+    // MARK: - Helpers
+
+    private func bindText(_ stmt: OpaquePointer?, _ idx: Int32, _ value: String?) {
+        if let value {
+            sqlite3_bind_text(stmt, idx, (value as NSString).utf8String, -1, nil)
+        } else {
+            sqlite3_bind_null(stmt, idx)
+        }
+    }
+
+}

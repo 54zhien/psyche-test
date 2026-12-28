@@ -1,0 +1,207 @@
+// Bridges the chat screen to UICollectionView. The coordinator owns the
+// diffable snapshot, measurements, scroll position and per-cell bindings.
+// Keep reuse classes distinct across row kinds.
+
+import SwiftUI
+import UIKit
+import Combine
+import UniformTypeIdentifiers
+
+extension Notification.Name {
+    /// [T-ios-user-attach-mount-invalidate #182-followup] Posted by the send
+    /// queue's drain when it mounts processed attachments onto an
+    /// already-inserted user message (`chatMsg.attachments = attMetas`).
+    /// `object` is the message's UUID.
+    ///
+    /// The mount is a +70pt-per-row in-place content change on a cell whose
+    /// item identity does not move, so nothing on the normal invalidation path
+    /// (reconfigure / prepareForReuse) runs. Device forensics (2026-08-08)
+    /// showed the failure chain when the cell's
+    /// FIRST real self-size lands inside the pre-mount window: the tile-less
+    /// height (~68pt) enters `heightCache`, every later correct re-seed is
+    /// rejected by `setPrecalcHeight`'s occupied-slot guard, and the
+    /// width-matched cell cache + streaming-window short-circuit serve the
+    /// stale height for the rest of the turn — the bubble truncates to one
+    /// line with the tile seemingly detached above it. The Coordinator's
+    /// handler breaks the chain with a TARGETED invalidation of that one cell.
+    static let psycheUserAttachmentsMounted = Notification.Name("psycheUserAttachmentsMounted")
+}
+
+// MARK: - CollectionViewMessageListV3
+
+/// V3 message list: builds on V2's cell-per-block model but simplifies
+/// the scroll stability architecture:
+///
+/// - **Single height source**: UIKit self-sizing only (no GeometryReader)
+/// - **3-tier height resolution**: measured cache → precalc (NSAttributedString) → estimate
+/// - **2-state scroll model**: autoScrolling / userBrowsing (replaces V2's 6+ mechanisms)
+/// - **O(1) message lookup**: UUID index rebuilt on each snapshot
+struct CollectionViewMessageListV3: UIViewControllerRepresentable {
+    @Environment(\.openPsycheURL) private var messageLinkAction
+    @ObservedObject var vm: AIChatViewModel
+    var replyOnly = false
+    var onRetryMessage: ((UUID) -> Void)?
+    /// [T-ios-assistant-header-open-soul] Tap on the assistant avatar.
+    var onOpenSoulSettings: (() -> Void)?
+    var onEdit: ((UUID) -> Void)?
+    var onDeleteFrom: ((UUID) -> Void)?
+    var onWithdraw: ((UUID) -> Void)?
+    var onStop: (() -> Void)?
+    /// [T-p2-shared-workspace] Human takeover of a browser tab from a tool
+    /// sheet opened in THIS list (parent or helper mirror). Pauses that vm's
+    /// loop; `onTakeoverDone` resumes it.
+    var onBrowserTakeover: (() -> Void)?
+    var onTakeoverDone: (() -> Void)?
+    var onCompact: ((UUID) -> Void)?
+    var onRevertCompact: (() -> Void)?
+    var onForceSync: (() -> Void)?
+    /// [T-multi-select-share] "Share…" on a message: opens the share picker with
+    /// the unit containing this message selected.
+    var onShareMessages: ((UUID) -> Void)?
+    var maxContentWidth: CGFloat
+    var inputBarHeight: CGFloat
+    /// [T-scheduled-banner] Height of a banner pinned under the navigation bar
+    /// that the list must start below. Only non-zero on iOS 26, where the chat
+    /// content extends behind the bar (liquid glass) and so behind the banner;
+    /// on earlier iOS the banner's safe-area inset already moves the list down.
+    var extraTopInset: CGFloat = 0
+    /// [T-send-composer-shrink-absorb] The composer's undebounced height, so
+    /// rows appended right after a send can take the space a shrinking composer
+    /// releases (see `ComposerShrinkAbsorption`). nil = no composer.
+    var composerLiveHeight: ComposerLiveHeight? = nil
+    var bottomFadeClearance: CGFloat = 0
+    var composerBlurHeight: CGFloat? = nil
+    var indicatorSource: ChatScrollIndicator.Source? = nil
+    var composerPanel: ComposerAttachmentPanel? = nil
+
+    func makeUIViewController(context: Context) -> MessageListViewController {
+        let vc = MessageListViewController()
+        vc.usesConversationHeader = replyOnly
+        vc.composerBlurHeight = composerBlurHeight
+        context.coordinator.messageLinkAction = messageLinkAction
+        context.coordinator.replyOnly = replyOnly
+        context.coordinator.onOpenSoulSettings = onOpenSoulSettings
+        context.coordinator.maxContentWidth = maxContentWidth
+        context.coordinator.attach(to: vc, vm: vm)
+        vc.conversationViewport?.composer = composerPanel
+        // Drops are handled exclusively by the SwiftUI `.onDrop` on the chat
+        // root view. Previously a UIDropInteraction here intercepted drops on
+        // top of the collection view, which (a) suppressed SwiftUI's
+        // isTargeted highlight on the first drop and (b) on iPadOS 26.5 left
+        // SwiftUI's drop session state half-tracked, sticking the highlight
+        // on the second drag. See T-filedrop GH#12.
+        return vc
+    }
+
+    func updateUIViewController(_ vc: MessageListViewController, context: Context) {
+        let coord = context.coordinator
+        // The coordinator captured `vm` once in
+        // makeUIViewController → attach. SwiftUI reuses this representable's
+        // platform VC (and coordinator) across AIChatView re-creations, so when
+        // the ViewModelCache hands the re-created view a NEW AIChatViewModel
+        // instance for the same session, the coordinator kept driving the OLD
+        // one: every isNearBottom write landed on a VM nothing was observing,
+        // while the overlay's VM stayed at its initial isNearBottom=true — the
+        // jump button then stayed hidden even after scrolling back through history.
+        coord.replyOnly = replyOnly
+        coord.rebindViewModelIfNeeded(vm)
+        vc.composerBlurHeight = composerBlurHeight
+        coord.onRetryMessage = onRetryMessage
+        coord.messageLinkAction = messageLinkAction
+        coord.onOpenSoulSettings = onOpenSoulSettings
+        coord.onEdit = onEdit
+        coord.onDeleteFrom = onDeleteFrom
+        coord.onWithdraw = onWithdraw
+        coord.onStop = onStop
+        coord.sheetPresenter.onBrowserTakeover = onBrowserTakeover
+        coord.sheetPresenter.onTakeoverDone = onTakeoverDone
+        coord.onCompact = onCompact
+        coord.onRevertCompact = onRevertCompact
+        coord.onForceSync = onForceSync
+        coord.onShareMessages = onShareMessages
+        coord.maxContentWidth = maxContentWidth
+
+        // The measured input bar already includes any bottom tab bar clearance.
+        // Add the list's own breathing room here.
+        // [T-send-composer-shrink-absorb] `inputBarHeight` is debounced. Any
+        // part of a shrink the composer has already reported and appended rows
+        // have already consumed is taken out here too, so a re-render between
+        // the absorption and the debounce's commit does not put it back. When
+        // the commit lands, `noteCommitted` clears it and the two agree.
+        if coord.composerLiveHeight !== composerLiveHeight {
+            coord.composerLiveHeight?.onChange = nil
+            coord.composerLiveHeight = composerLiveHeight
+            composerLiveHeight?.onChange = { [weak coord] in coord?.composerLiveHeightDidChange() }
+        }
+        let barHeight = composerLiveHeight?.interactiveHeight ?? inputBarHeight
+        coord.composerShrink.noteCommitted(barHeight)
+        let bottomPad: CGFloat = barHeight + 8 - coord.composerShrink.absorbed
+        let insetWithFade = bottomPad + bottomFadeClearance
+        let baseChanged = abs(coord.baseBottomInset - insetWithFade) > 0.5
+        if baseChanged {
+            let cv = vc.collectionView!
+            let shrinking = coord.baseBottomInset > insetWithFade
+            let offsetBeforeBaseChange = cv.contentOffset.y
+            coord.baseBottomInset = insetWithFade
+            coord.updateBottomInset()
+            if coord.scrollMode == .autoScrolling && !coord.isInteracting(cv) && vc.conversationViewport?.isFollowingKeyboard != true {
+                coord.scrollToBottomNow()
+                if shrinking { coord.glideContentDown(fromOffsetY: offsetBeforeBaseChange) }
+            }
+        }
+
+        // [T-first-msg-top-gap 2026-07-18] Apply the top inset. User report
+        // (iOS 16 screenshot): the first user bubble sat flush against the
+        // opaque navbar — common to ALL of iOS 16-18, because
+        // `baseContentInsetTop` (designed as "8pt manual padding on older
+        // iOS", see its doc) was defined but never written into
+        // cv.contentInset.top anywhere; the legacy nav layout doesn't extend
+        // content behind the bar, so the collection view's own top edge IS
+        // the navbar bottom and the first row rendered with zero breathing
+        // room. iOS 26 returns 0 here (liquid-glass + .automatic adjustment
+        // already position content), so this is a no-op there.
+        let cvTop = vc.collectionView!
+        indicatorSource?.scrollView = cvTop
+        indicatorSource?.onScrub = { [weak coord] in
+            guard let coord else { return }
+            coord.cancelBottomJump()
+            coord.scrollMode = .userBrowsing
+            coord.clampAfterSessionLoad = false
+            coord.syncScrollFlags()
+        }
+        indicatorSource?.onScrubEnd = { [weak coord] in coord?.scheduleIdleSettle() }
+        coord.extraTopInset = extraTopInset
+        vc.topScrollEdgeExtensionHeight = extraTopInset
+        if abs(cvTop.contentInset.top - coord.baseContentInsetTop) > 0.5 {
+            cvTop.contentInset.top = coord.baseContentInsetTop
+            coord.scrollToBottomNow()
+        }
+
+        // [T-message-list-empty-on-foreground] Backstop: if a snapshot was
+        // deferred during a load (bind1) but binding 3's true→false edge was
+        // missed (removeDuplicates collapse, or $isLoadingSession settling in
+        // the same runloop cycle the snapshot was deferred), the list would be
+        // stranded empty while the VM has messages. updateUIViewController runs
+        // on every SwiftUI re-render (e.g. the toolbar updating — exactly the
+        // observed "toolbar updates, list blank" symptom), so flush here once
+        // loading has finished. Gated on NOT being in a streaming-suspend window
+        // so we never pre-empt the suspend-resume machinery (which intentionally
+        // holds hasPendingSnapshot during scroll-settle / background streaming);
+        // that path has its own flush on resume. flushPendingSnapshotIfNeeded
+        // no-ops when nothing is pending, so this is free on the happy path.
+        if !vm.isLoadingSession && !vm.streamingUIUpdatesSuspended {
+            coord.flushPendingSnapshotIfNeeded(caller: "updateUIVC-backstop")
+        }
+    }
+
+    static func dismantleUIViewController(_ vc: MessageListViewController, coordinator: Coordinator) {
+        vc.conversationViewport?.stopFollowing()
+        vc.onViewportChange = nil
+        vc.onTranscriptVisibilityChange = nil
+        coordinator.transcriptVisibilityChanged(false)
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    enum Section { case main }
+}

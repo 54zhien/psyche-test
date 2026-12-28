@@ -1,0 +1,1395 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: - AI Data Sharing Consent
+
+private let aiDataSharingConsentKey = "aiDataSharingConsentAccepted"
+
+/// Full-screen consent view shown before the user can add their first AI provider.
+struct AIDataSharingConsentView: View {
+    @Environment(\.isPsycheSettings) private var isSettings
+    var onAccept: () -> Void
+    var onDecline: () -> Void
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: PsycheSpacing.xl) {
+                    VStack(alignment: .leading, spacing: PsycheSpacing.sm) {
+                        HStack(spacing: PsycheSpacing.smPlus) {
+                            PsycheSettingsIconBadge(systemImage: "hand.raised.fill", tint: .blue)
+                            Text("AI Data Sharing Notice")
+                                .font(PsycheTypography.headlineSmall)
+                                .foregroundStyle(PsycheColors.textPrimary)
+                        }
+                        Text("Please review how your data is handled before adding an AI provider.")
+                            .font(PsycheTypography.bodyMedium)
+                            .foregroundStyle(PsycheColors.textSecondary)
+                    }
+
+                    consentCard {
+                        VStack(alignment: .leading, spacing: PsycheSpacing.md) {
+                            Text("Data destination")
+                                .font(PsycheTypography.titleMedium)
+                                .foregroundStyle(PsycheColors.textPrimary)
+                            Text("Conversation content, attachments and tool results may be sent to this provider.")
+                                .font(PsycheTypography.bodyMedium)
+                                .foregroundStyle(PsycheColors.textSecondary)
+
+                            VStack(alignment: .leading, spacing: PsycheSpacing.xsPlus) {
+                                dataItem("Your chat messages and conversation history")
+                                dataItem("Files, images, and documents you attach or share")
+                                dataItem("Data you let tools access, such as calendar or health records")
+                            }
+                        }
+                    }
+
+                    consentCard {
+                        VStack(alignment: .leading, spacing: PsycheSpacing.md) {
+                            Text("Third-Party AI Providers")
+                                .font(PsycheTypography.titleMedium)
+                                .foregroundStyle(PsycheColors.textPrimary)
+                            Text("Check the address for each model. Your data may go to several providers, including the examples below.")
+                                .font(PsycheTypography.bodyMedium)
+                                .foregroundStyle(PsycheColors.textSecondary)
+
+                            VStack(alignment: .leading, spacing: PsycheSpacing.sm) {
+                                providerRow("Anthropic", description: "Claude models (anthropic.com)", color: PsycheCategoryTint.purple.color)
+                                providerRow("OpenAI", description: "GPT and o-series models (openai.com)", color: PsycheCategoryTint.green.color)
+                                providerRow("Google", description: "Gemini models (google.com)", color: PsycheCategoryTint.blue.color)
+                                providerRow("OpenRouter", description: "Multi-provider routing (openrouter.ai)", color: PsycheCategoryTint.blue.color)
+                                providerRow("Custom Endpoints", description: "Self-hosted or third-party compatible APIs you configure", color: PsycheCategoryTint.neutral.color)
+                            }
+
+                            Text("Each provider has its own privacy policy and terms of service that govern how they handle your data.")
+                                .font(PsycheTypography.bodySmall)
+                                .foregroundStyle(PsycheColors.textSecondary)
+                        }
+                    }
+
+                    consentCard {
+                        VStack(alignment: .leading, spacing: PsycheSpacing.md) {
+                            Text("Your Control")
+                                .font(PsycheTypography.titleMedium)
+                                .foregroundStyle(PsycheColors.textPrimary)
+
+                            VStack(alignment: .leading, spacing: PsycheSpacing.xsPlus) {
+                                dataItem("API keys and tokens use the system Keychain and may sync through iCloud Keychain. Supported credentials can be included in an encrypted backup you choose to export.")
+                                dataItem("Each AI service needs your permission before receiving conversations, images, or voice data.")
+                                dataItem("You can remove any provider and its credentials at any time from Settings")
+                                dataItem("A gateway may forward requests to model providers. Review their privacy policies before sharing.")
+                            }
+                        }
+                    }
+
+                    NavigationLink("Read our full Privacy Policy") { PsychePrivacyPolicyView() }
+                        .font(PsycheTypography.sectionHeader)
+                        .foregroundStyle(PsycheColors.textLink)
+
+                    Spacer(minLength: PsycheSpacing.s64)
+                }
+                .padding(PsycheSpacing.lg)
+            }
+            .background(PsycheSettingsCanvas())
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: PsycheSpacing.smPlus) {
+                    Button {
+                        UserDefaults.standard.set(true, forKey: aiDataSharingConsentKey)
+                        onAccept()
+                    } label: {
+                        Text("I Understand & Agree")
+                            .font(PsycheTypography.titleMedium)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(PsychePrimaryCapsuleButtonStyle())
+
+                    Button("Cancel", role: .cancel) {
+                        onDecline()
+                    }
+                    .font(PsycheTypography.bodyLarge)
+                    .foregroundStyle(PsycheColors.textSecondary)
+                }
+                .padding(PsycheSpacing.lg)
+                .background {
+                    if reduceTransparency {
+                        PsycheColors.bgCanvas
+                    } else {
+                        Rectangle().fill(.bar)
+                    }
+                }
+                .overlay(alignment: .top) {
+                    PsycheColors.separator.frame(height: PsycheSpacing.px)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func consentCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        let body = content().frame(maxWidth: .infinity, alignment: .leading)
+        if isSettings {
+            body
+                .padding(.top, PsycheSpacing.lg)
+                .overlay(alignment: .top) { PsycheSettingsDivider() }
+        } else {
+            let shape = RoundedRectangle(cornerRadius: PsycheRadius.surface, style: .continuous)
+            body
+                .padding(PsycheSpacing.lg)
+                .background(shape.fill(PsycheColors.bgCanvas))
+                .overlay {
+                    shape.strokeBorder(PsycheColors.borderLight, lineWidth: PsycheSpacing.px)
+                        .allowsHitTesting(false)
+                }
+        }
+    }
+
+    private func dataItem(_ text: LocalizedStringKey) -> some View {
+        HStack(alignment: .top, spacing: PsycheSpacing.sm) {
+            Text("•")
+                .foregroundStyle(PsycheColors.textTertiary)
+            Text(text)
+                .font(PsycheTypography.bodyMedium)
+                .foregroundStyle(PsycheColors.textPrimary)
+        }
+    }
+
+    private func providerRow(_ name: LocalizedStringKey, description: LocalizedStringKey, color: Color) -> some View {
+        HStack(spacing: PsycheSpacing.smPlus) {
+            Circle()
+                .fill(color)
+                .frame(width: PsycheSpacing.sm, height: PsycheSpacing.sm)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name)
+                    .font(PsycheTypography.titleSmall)
+                    .foregroundStyle(PsycheColors.textPrimary)
+                Text(description)
+                    .font(PsycheTypography.bodySmall)
+                    .foregroundStyle(PsycheColors.textSecondary)
+            }
+        }
+    }
+}
+
+/// Flow to add a new provider instance: pick type → credential → enter key/OAuth → done.
+struct AddProviderView: View {
+    @ObservedObject private var store = ProviderConfigStore.shared
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var selectedType: ProviderType?
+    @State private var selectedCredential: ProviderCredential?
+    @State private var apiKeyInput = ""
+    @State private var showApiKeyPlaintext = false
+    @State private var labelInput = ""
+    /// True once the user has manually edited the label. We use this to
+    /// stop `defaultLabel(for:)` from clobbering a label the user just
+    /// typed (often a Chinese / non-ASCII name) when they go back and
+    /// re-tap the provider-type row. The user report
+    /// `T-provider-name-chinese` originated from this footgun:
+    /// users perceived the new-instance label as "ASCII only" because
+    /// re-touching the provider type silently overwrote whatever they
+    /// had typed.
+    @State private var labelEdited = false
+    /// True for the duration of a programmatic
+    /// `labelInput` seed, so the field's `onChange` can tell our own write from
+    /// the user typing. Without it the seed marked the label user-edited and
+    /// froze it at the first provider type picked.
+    @State private var isSeedingLabel = false
+    /// True when the configure step was entered via a Voice Chat Provider
+    /// template (credential picker was skipped). Back should then return
+    /// straight to the type list, not to a credential step the user never saw.
+    @State private var enteredViaVoiceTemplate = false
+    /// Vendor name to show in the configure step's
+    /// title, supplied by the step that opened it. Nil means "the provider type
+    /// is the vendor", and the title falls back to `selectedType.displayName`.
+    @State private var configuringVendorName: String?
+    @State private var configuringVoiceTemplateID: String?
+    @State private var customBaseURLInput = ""
+    @State private var appendV1SuffixInput = true
+    @State private var useResponsesAPI = false
+    @State private var manualOAuthTokenInput = ""
+    @State private var isSaving = false
+    @State private var errorMessage: String?
+    @State private var pendingInstanceId = UUID().uuidString
+    @State private var pendingOAuthDone = false
+    @State private var oauthMaskedToken: String?
+    // Present the device-code login sheet (user code +
+    // verification URL + polling) for Kimi's RFC 8628 flow.
+    @State private var showKimiLogin = false
+    /// [T-copilot-provider] Same device-code shape as Kimi's.
+    @State private var showCopilotLogin = false
+    @State private var oauthAuthTime: Date?
+    @State private var showDataSharingConsent = false
+    @State private var showImportFile = false
+    @State private var importMessage: String?
+    @State private var showImportResult = false
+    @State private var importSucceeded = false
+    // [T-add-provider-unsaved-exit-confirm]
+    @State private var showUnsavedExitDialog = false
+    @State private var returningToPicker = false
+    @State private var authorizing = false
+
+    /// Whether the data-sharing consent has been accepted (persisted in UserDefaults).
+    private var consentAccepted: Bool {
+        UserDefaults.standard.bool(forKey: aiDataSharingConsentKey)
+    }
+
+    private enum Step: Hashable { case credential, configure }
+
+    /// A native push keeps each list's scroll position and supports swipe-back.
+    /// Derive the path from the form so a voice template pushes only one screen.
+    private var steps: [Step] {
+        guard selectedType != nil else { return [] }
+        if enteredViaVoiceTemplate { return [.configure] }
+        return selectedCredential == nil ? [.credential] : [.credential, .configure]
+    }
+
+    private var navigationPath: Binding<[Step]> {
+        Binding(get: { steps }, set: { newPath in
+            let current = steps
+            guard !authorizing, newPath.count < current.count, current.starts(with: newPath) else { return }
+            if current.last == .configure && hasUnsavedInput {
+                requestExit(back: true)
+                return
+            }
+            // Includes a long-press jump back through both levels and OAuth cleanup.
+            for _ in newPath.count..<current.count { goBack() }
+        })
+    }
+
+    @ViewBuilder
+    private func page(_ step: Step) -> some View {
+        List {
+            switch step {
+            case .credential: credentialPickerSection
+            case .configure: configureSection
+            }
+        }
+        .psycheSettingsFlatListCanvas()
+        .navigationTitle(step == .credential ? AppLocalized("Auth Method") : AppLocalized("Configure \(configuringDisplayName)"))
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(step == .configure && (hasUnsavedInput || authorizing))
+        .toolbar {
+            if step == .configure && (hasUnsavedInput || authorizing) {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { requestExit(back: true) } label: {
+                        PsycheIconView(.chevronLeft)
+                    }
+                    .accessibilityLabel(Text("Back"))
+                    .disabled(authorizing)
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { requestExit() } label: { PsycheIconView(systemName: "xmark") }
+                    .disabled(authorizing)
+                    .accessibilityLabel(Text("Cancel"))
+            }
+        }
+    }
+
+    // [T-add-provider-unsaved-exit-confirm] Whether the user has typed /
+    // authorized anything that would be silently lost on exit. Prefilled
+    // defaults don't count: the label only counts once the user edited it,
+    // and appendV1Suffix / Responses-API toggles alone carry no secret.
+    private var hasUnsavedInput: Bool {
+        if pendingOAuthDone { return true }
+        if !apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        if !manualOAuthTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        if enteredViaVoiceTemplate,
+           let template = VoiceProviderTemplate.all.first(where: { $0.id == configuringVoiceTemplateID }) {
+            return labelInput != template.name || customBaseURLInput != template.baseURL ||
+                appendV1SuffixInput != template.appendV1
+        }
+        if labelEdited && !labelInput.trimmingCharacters(in: .whitespaces).isEmpty { return true }
+        if !customBaseURLInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        return false
+    }
+
+    /// Whether the current input is complete enough that "Save & Exit" can
+    /// perform a real save (mirrors the enabled conditions of the visible
+    /// save buttons for the three credential paths).
+    /// An empty API key is a valid input when the
+    /// instance targets a third-party OpenAI/Anthropic-compatible endpoint
+    /// (custom base URL filled in): ollama / LM Studio / LiteLLM / private
+    /// relays commonly need no key. Mirrors ProviderInstance.allowsEmptyAPIKey —
+    /// OAuth flows and official endpoints keep requiring a credential.
+    private var emptyKeyAllowedForCurrentInput: Bool {
+        guard selectedCredential == .apiKey,
+              !customBaseURLInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let type = selectedType else { return false }
+        switch type {
+        case .openAI, .openAIResponses, .anthropic:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private var canSaveCurrentInput: Bool {
+        if pendingOAuthDone { return true }
+        if selectedCredential == .apiKey,
+           !apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || emptyKeyAllowedForCurrentInput { return true }
+        if !manualOAuthTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        return false
+    }
+
+    private func saveCurrentInputAndExit() {
+        if pendingOAuthDone {
+            saveOAuthInstance()
+        } else if selectedCredential == .apiKey,
+                  !apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || emptyKeyAllowedForCurrentInput {
+            saveApiKeyInstance()
+        } else if !manualOAuthTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            saveManualOAuthInstance()
+        }
+    }
+
+    /// Exit intent chokepoint: confirm when input would be lost, else leave.
+    private func requestExit(back: Bool = false) {
+        guard !authorizing else { return }
+        returningToPicker = back
+        if hasUnsavedInput {
+            showUnsavedExitDialog = true
+        } else {
+            cleanupAndDismiss()
+        }
+    }
+
+    var body: some View {
+        NavigationStack(path: navigationPath) {
+            List { typePickerSection }
+                .psycheSettingsFlatListCanvas()
+                .navigationTitle("Add Provider")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { requestExit() }
+                    }
+                }
+                .navigationDestination(for: Step.self) { step in page(step) }
+        }
+        // Block the interactive pull-down while input would be lost; exits
+        // then go through requestExit()'s confirmation.
+        .interactiveDismissDisabled(hasUnsavedInput || authorizing)
+        .confirmationDialog(
+            AppLocalized("You have unsaved provider settings."),
+            isPresented: $showUnsavedExitDialog,
+            titleVisibility: .visible
+        ) {
+            if canSaveCurrentInput {
+                Button(AppLocalized("Save & Exit")) {
+                    saveCurrentInputAndExit()
+                }
+            }
+            Button(AppLocalized("Discard Changes"), role: .destructive) {
+                if returningToPicker {
+                    goBack()
+                    labelEdited = false
+                    if let type = selectedType { labelInput = defaultLabel(for: type) }
+                    showApiKeyPlaintext = false
+                    appendV1SuffixInput = true
+                } else {
+                    cleanupAndDismiss()
+                }
+            }
+            Button(AppLocalized("Keep Editing"), role: .cancel) {}
+        }
+        .sheet(isPresented: $showDataSharingConsent) {
+            AIDataSharingConsentView(
+                onAccept: {
+                    showDataSharingConsent = false
+                },
+                onDecline: {
+                    showDataSharingConsent = false
+                    cleanupAndDismiss()
+                }
+            )
+            .psycheEditorPresentation()
+            .interactiveDismissDisabled()
+        }
+        .sheet(isPresented: $showKimiLogin) {
+            // RFC 8628 device-code login. On success, mark the
+            // OAuth step done + surface the masked token, matching startOAuth().
+            KimiDeviceLoginSheet(instanceId: pendingInstanceId) { success in
+                if success {
+                    guard let maskedToken = loadMaskedToken(type: .kimiCode) else {
+                        ProviderKeychainHelper.deleteProviderCredentials(instanceId: pendingInstanceId)
+                        errorMessage = AppLocalized("Could not save the sign-in credentials to Keychain. Sign in again.")
+                        return
+                    }
+                    oauthAuthTime = Date()
+                    oauthMaskedToken = maskedToken
+                    pendingOAuthDone = true
+                }
+            }
+        }
+        .sheet(isPresented: $showCopilotLogin) {
+            // [T-copilot-provider] Device-code login, gated behind the risk
+            // notice inside the sheet.
+            CopilotDeviceLoginSheet(instanceId: pendingInstanceId) { success in
+                if success {
+                    guard let maskedToken = loadMaskedToken(type: .githubCopilot) else {
+                        ProviderKeychainHelper.deleteProviderCredentials(instanceId: pendingInstanceId)
+                        errorMessage = AppLocalized("Could not save the sign-in credentials to Keychain. Sign in again.")
+                        return
+                    }
+                    oauthAuthTime = Date()
+                    oauthMaskedToken = maskedToken
+                    pendingOAuthDone = true
+                }
+            }
+        }
+        .fileImporter(isPresented: $showImportFile, allowedContentTypes: [.json]) { result in
+            handleImport(result)
+        }
+        .alert(AppLocalized("Import"), isPresented: $showImportResult) {
+            Button("OK") {
+                if importSucceeded { dismiss() }
+            }
+        } message: {
+            if let msg = importMessage { Text(msg) }
+        }
+        .onAppear {
+            if !consentAccepted && store.instances.isEmpty {
+                showDataSharingConsent = true
+            }
+        }
+    }
+
+    private func handleImport(_ result: Result<URL, Error>) {
+        importSucceeded = false
+        switch result {
+        case .success(let url):
+            guard url.startAccessingSecurityScopedResource() else {
+                importMessage = AppLocalized("Cannot access the selected file.")
+                showImportResult = true
+                return
+            }
+            defer { url.stopAccessingSecurityScopedResource() }
+            guard let data = try? Data(contentsOf: url),
+                  let json = String(data: data, encoding: .utf8) else {
+                importMessage = AppLocalized("Failed to read file.")
+                showImportResult = true
+                return
+            }
+            if let label = store.importInstanceJSON(json) {
+                importMessage = AppLocalized("Imported provider \"\(label)\" successfully.")
+                importSucceeded = true
+            } else {
+                importMessage = AppLocalized("Check the provider file and try again. The configuration or its credentials could not be saved.")
+            }
+            showImportResult = true
+        case .failure:
+            break
+        }
+    }
+
+    private var configuringDisplayName: String {
+        if let explicit = configuringVendorName, !explicit.isEmpty {
+            return explicit
+        }
+        return selectedType?.displayName ?? ""
+    }
+
+    // MARK: - Step 1: Pick Provider Type
+
+    private var visibleProviderTypes: [ProviderType] {
+        ProviderType.allCases.filter {
+            // [T-copilot-provider] The kill switch. Hiding the entry here is
+            // Copilot is a plain row, like every
+            // other OAuth provider here (Claude Code, Codex, xAI, Kimi Code):
+            // tap it and the sign-in sheet opens on its consent page, which
+            // must be accepted before any request is made.
+            //
+            // It used to be hidden behind a `copilotProviderEnabled` opt-in
+            // switch as well. That was removed: the switch and the consent page
+            // carried the SAME warning, so the user read it twice and tapped
+            // twice to reach one result, and the switch's own section occupied a
+            // permanent block of this screen to control the visibility of a
+            // single row. The row's subtitle already states "unofficial — use at
+            // your own risk", and `CopilotDeviceLoginSheet`'s consent page is
+            // the gate that actually matters, since it stands between the user
+            // and the first network call.
+            return $0 != .openAIResponses && $0 != .antigravity
+                && !$0.isUnsupported
+        }
+    }
+
+    @ViewBuilder
+    private var typePickerSection: some View {
+        Section {
+            ForEach(visibleProviderTypes, id: \.self) { type in
+                Button {
+                    selectedType = type
+                    // Only seed the label when the user hasn't typed
+                    // their own. Without this guard, switching back and
+                    // forth between provider types silently overwrites
+                    // a Chinese / custom label the user just entered.
+                    if !labelEdited {
+                        // Suppress the onChange
+                        // that this assignment triggers, so seeding does not
+                        // mark the field as user-edited. Set before the write
+                        // and cleared by the observer.
+                        isSeedingLabel = true
+                        labelInput = defaultLabel(for: type)
+                    }
+                } label: {
+                    HStack(spacing: PsycheSpacing.md) {
+                        ProviderBrandMark(brand: ProviderBrand.forType(type))
+
+                        Text(providerPickerLabel(type))
+                            .font(PsycheTypography.titleMedium)
+                            .foregroundStyle(PsycheColors.textPrimary)
+
+                        Spacer(minLength: PsycheSpacing.sm)
+
+                        PsycheIconView(systemName: "chevron.right")
+                            .foregroundStyle(PsycheColors.iconDisclosure)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .settingsListCardRow()
+            }
+        }
+        .listSectionSeparator(.hidden)
+
+        voiceProviderSection
+
+        Section {
+            Button {
+                showImportFile = true
+            } label: {
+                HStack(spacing: PsycheSpacing.md) {
+                    PsycheSettingsIconBadge(systemImage: "square.and.arrow.down", tint: .blue)
+
+                    Text("Or Import Provider from File")
+                        .font(PsycheTypography.titleMedium)
+                        .foregroundStyle(PsycheColors.textPrimary)
+
+                    Spacer(minLength: PsycheSpacing.sm)
+
+                    PsycheIconView(systemName: "chevron.right")
+                        .foregroundStyle(PsycheColors.iconDisclosure)
+                        .accessibilityHidden(true)
+                }
+            }
+            .settingsListCardRow()
+        }
+        .listSectionSeparator(.hidden)
+    }
+
+    /// Voice-specialised vendor templates. Tapping one preseeds the standard
+    /// add-provider flow (underlying type + base URL) and jumps to the key step.
+    @ViewBuilder
+    private var voiceProviderSection: some View {
+        let templates = VoiceProviderTemplate.all
+        Section {
+            ForEach(templates) { template in
+                Button {
+                    applyVoiceTemplate(template)
+                } label: {
+                    HStack(spacing: PsycheSpacing.md) {
+                        ProviderBrandMark(brand: ProviderBrand.forVoiceTemplate(template.id))
+
+                        Text(template.name)
+                            .font(PsycheTypography.titleMedium)
+                            .foregroundStyle(PsycheColors.textPrimary)
+
+                        Spacer(minLength: PsycheSpacing.sm)
+
+                        PsycheIconView(systemName: "chevron.right")
+                            .foregroundStyle(PsycheColors.iconDisclosure)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .settingsListCardRow()
+            }
+        } header: {
+            Text("Voice Chat Providers")
+                .psycheSectionHeaderText()
+        }
+        .listSectionSeparator(.hidden)
+    }
+
+    /// Preseed the flow from a voice template: pick the underlying protocol,
+    /// prefill the base URL / label, and advance straight to the configure step.
+    private func applyVoiceTemplate(_ template: VoiceProviderTemplate) {
+        selectedType = template.providerType
+        customBaseURLInput = template.baseURL
+        appendV1SuffixInput = template.appendV1
+        if !labelEdited {
+            labelInput = template.name
+            labelEdited = true   // keep the vendor name from being overwritten by defaultLabel
+        }
+        selectedCredential = .apiKey
+        enteredViaVoiceTemplate = true
+        // This is the one place that knows which
+        // vendor was tapped — `template.providerType` is only the protocol it
+        // speaks. Hand the name to the configure step rather than letting it
+        // guess from the type.
+        configuringVendorName = template.name
+        configuringVoiceTemplateID = template.id
+    }
+
+    // MARK: - Step 2: Pick Credential Type
+
+    private var credentialPickerSection: some View {
+        Group {
+            Section {
+                if let type = selectedType {
+                    let creds = availableCredentials(for: type)
+                    ForEach(creds, id: \.self) { cred in
+                        Button {
+                            selectedCredential = cred
+                        } label: {
+                            HStack(spacing: PsycheSpacing.md) {
+                                PsycheSettingsIconBadge(
+                                    systemImage: cred == .apiKey ? "key" : "person.badge.shield.checkmark",
+                                    tint: cred == .apiKey ? .blue : .purple
+                                )
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(cred == .apiKey ? "API Key" : "OAuth")
+                                        .font(PsycheTypography.titleMedium)
+                                        .foregroundStyle(PsycheColors.textPrimary)
+                                    Text(verbatim: ProviderDisplayNotes.credentialDescription(type: type, credential: cred))
+                                        .font(PsycheTypography.bodySmall)
+                                        .foregroundStyle(PsycheColors.textSecondary)
+                                        .multilineTextAlignment(.leading)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .padding(.vertical, 8)
+
+                                Spacer(minLength: PsycheSpacing.sm)
+
+                                PsycheIconView(systemName: "chevron.right")
+                                    .foregroundStyle(PsycheColors.iconDisclosure)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .settingsListCardRow()
+                    }
+                }
+            }
+            .listSectionSeparator(.hidden)
+
+            // "Responses API" is now integrated as API Format picker in Step 3
+        }
+    }
+
+    // MARK: - Step 3: Configure
+
+    /// Keep the provider identity and authentication method visible above the
+    /// form. The same outer guide is used by the outlined settings rows.
+    private var configureBrandHeader: some View {
+        Group {
+            if let type = selectedType, let credential = selectedCredential {
+                Section {
+                    ProviderBrandHeader(
+                        brand: enteredViaVoiceTemplate
+                            ? ProviderBrand.forVoiceTemplate(configuringVoiceTemplateID ?? "")
+                            : ProviderBrand.forType(type),
+                        title: configuringDisplayName,
+                        credential: credential
+                    )
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: PsycheSpacing.md, leading: PsycheSpacing.lg,
+                                              bottom: PsycheSpacing.xs, trailing: PsycheSpacing.lg))
+                }
+                .listSectionSeparator(.hidden)
+            }
+        }
+    }
+
+    private var configureSection: some View {
+        Group {
+            configureBrandHeader
+            Section {
+                TextField("Provider label", text: $labelInput)
+                    // [T-provider-label-keyboard] Declare the keyboard EXPLICITLY.
+                    // A TextField that sets no keyboardType does not get a
+                    // guaranteed default — UIKit reuses the type from the input
+                    // session that was active a moment ago, so arriving here right
+                    // after a numeric field (Context Window / Max Output Tokens,
+                    // both `.numberPad`) or a credential field could raise a number
+                    // pad on what is plain prose. Saying `.default` costs nothing
+                    // and removes the dependence on whatever was focused before.
+                    .keyboardType(.default)
+                    // [T-provider-label-keyboard] `.none` alone did NOT fix the
+                    // reported "Label opens the password keyboard": AutoFill
+                    // decides the username/password pairing from the PASSWORD
+                    // field, so the real opt-out lives on the SecureField in
+                    // `apiKeySection` (and the Bearer Token one). Kept here as
+                    // the matching half, paired with `.username` being explicitly
+                    // NOT used, so nothing re-associates it.
+                    //
+                    // [issue #364] Upgraded from `.none` to `.nickname`. `.none`
+                    // compiles to nil — byte identical to declaring nothing — so it
+                    // only withheld an explicit type and left the heuristic free to
+                    // guess. A positive non-credential marker states what the field
+                    // is. Defence in depth: the credential-side `.oneTimeCode`
+                    // below remains the load-bearing half, but #364 was reported on
+                    // iOS 27 against a build that already had it, so the Label side
+                    // should not merely be silent.
+                    .textContentType(.nickname)
+                    // A label is a proper noun the user is naming, and AutoFill
+                    // must never offer to save it as a credential.
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.words)
+                    // The initial seed predates this navigation destination. It
+                    // must not swallow the first edit after the page appears.
+                    .onAppear { isSeedingLabel = false }
+                    .onChange(of: labelInput) { _ in
+                        // Mark the field as user-edited so subsequent
+                        // provider-type taps no longer clobber it.
+                        //
+                        // This must ignore OUR OWN
+                        // writes. `onChange` cannot tell typing from a
+                        // programmatic assignment, and the type-tap handler
+                        // assigns `labelInput` too — so seeding marked the field
+                        // "edited" immediately, and every LATER type tap was
+                        // refused by the `!labelEdited` guard. Result: pick
+                        // Anthropic, go back, pick GitHub Copilot, and the label
+                        // still read "Anthropic 5" under a "GitHub Copilot" title
+                        // — then saved the instance under that wrong name.
+                        //
+                        // An explicit flag rather than comparing the new value
+                        // against `defaultLabel`: a user who deliberately types
+                        // the default text ("GitHub Copilot") means it, and
+                        // value-comparison would read that as not-edited and let
+                        // the next type tap overwrite it — the very clobbering
+                        // `labelEdited` exists to prevent.
+                        if isSeedingLabel {
+                            isSeedingLabel = false
+                            return
+                        }
+                        labelEdited = true
+                    }
+                    .settingsListCardRow()
+            } header: {
+                Text("Label")
+                    .psycheSectionHeaderText()
+            }
+            .listSectionSeparator(.hidden)
+
+            if selectedCredential == .apiKey {
+                apiKeySection
+            } else {
+                oauthSection
+            }
+
+            if let error = errorMessage {
+                Section {
+                    Text(error)
+                        .font(PsycheTypography.bodySmall)
+                        .foregroundStyle(PsycheColors.statusErrorText)
+                        .textSelection(.enabled)
+                        .settingsSectionFooter()
+                }
+                .listSectionSeparator(.hidden)
+            }
+
+            if let template = VoiceProviderTemplate.all.first(where: { $0.id == configuringVoiceTemplateID }) {
+                Section {
+                    VoiceProviderSetupNote(template: template)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+                .listSectionSeparator(.hidden)
+            }
+        }
+    }
+
+    private var apiKeySection: some View {
+        Group {
+            Section {
+                HStack {
+                    if showApiKeyPlaintext {
+                        TextField(keyPlaceholder, text: $apiKeyInput)
+                            .font(PsycheTypography.code)
+                            // [T-provider-label-keyboard] Same opt-out as the
+                            // SecureField below — the plaintext branch is the
+                            // SAME field, so leaving it undeclared would let
+                            // AutoFill re-attach the moment the user taps the
+                            // eye toggle.
+                            .textContentType(.oneTimeCode)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    } else {
+                        SecureField(keyPlaceholder, text: $apiKeyInput)
+                            // [T-provider-label-keyboard] Opt the credential
+                            // field OUT of AutoFill's password association.
+                            //
+                            // An undeclared SecureField carries `.password`
+                            // semantics, which makes iOS treat the enclosing
+                            // form as a login form and go looking for the
+                            // matching USERNAME field. It picks the nearest
+                            // preceding text field — here that is "Label" —
+                            // and hangs the "密码 / Password" AutoFill bar on
+                            // it, which is what the user sees and reports as
+                            // "the Label field opens a password keyboard".
+                            //
+                            // The earlier attempt at this fixed the wrong end:
+                            // `.textContentType(.none)` on the Label field does
+                            // NOT opt out of being chosen as the username half
+                            // of a pair — the association is driven by the
+                            // password field, so the declaration has to go
+                            // here. `.oneTimeCode` is the reliable "this is a
+                            // credential, but not a saveable account password"
+                            // marker: it suppresses the strong-password /
+                            // save-to-Keychain flow and the username pairing,
+                            // while SecureField keeps doing the masking.
+                            .textContentType(.oneTimeCode)
+                    }
+                    Button {
+                        showApiKeyPlaintext.toggle()
+                    } label: {
+                        PsycheIconView(systemName: showApiKeyPlaintext ? "eye.slash" : "eye", size: 17)
+                            .foregroundStyle(PsycheColors.iconSecondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(showApiKeyPlaintext ? AppLocalized("Hide") : AppLocalized("Show"))
+                }
+                .settingsListCardRow()
+            } header: {
+                Text("API Key")
+                    .psycheSectionHeaderText()
+            }
+            .listSectionSeparator(.hidden)
+
+            if selectedType != .antigravity {
+                customBaseURLSection
+            }
+
+            // API Format picker for OpenAI provider (hidden for voice-only templates)
+            if !enteredViaVoiceTemplate, selectedType == .openAI || selectedType == .openAIResponses {
+                Section {
+                    SettingsMenuPicker(
+                        "API Format", value: useResponsesAPI ? Text("Responses API") : Text("Chat Completions"),
+                        selection: $useResponsesAPI
+                    ) {
+                        Text("Chat Completions").tag(false)
+                        Text("Responses API").tag(true)
+                    }
+                    .settingsListCardRow()
+                }
+                .listSectionSeparator(.hidden)
+            }
+
+            Section {
+                Button {
+                    saveApiKeyInstance()
+                } label: {
+                    HStack {
+                        Spacer()
+                        if isSaving {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(PsycheColors.interactivePrimaryLabel)
+                        } else {
+                            Text("Add Provider")
+                                .font(PsycheTypography.titleMedium)
+                        }
+                        Spacer()
+                    }
+                }
+                .buttonStyle(PsychePrimaryCapsuleButtonStyle())
+                .disabled((apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !emptyKeyAllowedForCurrentInput) || isSaving)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: PsycheSpacing.xs, leading: PsycheSpacing.lg,
+                                          bottom: PsycheSpacing.xs, trailing: PsycheSpacing.lg))
+            }
+            .listSectionSeparator(.hidden)
+        }
+    }
+
+    @ViewBuilder
+    private var oauthSection: some View {
+        Section {
+            if pendingOAuthDone {
+                HStack(spacing: PsycheSpacing.sm) {
+                    PsycheStatusPill(localized: AppLocalized("Authenticated"), tone: .success, dotColor: PsycheColors.connectionReady)
+                    Spacer()
+                }
+                .settingsListCardRow()
+
+                if let masked = oauthMaskedToken {
+                    VStack(alignment: .leading, spacing: PsycheSpacing.xs) {
+                        Text("Token")
+                            .font(PsycheTypography.bodySmall)
+                            .foregroundStyle(PsycheColors.textSecondary)
+                        Text(masked)
+                            .font(PsycheTypography.code)
+                            .foregroundStyle(PsycheColors.textPrimary)
+                            .padding(.horizontal, PsycheSpacing.md)
+                            .padding(.vertical, PsycheSpacing.sm)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(PsycheColors.bgCodeBlock, in: RoundedRectangle(cornerRadius: PsycheRadius.md, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: PsycheRadius.md, style: .continuous)
+                                    .strokeBorder(PsycheColors.borderLight, lineWidth: PsycheSpacing.px)
+                                    .allowsHitTesting(false)
+                            }
+                    }
+                    .settingsListCardRow()
+                }
+
+                if let authTime = oauthAuthTime {
+                    HStack {
+                        Text("Authorized")
+                            .font(PsycheTypography.bodySmall)
+                            .foregroundStyle(PsycheColors.textSecondary)
+                        Spacer()
+                        Text(authTime, style: .date)
+                            .font(PsycheTypography.bodySmall.monospacedDigit())
+                            .foregroundStyle(PsycheColors.textSecondary)
+                        Text(authTime, style: .time)
+                            .font(PsycheTypography.bodySmall.monospacedDigit())
+                            .foregroundStyle(PsycheColors.textSecondary)
+                    }
+                    .settingsListCardRow()
+                }
+            } else if let type = selectedType, !ProviderOAuthAvailability.isAvailable(type) {
+                Text(type == .anthropic
+                    ? AppLocalized("Claude Code sign-in is unavailable in this build. Use an Anthropic API key or enter a bearer token below.")
+                    : ProviderOAuthAvailability.unavailableMessage(type))
+                    .font(PsycheTypography.bodySmall)
+                    .foregroundStyle(PsycheColors.statusWarningText)
+                    .settingsSectionFooter()
+            } else {
+                Button {
+                    // Kimi uses a device-code sheet (RFC 8628); every other
+                    // provider drives its redirect/PKCE flow inline via startOAuth.
+                    if selectedType == .kimiCode {
+                        showKimiLogin = true
+                    } else if selectedType == .githubCopilot {
+                        showCopilotLogin = true
+                    } else {
+                        Task { await startOAuth() }
+                    }
+                } label: {
+                    HStack {
+                        Spacer()
+                        Text(oauthSignInLabel)
+                            .font(PsycheTypography.titleMedium)
+                        Spacer()
+                    }
+                }
+                .disabled(authorizing)
+                .buttonStyle(PsychePrimaryCapsuleButtonStyle())
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: PsycheSpacing.xs, leading: PsycheSpacing.lg,
+                                          bottom: PsycheSpacing.xs, trailing: PsycheSpacing.lg))
+            }
+        } header: {
+            Text("OAuth")
+                .psycheSectionHeaderText()
+        }
+        .listSectionSeparator(.hidden)
+
+        // Manual OAuth entry — available for all providers (supports proxy services, Coding Plan tokens, etc.)
+        //
+        // [T-copilot-oauth-only] …except Copilot, which is excluded for the same
+        // reason Antigravity is: its factory branch never looks the token up.
+        // Most providers read the `manual-oauth-token` Keychain entry this block
+        // writes; `makeCopilotProvider` does not — it wires `oauthTokenProvider`
+        // to the session-token minter unconditionally. So a token pasted here was
+        // stored, shown as a configured credential, and then ignored on every
+        // request. There is also no token a user could paste: the credential is
+        // minted from a GitHub OAuth token and lives ~25 minutes.
+        if selectedType != .antigravity && selectedType != .githubCopilot && !pendingOAuthDone {
+            Section {
+                VStack(alignment: .leading, spacing: PsycheSpacing.xxs) {
+                    Text("Custom API Base (Optional)")
+                        .font(PsycheTypography.labelSmall)
+                        .foregroundStyle(PsycheColors.textSecondary)
+                    TextField(defaultBaseURL, text: $customBaseURLInput)
+                        .font(PsycheTypography.code)
+                        .foregroundStyle(PsycheColors.textPrimary)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                }
+                .settingsListCardRow()
+
+                VStack(alignment: .leading, spacing: PsycheSpacing.xxs) {
+                    Text("Bearer Token")
+                        .font(PsycheTypography.labelSmall)
+                        .foregroundStyle(PsycheColors.textSecondary)
+                    SecureField("Bearer Token", text: $manualOAuthTokenInput)
+                        .font(PsycheTypography.code)
+                        .textContentType(.oneTimeCode)
+                }
+                .settingsListCardRow()
+
+                Button {
+                    saveManualOAuthInstance()
+                } label: {
+                    HStack {
+                        Spacer()
+                        Text("Add Provider")
+                            .font(PsycheTypography.titleMedium)
+                        Spacer()
+                    }
+                }
+                .buttonStyle(PsychePrimaryCapsuleButtonStyle())
+                .disabled(authorizing || manualOAuthTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: PsycheSpacing.sm, leading: PsycheSpacing.lg,
+                                          bottom: PsycheSpacing.xs, trailing: PsycheSpacing.lg))
+            } header: {
+                Text("Or Configure Manually")
+                    .psycheSectionHeaderText()
+            }
+            .listSectionSeparator(.hidden)
+        }
+
+        if pendingOAuthDone {
+            Section {
+                Button {
+                    saveOAuthInstance()
+                } label: {
+                    HStack {
+                        Spacer()
+                        Text("Save Provider")
+                            .font(PsycheTypography.titleMedium)
+                        Spacer()
+                    }
+                }
+                .buttonStyle(PsychePrimaryCapsuleButtonStyle())
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: PsycheSpacing.xs, leading: PsycheSpacing.lg,
+                                          bottom: PsycheSpacing.xs, trailing: PsycheSpacing.lg))
+            }
+            .listSectionSeparator(.hidden)
+        }
+    }
+
+    // MARK: - Custom Base URL Section
+
+    private var customBaseURLSection: some View {
+        Section {
+            TextField(defaultBaseURL, text: $customBaseURLInput)
+                .font(PsycheTypography.code)
+                .foregroundStyle(PsycheColors.textSecondary)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .settingsListCardRow()
+
+            if !enteredViaVoiceTemplate, selectedType != .gemini {
+                Toggle("Auto Append \"/v1\"", isOn: $appendV1SuffixInput)
+                    .settingsListCardRow()
+            }
+        } header: {
+            Text("Custom API Base (Optional)")
+                .psycheSectionHeaderText()
+        } footer: {
+            if !enteredViaVoiceTemplate {
+                if selectedType == .gemini {
+                    Text("Leave empty to use the default Google endpoint. Enter the full base URL including version path.")
+                        .settingsSectionFooter()
+                } else {
+                    Text(appendV1SuffixInput
+                         ? "Leave empty to use the default endpoint. \"/v1\" is appended automatically — enter the base host only."
+                         : "The URL is used verbatim. Include the full path up to (but not including) the endpoint.")
+                        .settingsSectionFooter()
+                }
+            }
+        }
+        .listSectionSeparator(.hidden)
+    }
+
+    private var defaultBaseURL: String {
+        switch selectedType {
+        case .anthropic: return "https://api.anthropic.com"
+        case .openAI: return "https://api.openai.com"
+        case .gemini: return "https://generativelanguage.googleapis.com/v1beta"
+        case .openRouter: return "https://openrouter.ai/api/v1"
+        case .openAIResponses: return "https://api.openai.com"
+        case .xAI: return "https://api.x.ai/v1"
+        case .kimiCode: return "https://api.kimi.com/coding"
+        case .githubCopilot: return CopilotConstants.apiBaseURL
+        default: return "https://api.example.com"
+        }
+    }
+
+    // MARK: - Actions
+
+    private func saveApiKeyInstance() {
+        guard let type = selectedType else { return }
+        let trimmedKey = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedLabel = labelInput.trimmingCharacters(in: .whitespaces)
+        let trimmedBase = customBaseURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Empty key is allowed for third-party
+        // compatible endpoints (see emptyKeyAllowedForCurrentInput).
+        guard !trimmedKey.isEmpty || emptyKeyAllowedForCurrentInput else { return }
+
+        // Map OpenAI + Responses API format to .openAIResponses provider type
+        let effectiveType: ProviderType = (type == .openAI && useResponsesAPI) ? .openAIResponses : type
+
+        isSaving = true
+        let base = trimmedBase.isEmpty ? nil : trimmedBase
+        let instance = ProviderInstance(
+            label: trimmedLabel.isEmpty ? defaultLabel(for: effectiveType) : trimmedLabel,
+            providerType: effectiveType,
+            credentialType: .apiKey,
+            customBaseURL: base,
+            appendV1Suffix: appendV1SuffixInput
+        )
+        // Nothing to store for a keyless endpoint — and never write an empty
+        // string to the Keychain (hasAnyCredential treats empty as absent).
+        if !trimmedKey.isEmpty {
+            guard ProviderKeychainHelper.saveAPIKey(trimmedKey, instanceId: instance.id) else {
+                isSaving = false
+                errorMessage = AppLocalized("Could not save the API key to Keychain. Try again.")
+                return
+            }
+        }
+        store.addInstance(instance)
+        isSaving = false
+        dismiss()
+    }
+
+    private func saveOAuthInstance() {
+        guard let type = selectedType else { return }
+        let trimmedLabel = labelInput.trimmingCharacters(in: .whitespaces)
+
+        let instance = ProviderInstance(
+            id: pendingInstanceId,
+            label: trimmedLabel.isEmpty ? defaultLabel(for: type) : trimmedLabel,
+            providerType: type,
+            credentialType: .oauth
+        )
+        store.addInstance(instance)
+        dismiss()
+    }
+
+    private func saveManualOAuthInstance() {
+        guard let type = selectedType else { return }
+        let trimmedToken = manualOAuthTokenInput.components(separatedBy: .whitespacesAndNewlines).joined()
+        let trimmedLabel = labelInput.trimmingCharacters(in: .whitespaces)
+        let trimmedBase = customBaseURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedToken.isEmpty else { return }
+
+        let instance = ProviderInstance(
+            id: pendingInstanceId,
+            label: trimmedLabel.isEmpty ? defaultLabel(for: type) : trimmedLabel,
+            providerType: type,
+            credentialType: .oauth,
+            customBaseURL: trimmedBase.isEmpty ? nil : trimmedBase,
+            appendV1Suffix: appendV1SuffixInput
+        )
+        guard ProviderKeychainHelper.saveOAuthString(trimmedToken, instanceId: instance.id, account: "manual-oauth-token") else {
+            errorMessage = AppLocalized("Could not save the bearer token to Keychain. Try again.")
+            return
+        }
+        store.addInstance(instance)
+        dismiss()
+    }
+
+    @MainActor
+    private func startOAuth() async {
+        guard !authorizing, let type = selectedType, selectedCredential == .oauth else { return }
+        guard ProviderOAuthAvailability.isAvailable(type) else {
+            errorMessage = type == .anthropic
+                ? AppLocalized("Claude Code sign-in is unavailable in this build.")
+                : ProviderOAuthAvailability.unavailableMessage(type)
+            return
+        }
+        authorizing = true
+        defer { authorizing = false }
+        let instanceID = pendingInstanceId
+        errorMessage = nil
+        do {
+            switch type {
+            case .anthropic: try await ClaudeOAuthManager.shared.login(instanceId: instanceID)
+            case .gemini: try await GeminiOAuthManager.shared.login(instanceId: instanceID)
+            case .openAI: try await CodexOAuthManager.shared.login(instanceId: instanceID)
+            case .antigravity: try await AntigravityOAuthManager.shared.login(instanceId: instanceID)
+            case .openRouter: try await OpenRouterOAuthManager.shared.login(instanceId: instanceID)
+            case .openAIResponses: break // API key only, no OAuth
+            case .xAI: try await XAIOAuthManager.shared.login(instanceId: instanceID)
+            case .kimiCode: break // device-code flow runs in KimiDeviceLoginSheet, not here
+            // [T-copilot-provider] Same shape — the device flow lives in
+            // CopilotDeviceLoginSheet so the risk notice is shown before it starts.
+            case .githubCopilot: break
+            case .unsupported: break // free / unsupported — no OAuth
+            }
+            guard let maskedToken = loadMaskedToken(type: type) else {
+                ProviderKeychainHelper.deleteProviderCredentials(instanceId: instanceID)
+                errorMessage = AppLocalized("Could not save the sign-in credentials to Keychain. Sign in again.")
+                return
+            }
+            oauthAuthTime = Date()
+            oauthMaskedToken = maskedToken
+            pendingOAuthDone = true
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Loads the access token from Keychain and masks the middle third.
+    private func loadMaskedToken(type: ProviderType) -> String? {
+        let token: String?
+        switch type {
+        case .anthropic:
+            token = ProviderKeychainHelper.loadOAuthToken(instanceId: pendingInstanceId, as: ClaudeTokenStorage.self)?.accessToken
+        case .gemini:
+            token = ProviderKeychainHelper.loadOAuthToken(instanceId: pendingInstanceId, as: GeminiTokenStorage.self)?.accessToken
+        case .openAI:
+            token = ProviderKeychainHelper.loadOAuthToken(instanceId: pendingInstanceId, as: CodexTokenStorage.self)?.accessToken
+        case .antigravity:
+            token = ProviderKeychainHelper.loadOAuthToken(instanceId: pendingInstanceId, as: AntigravityTokenStorage.self)?.accessToken
+        case .openRouter:
+            // OpenRouter OAuth produces a permanent API key, not an OAuth token
+            token = ProviderKeychainHelper.loadAPIKey(instanceId: pendingInstanceId)
+        case .openAIResponses:
+            token = nil // API key only, no OAuth
+        case .xAI:
+            token = ProviderKeychainHelper.loadOAuthToken(instanceId: pendingInstanceId, as: XAITokenStorage.self)?.accessToken
+        case .kimiCode:
+            token = ProviderKeychainHelper.loadOAuthToken(instanceId: pendingInstanceId, as: KimiTokenStorage.self)?.accessToken
+        case .githubCopilot:
+            // The GitHub token is the credential worth showing; the session
+            // token is derived and rotates every ~25 minutes.
+            token = ProviderKeychainHelper.loadOAuthToken(instanceId: pendingInstanceId, as: CopilotTokenStorage.self)?.githubToken
+        case .unsupported:
+            token = nil // free / unsupported — no token
+        }
+        guard let t = token, !t.isEmpty else { return nil }
+        return ClaudeOAuthManager.maskToken(t)
+    }
+
+    private func goBack() {
+        // Voice-template entry skipped the credential step, so Back returns
+        // all the way to the type list (and clears the prefilled fields) rather
+        // than dropping the user onto a credential picker they never saw.
+        if enteredViaVoiceTemplate {
+            enteredViaVoiceTemplate = false
+            configuringVendorName = nil
+            configuringVoiceTemplateID = nil
+            selectedType = nil
+            selectedCredential = nil
+            apiKeyInput = ""
+            customBaseURLInput = ""
+            appendV1SuffixInput = true
+            labelInput = ""
+            labelEdited = false
+            errorMessage = nil
+            return
+        }
+        if selectedCredential != nil {
+            // If we started OAuth but haven't saved, clean up the pending token
+            if selectedCredential == .oauth && pendingOAuthDone {
+                ProviderKeychainHelper.deleteProviderCredentials(instanceId: pendingInstanceId)
+                pendingOAuthDone = false
+                oauthMaskedToken = nil
+                oauthAuthTime = nil
+                pendingInstanceId = UUID().uuidString
+            }
+            selectedCredential = nil
+            useResponsesAPI = false
+            apiKeyInput = ""
+            customBaseURLInput = ""
+            manualOAuthTokenInput = ""
+            errorMessage = nil
+        } else {
+            selectedType = nil
+            selectedCredential = nil
+        }
+    }
+
+    private func cleanupAndDismiss() {
+        // If we started OAuth but never saved, clean up
+        if pendingOAuthDone {
+            ProviderKeychainHelper.deleteProviderCredentials(instanceId: pendingInstanceId)
+        }
+        dismiss()
+    }
+
+    // MARK: - Helpers
+
+    private var oauthSignInLabel: String {
+        guard let type = selectedType else { return AppLocalized("Sign In") }
+        switch type {
+        case .anthropic: return AppLocalized("Sign in with Claude")
+        case .gemini: return AppLocalized("Sign in with Google")
+        case .openAI: return AppLocalized("Sign in with OpenAI")
+        case .antigravity: return AppLocalized("Sign in with Google")
+        case .openRouter: return AppLocalized("Sign in with OpenRouter")
+        case .openAIResponses: return AppLocalized("Sign In") // Not reachable — API key only
+        case .xAI: return AppLocalized("Sign in with xAI")
+        case .kimiCode: return AppLocalized("Sign in with Kimi Code")
+        case .githubCopilot: return AppLocalized("Sign in with GitHub")
+        case .unsupported: return AppLocalized("Sign In")
+        }
+    }
+
+    private var keyPlaceholder: String {
+        guard let type = selectedType else { return "API Key" }
+        switch type {
+        case .anthropic: return "sk-ant-..."
+        case .gemini: return "Gemini API Key..."
+        case .openAI: return "sk-..."
+        case .antigravity: return "API Key..."
+        case .openRouter: return "sk-or-..."
+        case .openAIResponses: return "sk-..."
+        case .xAI: return "xai-..."
+        case .kimiCode: return "" // OAuth only
+        case .githubCopilot: return "" // OAuth only
+        case .unsupported: return ""
+        }
+    }
+
+    private func providerPickerLabel(_ type: ProviderType) -> String {
+        switch type {
+        case .anthropic: return AppLocalized("Anthropic / Compatible API")
+        case .openAI:    return AppLocalized("OpenAI / Compatible API")
+        case .gemini:    return type.displayName
+        case .antigravity: return type.displayName
+        case .openRouter: return "OpenRouter"
+        case .openAIResponses: return "Responses API"
+        case .xAI: return "xAI (Grok)"
+        case .kimiCode: return "Kimi Code"
+        case .githubCopilot: return "GitHub Copilot"
+        case .unsupported: return AppLocalized("Unsupported")
+        }
+    }
+
+    private func defaultLabel(for type: ProviderType) -> String {
+        let existingCount = store.instances.filter { $0.providerType == type }.count
+        if existingCount == 0 {
+            return type.displayName
+        }
+        return "\(type.displayName) \(existingCount + 1)"
+    }
+
+    private func availableCredentials(for type: ProviderType) -> [ProviderCredential] {
+        switch type {
+        case .antigravity:
+            return [.oauth]
+        // [T-copilot-oauth-only] Copilot has no API-key form. There is no key a
+        // user can obtain for `api.githubcopilot.com`: the only credential is a
+        // short-lived session token minted from a GitHub OAuth token, which is
+        // why `makeCopilotProvider` wires `oauthTokenProvider` unconditionally
+        // and never reads `credentialType`, and why the model fetch is a single
+        // `case (.githubCopilot, _)` OAuth branch.
+        //
+        // Falling into the `default` below offered an "Or configure manually"
+        // Base URL + Bearer Token block that could never work — anything typed
+        // there was ignored by the factory. Offering a credential the provider
+        // cannot use is worse than offering none: it looks like the supported
+        // path and fails with no explanation.
+        case .githubCopilot:
+            return [.oauth]
+        case .openAIResponses, .gemini:
+            return [.apiKey]
+        default:
+            return [.apiKey, .oauth]
+        }
+    }
+}
+

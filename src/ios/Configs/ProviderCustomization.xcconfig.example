@@ -1,0 +1,14 @@
+// ProviderCustomization.xcconfig.example
+//
+// scripts/prepare-ios.sh copies this template to ProviderCustomization.xcconfig
+// when that file is missing. The Psyche target uses it for Debug and Release.
+// Keep local values out of source control. Values are embedded in the app.
+//
+// Leaving a value empty is allowed for building. In that case Claude Code
+// OAuth sign-in is unavailable and existing Claude OAuth credentials cannot
+// make requests in this build. Anthropic API keys and manually supplied bearer
+// tokens remain available.
+
+// Set this only for an authorized integration. Never put an API key or
+// access token here.
+ANTHROPIC_OAUTH_IDENTIFIER_PROMPT =

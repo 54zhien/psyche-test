@@ -1,0 +1,267 @@
+//  Sync devices, remote skills and provider settings, synced message lookup
+//  and clearing remote records on account changes.
+
+import Foundation
+import SQLite3
+import SwiftAnthropic
+import UIKit
+import os.log
+
+private let iCloudLogger = AppLogger(category: "iCloud")
+
+extension ChatStore {
+    // MARK: - Sync Device CRUD
+
+    func upsertSyncDevice(_ device: SyncDevice) {
+        iCloudLogger.info("[iCloud] upsertSyncDevice: id=\(device.id) name=\(device.deviceName) zone=\(device.zoneName) upload=\(device.uploadTypes)")
+        let sql = """
+            INSERT OR REPLACE INTO sync_devices (device_id, device_name, zone_name, last_seen, os_version, upload_types)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, (device.id as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(stmt, 2, (device.deviceName as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(stmt, 3, (device.zoneName as NSString).utf8String, -1, nil)
+            sqlite3_bind_double(stmt, 4, device.lastSeen.timeIntervalSince1970)
+            sqlite3_bind_text(stmt, 5, (device.osVersion as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(stmt, 6, (device.uploadTypes.joined(separator: ",") as NSString).utf8String, -1, nil)
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
+    }
+
+    func listSyncDevices() -> [SyncDevice] {
+        let sql = "SELECT device_id, device_name, zone_name, last_seen, os_version, upload_types FROM sync_devices"
+        var stmt: OpaquePointer?
+        var devices: [SyncDevice] = []
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let uploadTypesStr = sqlite3_column_text(stmt, 5).map { String(cString: $0) } ?? ""
+                let uploadTypes = uploadTypesStr.isEmpty ? [] : uploadTypesStr.components(separatedBy: ",")
+                devices.append(SyncDevice(
+                    id: String(cString: sqlite3_column_text(stmt, 0)),
+                    deviceName: String(cString: sqlite3_column_text(stmt, 1)),
+                    zoneName: String(cString: sqlite3_column_text(stmt, 2)),
+                    lastSeen: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3)),
+                    osVersion: String(cString: sqlite3_column_text(stmt, 4)),
+                    uploadTypes: uploadTypes
+                ))
+            }
+        }
+        sqlite3_finalize(stmt)
+        iCloudLogger.info("[iCloud] listSyncDevices: returning \(devices.count) devices")
+        for d in devices {
+            iCloudLogger.info("[iCloud]   device: id=\(d.id) name=\(d.deviceName) zone=\(d.zoneName)")
+        }
+        // DIAG: when zero devices, dump enough surrounding state to tell at
+        // a glance WHY peer discovery isn't surfacing the other side. Three
+        // common causes — sync not initialized (zoneEmpty), user disabled
+        // upload categories in Settings, no dirty rows queued — each
+        // produces a distinctly identifiable footprint here.
+        if devices.isEmpty {
+            let zoneState = syncZoneName.isEmpty ? "EMPTY(syncNotInitialized)" : syncZoneName
+            let categoryStates = UploadPolicy.Category.allCases.map { cat in
+                "\(cat.rawValue)=\(UploadPolicy.isEnabled(cat))"
+            }.joined(separator: " ")
+            // Count any pending dirty rows so we can tell if writes are
+            // backing up (sync running but push failing) vs no writes
+            // happening at all (markDirty skipped at the source).
+            var dirtyCount = 0
+            var dirtyByType: [String: Int] = [:]
+            var dStmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "SELECT record_type, COUNT(*) FROM sync_dirty_records GROUP BY record_type", -1, &dStmt, nil) == SQLITE_OK {
+                while sqlite3_step(dStmt) == SQLITE_ROW {
+                    let t = String(cString: sqlite3_column_text(dStmt, 0))
+                    let c = Int(sqlite3_column_int(dStmt, 1))
+                    dirtyByType[t] = c
+                    dirtyCount += c
+                }
+            }
+            sqlite3_finalize(dStmt)
+            let dirtySummary = dirtyByType.isEmpty ? "empty" : dirtyByType.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: ",")
+            iCloudLogger.info("[iCloud] listSyncDevices=0 diag: zone=\(zoneState) uploadPolicy=[\(categoryStates)] dirtyQueue=\(dirtyCount){\(dirtySummary)}")
+        }
+        return devices
+    }
+
+    // MARK: - Remote Skill CRUD
+
+    func upsertRemoteSkill(
+        id: String, deviceId: String, name: String, description: String,
+        version: String, importSource: String, isEnabled: Bool,
+        installedAt: Date, updatedAt: Date, bodyText: String
+    ) {
+        let sql = """
+            INSERT OR REPLACE INTO remote_skills
+            (id, device_id, name, description, version, import_source, is_enabled, installed_at, updated_at, body_text)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, (id as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(stmt, 2, (deviceId as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(stmt, 3, (name as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(stmt, 4, (description as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(stmt, 5, (version as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(stmt, 6, (importSource as NSString).utf8String, -1, nil)
+            sqlite3_bind_int(stmt, 7, isEnabled ? 1 : 0)
+            sqlite3_bind_double(stmt, 8, installedAt.timeIntervalSince1970)
+            sqlite3_bind_double(stmt, 9, updatedAt.timeIntervalSince1970)
+            sqlite3_bind_text(stmt, 10, (bodyText as NSString).utf8String, -1, nil)
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
+    }
+
+    func deleteRemoteSkill(id: String, deviceId: String) {
+        let sql = "DELETE FROM remote_skills WHERE id = ? AND device_id = ?"
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, (id as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(stmt, 2, (deviceId as NSString).utf8String, -1, nil)
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
+    }
+
+    // MARK: - Remote Provider Configs
+
+    func upsertRemoteProviderConfig(deviceId: String, configJson: String, updatedAt: Date) {
+        let sql = """
+            INSERT OR REPLACE INTO remote_provider_configs (device_id, config_json, updated_at)
+            VALUES (?, ?, ?)
+        """
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, (deviceId as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(stmt, 2, (configJson as NSString).utf8String, -1, nil)
+            sqlite3_bind_double(stmt, 3, updatedAt.timeIntervalSince1970)
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
+    }
+
+    func deleteRemoteProviderConfig(deviceId: String) {
+        let sql = "DELETE FROM remote_provider_configs WHERE device_id = ?"
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, (deviceId as NSString).utf8String, -1, nil)
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
+    }
+
+    // MARK: - Remote Env Vars
+
+    func upsertRemoteEnvVars(deviceId: String, envVarsJson: String, updatedAt: Date) {
+        let sql = """
+            INSERT OR REPLACE INTO remote_env_vars (device_id, env_vars_json, updated_at)
+            VALUES (?, ?, ?)
+        """
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, (deviceId as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(stmt, 2, (envVarsJson as NSString).utf8String, -1, nil)
+            sqlite3_bind_double(stmt, 3, updatedAt.timeIntervalSince1970)
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
+    }
+
+    func deleteRemoteEnvVars(deviceId: String) {
+        let sql = "DELETE FROM remote_env_vars WHERE device_id = ?"
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, (deviceId as NSString).utf8String, -1, nil)
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
+    }
+
+    // MARK: - Clear Remote Tables
+
+    /// Clear all remote reference tables AND pending dirty records.
+    /// Used only by full state reset flows.
+    func clearAllRemoteTables() {
+        clearRemoteReferenceTables()
+        exec("DELETE FROM sync_dirty_records")
+        exec("DELETE FROM sync_transfer_issues")
+    }
+
+    /// Clear remote reference/mirror tables only.
+    /// Preserves sync_dirty_records so pending local changes still get pushed.
+    func clearRemoteReferenceTables() {
+        exec("DELETE FROM remote_sessions")
+        exec("DELETE FROM remote_messages")
+        exec("DELETE FROM remote_media")
+        exec("DELETE FROM remote_skills")
+        exec("DELETE FROM remote_memories")
+        exec("DELETE FROM remote_provider_configs")
+        exec("DELETE FROM remote_env_vars")
+        exec("DELETE FROM sync_devices")
+    }
+
+    // MARK: - Single Message Lookup (for sync)
+
+    /// Force-pull verifies ownership and freshness only. A tool payload
+    /// can be several megabytes and is not part of that decision.
+    func messageRevision(id: String, sessionId: String) -> Date? {
+        let sql = "SELECT COALESCE(updated_at, created_at) FROM messages WHERE id = ? AND session_id = ?"
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        bindText(stmt, index: 1, value: id)
+        bindText(stmt, index: 2, value: sessionId)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return Date(timeIntervalSince1970: sqlite3_column_double(stmt, 0))
+    }
+
+    func loadSingleMessage(id: String) -> RawMessage? {
+        loadMessageWithRevision(id: id)?.message
+    }
+
+    /// Read the payload, sort order and timestamp from one row version.
+    func loadMessageWithRevision(id: String) -> (message: RawMessage, updatedAt: Date)? {
+        let sql = """
+            SELECT id, session_id, role, parts_json, created_at, token_usage, reasoning_content, stream_interrupt_count, sort_order,
+                   model_id, model_display_name, provider_type, provider_instance_id, COALESCE(updated_at, created_at)
+            FROM messages WHERE id = ?
+        """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        bindText(stmt, index: 1, value: id)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+
+        let decoder = JSONDecoder()
+        var message = RawMessage(
+            id: Self.colText(stmt, 0), sessionId: Self.colText(stmt, 1),
+            role: MessageRole(rawValue: Self.colText(stmt, 2)) ?? .user,
+            parts: Self.decodeJSONColumn([ContentPart].self, from: stmt, at: 3, using: decoder) ?? [],
+            createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4)),
+            tokenUsage: Self.decodeJSONColumn(StoredTokenUsage.self, from: stmt, at: 5, using: decoder),
+            reasoningContent: Self.colTextOpt(stmt, 6),
+            streamInterruptCount: Int(sqlite3_column_int(stmt, 7))
+        )
+        message.sortOrder = Int(sqlite3_column_int64(stmt, 8))
+        // Both upload paths need the model attribution captured at send time.
+        message.modelId = Self.colTextOpt(stmt, 9)
+        message.modelDisplayName = Self.colTextOpt(stmt, 10)
+        message.providerType = Self.colTextOpt(stmt, 11)
+        message.providerInstanceId = Self.colTextOpt(stmt, 12)
+        return (message, Date(timeIntervalSince1970: sqlite3_column_double(stmt, 13)))
+    }
+
+    func queryInt64(_ sql: String) -> Int64 {
+        var stmt: OpaquePointer?
+        var result: Int64 = 0
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            if sqlite3_step(stmt) == SQLITE_ROW {
+                result = sqlite3_column_int64(stmt, 0)
+            }
+        }
+        sqlite3_finalize(stmt)
+        return result
+    }
+}

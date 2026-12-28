@@ -1,0 +1,20 @@
+/* Info.plist permission strings — Türkçe */
+
+"NSLocationWhenInUseUsageDescription" = "Psyche, konum aracından istediğinizde konumunuzu kullanır.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Konuma dayalı arka plan devamını etkinleştirirseniz Psyche, aracı görevlerinin arka planda sürmesine yardımcı olmak için konum güncellemelerini kullanır.";
+"NSCalendarsUsageDescription" = "Psyche, yapay zekâ aracısının programınızı görüntüleyebilmesi, uygunluğunuzu denetleyebilmesi ve sizin adınıza etkinlik oluşturabilmesi için Takvim'e erişir.";
+"NSCalendarsFullAccessUsageDescription" = "Psyche, yapay zekâ aracısının programınızı görüntüleyebilmesi, uygunluğunuzu denetleyebilmesi ve sizin adınıza etkinlik oluşturabilmesi için Takvim'e erişir.";
+"NSRemindersUsageDescription" = "Psyche, yapay zekâ aracısının sizin adınıza anımsatıcı arayabilmesi ve oluşturabilmesi için Anımsatıcılar'a erişir.";
+"NSRemindersFullAccessUsageDescription" = "Psyche, yapay zekâ aracısının sizin adınıza anımsatıcı arayabilmesi ve oluşturabilmesi için Anımsatıcılar'a erişir.";
+"NSCameraUsageDescription" = "Psyche, yapay zekâ sohbetlerinde kullanmak üzere fotoğraf çekebilmek için kamera erişimine gereksinim duyar.";
+"NSPhotoLibraryUsageDescription" = "Psyche fotoğrafları sohbete ekler ve bu aygıtta karşılaştırır. Albüm oluşturabilir ve hangi kopyaların silineceğini onaylayabilirsiniz.";
+"NSPhotoLibraryAddUsageDescription" = "Psyche, video ve görselleri Fotoğraflar'ınıza kaydedebilmek için izne gereksinim duyar.";
+"NSHealthShareUsageDescription" = "Psyche, yapay zekâ aracısının adım, kalp atış hızı, uyku ve antrenman gibi sağlık verilerinizi sizin adınıza okuyabilmesi için HealthKit'e erişir.";
+"NSHealthUpdateUsageDescription" = "Psyche, yapay zekâ aracısının adım, kilo ve su tüketimi gibi sağlık verilerini sizin adınıza kaydedebilmesi için HealthKit'e yazar.";
+"NSContactsUsageDescription" = "Psyche, yapay zekâ aracısının kişilerinizi sizin adınıza arayabilmesi, görüntüleyebilmesi ve yönetebilmesi için Kişiler'e erişir.";
+"NSAppleMusicUsageDescription" = "Psyche müzik arar, çalmayı denetler, arşivdeki parçaları kontrol eder ve onayladığınız parçaları veya listeleri ekler.";
+"NSMicrophoneUsageDescription" = "Psyche, sohbette sesli giriş için mikrofon erişimine gereksinim duyar.";
+"NSSpeechRecognitionUsageDescription" = "Psyche, sesinizi metin mesajına dönüştürmek için konuşma tanımayı kullanır.";
+"NSHomeKitUsageDescription" = "Psyche, yapay zekâ aracısının akıllı ev aygıtlarınızı sizin adınıza sorgulayabilmesi ve denetleyebilmesi için HomeKit'e erişir.";
+"NSAlarmKitUsageDescription" = "Psyche, yapay zekâ aracısının sizin adınıza alarm ve sayaç kurabilmesi için AlarmKit'i kullanır.";
+"NSLocalNetworkUsageDescription" = "Psyche, yerel ağınızdaki modellere ve yerel hata ayıklama hizmetlerine bağlanmak için yerel ağ erişimini kullanır.";

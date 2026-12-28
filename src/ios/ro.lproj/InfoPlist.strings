@@ -1,0 +1,20 @@
+/* Info.plist permission strings — Română */
+
+"NSLocationWhenInUseUsageDescription" = "Psyche folosește locația ta când o soliciți prin instrumentul de localizare.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Dacă activezi continuarea în fundal bazată pe locație, Psyche folosește actualizările de locație pentru a ajuta sarcinile agentului să ruleze în fundal.";
+"NSCalendarsUsageDescription" = "Psyche accesează Calendarul pentru ca agentul AI să îți poată vedea programul, verifica disponibilitatea și crea evenimente în numele tău.";
+"NSCalendarsFullAccessUsageDescription" = "Psyche accesează Calendarul pentru ca agentul AI să îți poată vedea programul, verifica disponibilitatea și crea evenimente în numele tău.";
+"NSRemindersUsageDescription" = "Psyche accesează Mementourile pentru ca agentul AI să poată căuta și crea mementouri în numele tău.";
+"NSRemindersFullAccessUsageDescription" = "Psyche accesează Mementourile pentru ca agentul AI să poată căuta și crea mementouri în numele tău.";
+"NSCameraUsageDescription" = "Psyche are nevoie de acces la cameră pentru a face fotografii folosite în conversațiile cu AI.";
+"NSPhotoLibraryUsageDescription" = "Psyche atașează poze la conversații și le compară pe dispozitiv. Poți crea un album și confirma ce copii vrei să ștergi.";
+"NSPhotoLibraryAddUsageDescription" = "Psyche are nevoie de permisiune pentru a salva clipuri și imagini în biblioteca ta foto.";
+"NSHealthShareUsageDescription" = "Psyche accesează HealthKit pentru ca agentul AI să poată citi date de sănătate precum pași, puls, somn și antrenamente în numele tău.";
+"NSHealthUpdateUsageDescription" = "Psyche scrie în HealthKit pentru ca agentul AI să poată înregistra date de sănătate precum pași, greutate și consum de apă în numele tău.";
+"NSContactsUsageDescription" = "Psyche accesează Contactele pentru ca agentul AI să poată căuta, afișa și gestiona contactele tale în numele tău.";
+"NSAppleMusicUsageDescription" = "Psyche caută muzică, controlează redarea, verifică biblioteca și adaugă melodiile sau listele de redare pe care le confirmi.";
+"NSMicrophoneUsageDescription" = "Psyche are nevoie de acces la microfon pentru introducerea vocală în chat.";
+"NSSpeechRecognitionUsageDescription" = "Psyche folosește recunoașterea vocală pentru a transforma vocea ta în mesaje text.";
+"NSHomeKitUsageDescription" = "Psyche accesează HomeKit pentru ca agentul AI să poată verifica și controla dispozitivele smart home în numele tău.";
+"NSAlarmKitUsageDescription" = "Psyche folosește AlarmKit pentru ca agentul AI să poată seta alarme și cronometre în numele tău.";
+"NSLocalNetworkUsageDescription" = "Psyche folosește accesul la rețeaua locală pentru a se conecta la modele din LAN și la servicii locale de depanare.";

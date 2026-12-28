@@ -1,0 +1,20 @@
+/* Info.plist permission strings — Português (Brasil) */
+
+"NSLocationWhenInUseUsageDescription" = "O Psyche usa sua localização quando você a solicita pela ferramenta de localização.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Se você ativar a continuação em segundo plano baseada em localização, o Psyche usará atualizações de localização para ajudar as tarefas do agente a continuar em segundo plano.";
+"NSCalendarsUsageDescription" = "O Psyche acessa o Calendário para que o agente de IA possa ver sua agenda, verificar sua disponibilidade e criar eventos em seu nome.";
+"NSCalendarsFullAccessUsageDescription" = "O Psyche acessa o Calendário para que o agente de IA possa ver sua agenda, verificar sua disponibilidade e criar eventos em seu nome.";
+"NSRemindersUsageDescription" = "O Psyche acessa os Lembretes para que o agente de IA possa buscar e criar lembretes em seu nome.";
+"NSRemindersFullAccessUsageDescription" = "O Psyche acessa os Lembretes para que o agente de IA possa buscar e criar lembretes em seu nome.";
+"NSCameraUsageDescription" = "O Psyche precisa de acesso à câmera para tirar fotos usadas nas conversas com a IA.";
+"NSPhotoLibraryUsageDescription" = "O Psyche anexa fotos a conversas e compara imagens no dispositivo. Você pode criar um álbum e confirmar quais cópias apagar.";
+"NSPhotoLibraryAddUsageDescription" = "O Psyche precisa de permissão para salvar vídeos e imagens na sua biblioteca de fotos.";
+"NSHealthShareUsageDescription" = "O Psyche acessa o HealthKit para que o agente de IA possa ler dados de saúde como passos, frequência cardíaca, sono e treinos em seu nome.";
+"NSHealthUpdateUsageDescription" = "O Psyche grava no HealthKit para que o agente de IA possa registrar dados de saúde como passos, peso e consumo de líquidos em seu nome.";
+"NSContactsUsageDescription" = "O Psyche acessa os Contatos para que o agente de IA possa buscar, exibir e organizar seus contatos em seu nome.";
+"NSAppleMusicUsageDescription" = "O Psyche pesquisa músicas, controla a reprodução, verifica sua biblioteca e adiciona as músicas ou playlists que você confirmar.";
+"NSMicrophoneUsageDescription" = "O Psyche precisa de acesso ao microfone para a entrada de voz no chat.";
+"NSSpeechRecognitionUsageDescription" = "O Psyche usa o reconhecimento de fala para transformar sua voz em mensagens de texto.";
+"NSHomeKitUsageDescription" = "O Psyche acessa o HomeKit para que o agente de IA possa verificar e controlar os dispositivos da casa inteligente em seu nome.";
+"NSAlarmKitUsageDescription" = "O Psyche usa o AlarmKit para que o agente de IA possa definir alarmes e timers em seu nome.";
+"NSLocalNetworkUsageDescription" = "O Psyche usa o acesso à rede local para se conectar a modelos na sua LAN e a serviços locais de depuração.";

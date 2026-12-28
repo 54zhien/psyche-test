@@ -1,0 +1,20 @@
+/* Info.plist permission strings — Français */
+
+"NSLocationWhenInUseUsageDescription" = "Psyche utilise votre position lorsque vous la demandez via l’outil de localisation.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Si vous activez la poursuite en arrière-plan basée sur la localisation, Psyche utilise les mises à jour de position pour aider les tâches de l’agent à continuer en arrière-plan.";
+"NSCalendarsUsageDescription" = "Psyche accède au calendrier pour que l'agent AI puisse consulter votre emploi du temps, vérifier vos disponibilités et créer des événements en votre nom.";
+"NSCalendarsFullAccessUsageDescription" = "Psyche accède au calendrier pour que l'agent AI puisse consulter votre emploi du temps, vérifier vos disponibilités et créer des événements en votre nom.";
+"NSRemindersUsageDescription" = "Psyche accède aux rappels pour que l'agent AI puisse consulter et créer des rappels en votre nom.";
+"NSRemindersFullAccessUsageDescription" = "Psyche accède aux rappels pour que l'agent AI puisse consulter et créer des rappels en votre nom.";
+"NSCameraUsageDescription" = "Psyche a besoin de l'accès à l'appareil photo pour prendre des photos destinées aux conversations AI.";
+"NSPhotoLibraryUsageDescription" = "Psyche peut joindre des photos aux discussions et les comparer sur cet appareil. Vous pouvez créer un album et confirmer les doublons à supprimer.";
+"NSPhotoLibraryAddUsageDescription" = "Psyche a besoin de l'autorisation d'enregistrer des vidéos et images dans votre photothèque.";
+"NSHealthShareUsageDescription" = "Psyche accède à HealthKit pour que l'agent AI puisse lire vos données de santé telles que les pas, la fréquence cardiaque, le sommeil et les entraînements.";
+"NSHealthUpdateUsageDescription" = "Psyche accède en écriture à HealthKit pour que l'agent AI puisse enregistrer des données de santé telles que les pas, le poids et l'hydratation.";
+"NSContactsUsageDescription" = "Psyche accède aux contacts pour que l'agent AI puisse rechercher, consulter et gérer vos contacts en votre nom.";
+"NSAppleMusicUsageDescription" = "Psyche recherche et lit la musique, vérifie les morceaux déjà présents et ajoute les titres ou playlists que vous confirmez.";
+"NSMicrophoneUsageDescription" = "Psyche a besoin de l'accès au microphone pour la saisie vocale dans le chat.";
+"NSSpeechRecognitionUsageDescription" = "Psyche utilise la reconnaissance vocale pour convertir votre voix en messages texte.";
+"NSHomeKitUsageDescription" = "Psyche accède à HomeKit pour que l'agent AI puisse interroger et contrôler vos accessoires domotiques.";
+"NSAlarmKitUsageDescription" = "Psyche utilise AlarmKit pour que l'agent AI puisse régler des alarmes et des minuteries en votre nom.";
+"NSLocalNetworkUsageDescription" = "Psyche utilise l’accès au réseau local pour se connecter aux modèles du réseau local et aux services de débogage locaux.";

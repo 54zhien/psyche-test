@@ -1,0 +1,524 @@
+import Compression
+import Foundation
+
+/// Shared by the restore task and the ZIP extractor's worker threads.
+final class BackupExtractionCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+    }
+
+    func check() throws {
+        lock.lock()
+        let value = cancelled
+        lock.unlock()
+        if value { throw CancellationError() }
+    }
+}
+
+private let logger = AppLogger(category: "Backup")
+
+/// Full ZIP extraction for the backup importer.
+///
+/// `BackupPackageReader` (stage 1) can only pull one small entry by name — it
+/// exists to read a manifest. Restoring needs every entry on disk, including
+/// multi-hundred-MB blobs, so this writes each entry out in chunks rather than
+/// materialising it in memory. iOS ships no unzip API, and no ZIP library is
+/// linked, so this is hand-rolled like the app's other two ZIP paths.
+enum BackupZipExtractor {
+
+    enum ExtractError: LocalizedError {
+        case notAZip
+        case truncated
+        case unsupportedCompression(UInt16)
+        case unsafePath(String)
+        case entryTooLarge(String, Int)
+        case insufficientSpace(required: Int, available: Int64)
+
+        var errorDescription: String? {
+            switch self {
+            case .notAZip: return "Not a ZIP archive"
+            case .truncated: return "Archive is truncated"
+            case .unsupportedCompression(let m): return "Unsupported compression method \(m)"
+            case .unsafePath(let p): return "Refusing unsafe entry path: \(p)"
+            case .entryTooLarge(let p, let size): return "Archive entry exceeds safe size limit (\(size) bytes): \(p)"
+            case .insufficientSpace(let required, let available):
+                return "Not enough space to unpack the backup (\(required) bytes needed, \(available) available)."
+            }
+        }
+    }
+
+    /// Upper bound for the central directory table in memory (128 MB).
+    private static let maxCentralDirectoryBytes = 128 * 1024 * 1024
+    /// Upper bound for a single deflate-compressed member decoded in memory (256 MB).
+    /// Stored members stream in 4 MB chunks and are not subject to this cap.
+    private static let maxCompressedEntryBytes = 256 * 1024 * 1024
+
+    /// Extract every entry of `zipURL` under `destination`.
+    static func extract(_ zipURL: URL, to destination: URL,
+                        cancellation: BackupExtractionCancellation? = nil) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+
+        let handle = try FileHandle(forReadingFrom: zipURL)
+        defer { try? handle.close() }
+        let entries = try centralDirectory(handle: handle)
+        var totalBytes = 0
+        for entry in entries {
+            let (next, overflow) = totalBytes.addingReportingOverflow(entry.uncompressedSize)
+            guard !overflow, next <= 64 * 1024 * 1024 * 1024 else { throw ExtractError.truncated }
+            totalBytes = next
+        }
+        if let available = try? destination.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage, Int64(totalBytes) > available {
+            throw ExtractError.insufficientSpace(required: totalBytes, available: available)
+        }
+
+        // Resolve every destination, and create
+        // every directory, BEFORE any file is written.
+        //
+        // Two reasons this is a separate sequential pass rather than part of
+        // the write loop. First, `safeDestination` is the path-traversal guard
+        // ([T-ios-backup-zip-canonical-containment]) and it resolves symlinks
+        // against what is already on disk — running it while other workers are
+        // creating files would make its answer depend on timing, which is not
+        // a property a security check may have. Second, concurrent
+        // `createDirectory` on the same parent is the classic racy-mkdir bug;
+        // doing it once up front means the writers only ever open files.
+        var jobs: [(Entry, URL)] = []
+        jobs.reserveCapacity(entries.count)
+        for entry in entries {
+            try cancellation?.check()
+            guard let out = try safeDestination(for: entry.name, under: destination) else {
+                throw ExtractError.unsafePath(entry.name)
+            }
+            if entry.name.hasSuffix("/") {
+                try fm.createDirectory(at: out, withIntermediateDirectories: true)
+                continue
+            }
+            try fm.createDirectory(at: out.deletingLastPathComponent(),
+                                   withIntermediateDirectories: true)
+            jobs.append((entry, out))
+        }
+
+        guard jobs.count >= parallelBatchThreshold else {
+            // Same salvage semantics as the parallel branch below: a bad entry
+            // is recorded, its partial file removed, and the rest still
+            // attempted. Reported at the end.
+            var seqError: Error?
+            for (entry, out) in jobs {
+                do {
+                    try writeEntry(entry, from: handle, to: out, cancellation: cancellation)
+                } catch {
+                    if error is CancellationError { throw error }
+                    if seqError == nil { seqError = error }
+                    try? fm.removeItem(at: out)
+                }
+            }
+            if let seqError { throw seqError }
+            return
+        }
+
+        // Each worker gets its OWN read handle: entries are addressed by
+        // absolute offset from the central directory, so workers seek
+        // independently — sharing one handle would have them fighting over a
+        // single file position. This is what the forward `ZipInputStream`
+        // shape cannot do, and why reading the central directory (which this
+        // extractor already did) is the enabler rather than a new cost.
+        var firstError: Error?
+        let lock = NSLock()
+        let workers = min(ProcessInfo.processInfo.activeProcessorCount, maxUnpackWorkers)
+        DispatchQueue.concurrentPerform(iterations: workers) { slot in
+            guard let local = try? FileHandle(forReadingFrom: zipURL) else {
+                lock.lock()
+                if firstError == nil { firstError = ExtractError.truncated }
+                lock.unlock()
+                return
+            }
+            defer { try? local.close() }
+            var index = slot
+            while index < jobs.count {
+                do { try cancellation?.check() } catch { break }
+                let (entry, out) = jobs[index]
+                index += workers
+                do {
+                    // Per-entry pool: writeEntry reads autoreleased NSData, and
+                    // 23,000 entries accumulate without draining.
+                    try autoreleasepool { try writeEntry(entry, from: local, to: out, cancellation: cancellation) }
+                } catch {
+                    // Record and KEEP GOING.
+                    //
+                    // A damaged package is the case partial extraction exists
+                    // for: `BackupRescueIndex` is built on the premise that a
+                    // ZIP survives partial damage because every member is
+                    // stored independently, so one unreadable member must not
+                    // cost the reader the ones after it.
+                    //
+                    // The sequential loop this replaces did NOT manage that —
+                    // it threw at the first bad entry, so everything after it
+                    // was never attempted. Continuing here strictly increases
+                    // what a damaged package yields, and the error is still
+                    // reported at the end, so a caller that wants all-or-
+                    // nothing still gets its throw.
+                    // The partial file is REMOVED rather than left behind.
+                    // Measured on a package truncated mid-payload, keeping it
+                    // yields one extra "file" — 2,183 bytes of a declared
+                    // 20,000. For a content-addressed blob (`blobs/<sha256>`)
+                    // that is worse than nothing: the name asserts a hash the
+                    // bytes no longer have, so a later reader treats a corrupt
+                    // member as authoritative. A missing blob is a legible
+                    // gap; a short one is a lie.
+                    lock.lock()
+                    if firstError == nil { firstError = error }
+                    lock.unlock()
+                    try? FileManager.default.removeItem(at: out)
+                }
+            }
+        }
+        try cancellation?.check()
+        if let firstError { throw firstError }
+    }
+
+    /// Below this many entries the dispatch overhead outweighs the win.
+    private static let parallelBatchThreshold = 16
+
+    /// Cap on extraction workers — past a handful this is storage-bound, and
+    /// each worker holds its own read buffer on a device that is also writing
+    /// the restored tree.
+    private static let maxUnpackWorkers = 8
+
+    /// Where `name` may be written, or `nil` if it would land outside `root`.
+    ///
+    /// [T-ios-backup-zip-canonical-containment] §5.5's path-traversal rule, in
+    /// two layers.
+    ///
+    /// The lexical layer (absolute paths and any `..` component are refused
+    /// outright, rather than normalised) is unchanged and still does most of
+    /// the work. What it cannot see is a path with no `..` in it at all whose
+    /// PARENT is a symlink out of the tree: `esc/victim.txt` is neither
+    /// absolute nor contains `..`, so it passes a purely textual check and
+    /// still resolves outside. Verified with a real symlink on disk — the old
+    /// guard admitted it and the write landed on a file outside the root.
+    ///
+    /// So the second layer resolves against the filesystem. The subtlety is
+    /// WHICH path to resolve: the entry's own leaf normally does not exist yet,
+    /// and `resolvingSymlinksInPath()` leaves a non-existent trailing component
+    /// untouched, so resolving the full path would silently skip exactly the
+    /// symlinked parent we are trying to catch. Walk up to the deepest ancestor
+    /// that does exist and canonicalise that instead.
+    ///
+    /// Both sides are resolved, not just the target: on iOS the temporary
+    /// directory sits behind `/var -> /private/var`, so canonicalising only the
+    /// candidate would leave it comparing `/private/var/…` against `/var/…` and
+    /// reject every entry.
+    ///
+    /// Note this is defence in depth rather than a live exploit today: the
+    /// extractor writes regular files only (it never materialises a symlink
+    /// from an entry), and both callers extract into a freshly created
+    /// `…-\(UUID())` directory, so there is no attacker-controlled symlink for
+    /// entry N to follow. It guards the invariant for the day either of those
+    /// stops being true.
+    private static func safeDestination(for name: String, under root: URL) throws -> URL? {
+        let path = name.hasSuffix("/") ? String(name.dropLast()) : name
+        let components = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard !name.hasPrefix("/"), !name.utf8.contains(92), !name.utf8.contains(0),
+              !name.contains(":"), components.count <= 128,
+              components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
+        let out = components.reduce(root) { $0.appendingPathComponent($1) }
+
+        let fm = FileManager.default
+        let canonicalRoot = root.standardizedFileURL.resolvingSymlinksInPath().path
+        var probe = out
+        while !fm.fileExists(atPath: probe.path) {
+            let parent = probe.deletingLastPathComponent()
+            if parent.path == probe.path { break }   // reached "/", stop
+            probe = parent
+        }
+        let canonical = probe.standardizedFileURL.resolvingSymlinksInPath().path
+        guard canonical == canonicalRoot || canonical.hasPrefix(canonicalRoot + "/") else {
+            return nil
+        }
+        return out
+    }
+
+    private static func writeEntry(_ entry: Entry, from handle: FileHandle, to out: URL,
+                                   cancellation: BackupExtractionCancellation?) throws {
+        try cancellation?.check()
+        guard entry.localHeaderOffset >= 0,
+              entry.compressedSize >= 0,
+              entry.uncompressedSize >= 0 else {
+            throw ExtractError.truncated
+        }
+        // The local header repeats name/extra lengths and they may differ from
+        // the central directory's, so the payload offset must come from there.
+        try handle.seek(toOffset: UInt64(entry.localHeaderOffset))
+        guard let header = try handle.read(upToCount: 30), header.count == 30,
+              readU32(header, 0) == 0x0403_4B50 else {
+            throw ExtractError.truncated
+        }
+        let nameLen = Int(readU16(header, 26))
+        let extraLen = Int(readU16(header, 28))
+        let headerSize = 30 + nameLen + extraLen
+        guard entry.localHeaderOffset <= Int.max - headerSize else {
+            throw ExtractError.truncated
+        }
+        try handle.seek(toOffset: UInt64(entry.localHeaderOffset + headerSize))
+
+        FileManager.default.createFile(atPath: out.path, contents: nil)
+        let sink = try FileHandle(forWritingTo: out)
+        defer { try? sink.close() }
+
+        if entry.isCompressed {
+            // Deflate has to be decoded as a unit, so cap both compressed and
+            // declared uncompressed sizes to prevent ZIP-bomb OOM kills.
+            let declaredMax = max(entry.compressedSize, entry.uncompressedSize)
+            guard declaredMax <= maxCompressedEntryBytes else {
+                throw ExtractError.entryTooLarge(entry.name, declaredMax)
+            }
+            if entry.compressedSize == 0 {
+                if entry.uncompressedSize == 0 { return }
+                throw ExtractError.truncated
+            }
+            guard let raw = try handle.read(upToCount: entry.compressedSize),
+                  raw.count == entry.compressedSize else {
+                throw ExtractError.truncated
+            }
+            try cancellation?.check()
+            let plain = try inflate(raw, expectedSize: entry.uncompressedSize)
+            try cancellation?.check()
+            try sink.write(contentsOf: plain)
+            return
+        }
+
+        // Stored: copy in 4MB chunks so a 500MB media file never lands in RAM.
+        // [T-backup-scan-jetsam] Per-chunk pool — the chunks are autoreleased
+        // NSData, so without draining, "streaming" still accumulated the whole
+        // member until the outer pool turned.
+        var remaining = entry.compressedSize
+        while remaining > 0 {
+            try cancellation?.check()
+            try autoreleasepool {
+                let want = min(remaining, 4 * 1024 * 1024)
+                guard let chunk = try handle.read(upToCount: want), !chunk.isEmpty else {
+                    throw ExtractError.truncated
+                }
+                try sink.write(contentsOf: chunk)
+                remaining -= chunk.count
+            }
+        }
+    }
+
+    // MARK: - Central directory
+
+    struct Entry {
+        let name: String
+        let compressedSize: Int
+        let uncompressedSize: Int
+        let isCompressed: Bool
+        let localHeaderOffset: Int
+    }
+
+    static func centralDirectory(handle: FileHandle) throws -> [Entry] {
+        let rawFileSize = (try? handle.seekToEnd()) ?? 0
+        guard let fileSize = Int(exactly: rawFileSize), fileSize >= 22 else {
+            throw ExtractError.notAZip
+        }
+
+        let tailLen = min(fileSize, 65_557)
+        try handle.seek(toOffset: UInt64(fileSize - tailLen))
+        let tail = try handle.read(upToCount: tailLen) ?? Data()
+
+        var eocd = -1
+        var i = tail.count - 22
+        while i >= 0 {
+            if tail[tail.startIndex + i] == 0x50, tail[tail.startIndex + i + 1] == 0x4B,
+               tail[tail.startIndex + i + 2] == 0x05, tail[tail.startIndex + i + 3] == 0x06 {
+                eocd = i
+                break
+            }
+            i -= 1
+        }
+        guard eocd >= 0 else { throw ExtractError.notAZip }
+
+        var count = Int(readU16(tail, eocd + 10))
+        var cdOffset = Int(readU32(tail, eocd + 16))
+        var cdSize = Int(readU32(tail, eocd + 12))
+
+        // ZIP64. The classic EOCD holds 16- and 32-bit fields, so a package
+        // over 4 GB (or past 65535 entries) stores `0xFFFF` / `0xFFFFFFFF`
+        // sentinels there and the real values in a ZIP64 record.
+        //
+        // Without this, such a package extracted to garbage: cdOffset read as
+        // 0xFFFFFFFF seeks past EOF and the entry loop finds nothing.
+        // NSFileCoordinator emits ZIP64 correctly once a backup crosses 4 GB,
+        // so those packages exported and uploaded looking healthy and could
+        // not be restored — the failure landing at the one moment a backup has
+        // to work. The most recent real backup was 3.84 GB, i.e. 4% below the
+        // boundary.
+        if count == 0xFFFF || cdOffset == 0xFFFF_FFFF || cdSize == 0xFFFF_FFFF {
+            // The locator sits immediately before the EOCD and points at the
+            // ZIP64 EOCD record.
+            let locatorPos = eocd - 20
+            guard locatorPos >= 0, readU32(tail, locatorPos) == 0x0706_4B50 else {
+                throw ExtractError.notAZip
+            }
+            guard let z64Offset = Int(exactly: readU64(tail, locatorPos + 8)),
+                  z64Offset >= 0, z64Offset <= fileSize - 56 else {
+                throw ExtractError.truncated
+            }
+            try handle.seek(toOffset: UInt64(z64Offset))
+            guard let z64 = try handle.read(upToCount: 56), z64.count == 56,
+                  readU32(z64, 0) == 0x0606_4B50 else {
+                throw ExtractError.notAZip
+            }
+            guard let zCount = Int(exactly: readU64(z64, 32)),
+                  let zCDSize = Int(exactly: readU64(z64, 40)),
+                  let zCDOffset = Int(exactly: readU64(z64, 48)) else {
+                throw ExtractError.truncated
+            }
+            count = zCount
+            cdSize = zCDSize
+            cdOffset = zCDOffset
+        }
+
+        guard cdOffset >= 0, cdSize >= 0, cdSize <= maxCentralDirectoryBytes,
+              count >= 0, count <= 200_000, count <= cdSize / 46,
+              cdOffset <= fileSize - cdSize else {
+            throw ExtractError.truncated
+        }
+        try handle.seek(toOffset: UInt64(cdOffset))
+        guard let cd = try handle.read(upToCount: cdSize), cd.count == cdSize else {
+            throw ExtractError.truncated
+        }
+
+        var entries: [Entry] = []
+        var names = Set<String>()
+        var pos = 0
+        for _ in 0..<count {
+            guard pos + 46 <= cd.count, readU32(cd, pos) == 0x0201_4B50 else {
+                throw ExtractError.truncated
+            }
+            let flags = readU16(cd, pos + 8)
+            let method = readU16(cd, pos + 10)
+            guard flags & 1 == 0 else { throw ExtractError.notAZip }
+            guard method == 0 || method == 8 else { throw ExtractError.unsupportedCompression(method) }
+            let fileType = (readU32(cd, pos + 38) >> 16) & 0xF000
+            guard fileType == 0 || fileType == 0x8000 || fileType == 0x4000 else {
+                throw ExtractError.unsafePath("special file")
+            }
+            var compSize = Int(readU32(cd, pos + 20))
+            var uncompSize = Int(readU32(cd, pos + 24))
+            let nameLen = Int(readU16(cd, pos + 28))
+            let extraLen = Int(readU16(cd, pos + 30))
+            let commentLen = Int(readU16(cd, pos + 32))
+            var localOffset = Int(readU32(cd, pos + 42))
+            let recordLen = 46 + nameLen + extraLen + commentLen
+            guard pos <= cd.count - recordLen else {
+                throw ExtractError.truncated
+            }
+            let nameStart = cd.startIndex + pos + 46
+            guard let name = String(data: cd.subdata(in: nameStart..<(nameStart + nameLen)),
+                                    encoding: .utf8), !name.isEmpty else {
+                throw ExtractError.truncated
+            }
+            // Reject duplicate destinations, including case and Unicode variants
+            // on the case-insensitive volumes used by iOS.
+            let normalized = (name.hasSuffix("/") ? String(name.dropLast()) : name)
+                .precomposedStringWithCanonicalMapping.lowercased()
+            guard names.insert(normalized).inserted else { throw ExtractError.unsafePath(name) }
+
+            // Per-entry ZIP64. Each oversized field is `0xFFFFFFFF` here and
+            // its true 64-bit value lives in the 0x0001 extra field, packed in
+            // a FIXED ORDER and present ONLY for the fields that overflowed —
+            // so they must be consumed in sequence, not read at fixed offsets.
+            if compSize == 0xFFFF_FFFF || uncompSize == 0xFFFF_FFFF
+                || localOffset == 0xFFFF_FFFF {
+                var p = pos + 46 + nameLen
+                let extraEnd = p + extraLen
+                while p + 4 <= extraEnd {
+                    let tag = readU16(cd, p)
+                    let size = Int(readU16(cd, p + 2))
+                    let fieldEnd = min(p + 4 + size, extraEnd)
+                    guard tag == 0x0001 else { p = fieldEnd; continue }
+                    var q = p + 4
+                    if uncompSize == 0xFFFF_FFFF {
+                        guard q + 8 <= fieldEnd,
+                              let val = Int(exactly: readU64(cd, q)) else {
+                            throw ExtractError.truncated
+                        }
+                        uncompSize = val; q += 8
+                    }
+                    if compSize == 0xFFFF_FFFF {
+                        guard q + 8 <= fieldEnd,
+                              let val = Int(exactly: readU64(cd, q)) else {
+                            throw ExtractError.truncated
+                        }
+                        compSize = val; q += 8
+                    }
+                    if localOffset == 0xFFFF_FFFF {
+                        guard q + 8 <= fieldEnd,
+                              let val = Int(exactly: readU64(cd, q)) else {
+                            throw ExtractError.truncated
+                        }
+                        localOffset = val
+                    }
+                    break
+                }
+            }
+
+            guard compSize >= 0, uncompSize >= 0, localOffset >= 0,
+                  compSize != 0xFFFF_FFFF, uncompSize != 0xFFFF_FFFF,
+                  localOffset != 0xFFFF_FFFF,
+                  method != 0 || compSize == uncompSize else {
+                throw ExtractError.truncated
+            }
+            entries.append(Entry(name: name, compressedSize: compSize,
+                                 uncompressedSize: uncompSize,
+                                 isCompressed: method != 0,
+                                 localHeaderOffset: localOffset))
+            pos += recordLen
+        }
+        return entries
+    }
+
+    private static func inflate(_ data: Data, expectedSize: Int) throws -> Data {
+        if expectedSize == 0 { return Data() }
+        let cap = max(expectedSize, 1)
+        var out = Data(count: cap)
+        let written: Int = out.withUnsafeMutableBytes { dst in
+            data.withUnsafeBytes { src -> Int in
+                guard let d = dst.bindMemory(to: UInt8.self).baseAddress,
+                      let s = src.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                return compression_decode_buffer(d, cap, s, data.count, nil, COMPRESSION_ZLIB)
+            }
+        }
+        guard written == expectedSize else { throw ExtractError.truncated }
+        out.removeSubrange(written...)
+        return out
+    }
+
+    private static func readU16(_ d: Data, _ off: Int) -> UInt16 {
+        let i = d.startIndex + off
+        guard i + 1 < d.endIndex else { return 0 }
+        return UInt16(d[i]) | (UInt16(d[i + 1]) << 8)
+    }
+
+    private static func readU64(_ d: Data, _ off: Int) -> UInt64 {
+        let i = d.startIndex + off
+        guard i + 7 < d.endIndex else { return 0 }
+        var v: UInt64 = 0
+        for b in (0..<8).reversed() { v = (v << 8) | UInt64(d[i + b]) }
+        return v
+    }
+
+    private static func readU32(_ d: Data, _ off: Int) -> UInt32 {
+        let i = d.startIndex + off
+        guard i + 3 < d.endIndex else { return 0 }
+        return UInt32(d[i]) | (UInt32(d[i + 1]) << 8)
+             | (UInt32(d[i + 2]) << 16) | (UInt32(d[i + 3]) << 24)
+    }
+}

@@ -1,0 +1,20 @@
+/* Info.plist permission strings — ไทย */
+
+"NSLocationWhenInUseUsageDescription" = "Psyche ใช้ตำแหน่งของคุณเมื่อคุณร้องขอผ่านเครื่องมือตำแหน่ง";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "หากคุณเปิดใช้การทำงานต่อในเบื้องหลังโดยใช้ตำแหน่ง Psyche จะใช้การอัปเดตตำแหน่งเพื่อช่วยให้งานของเอเจนต์ทำงานต่อในเบื้องหลัง";
+"NSCalendarsUsageDescription" = "Psyche เข้าถึงปฏิทินเพื่อให้เอเจนต์ AI ดูตารางเวลา ตรวจสอบเวลาว่าง และสร้างกิจกรรมแทนคุณได้";
+"NSCalendarsFullAccessUsageDescription" = "Psyche เข้าถึงปฏิทินเพื่อให้เอเจนต์ AI ดูตารางเวลา ตรวจสอบเวลาว่าง และสร้างกิจกรรมแทนคุณได้";
+"NSRemindersUsageDescription" = "Psyche เข้าถึงเตือนความจำเพื่อให้เอเจนต์ AI ค้นหาและสร้างรายการเตือนความจำแทนคุณได้";
+"NSRemindersFullAccessUsageDescription" = "Psyche เข้าถึงเตือนความจำเพื่อให้เอเจนต์ AI ค้นหาและสร้างรายการเตือนความจำแทนคุณได้";
+"NSCameraUsageDescription" = "Psyche ต้องการเข้าถึงกล้องเพื่อถ่ายรูปสำหรับการสนทนากับ AI";
+"NSPhotoLibraryUsageDescription" = "Psyche แนบรูปในแชตและเปรียบเทียบรูปซ้ำบนอุปกรณ์นี้ คุณสร้างอัลบั้มและยืนยันรูปที่ต้องการลบได้";
+"NSPhotoLibraryAddUsageDescription" = "Psyche ต้องการสิทธิ์ในการบันทึกวิดีโอและรูปภาพลงในคลังรูปภาพของคุณ";
+"NSHealthShareUsageDescription" = "Psyche เข้าถึง HealthKit เพื่อให้เอเจนต์ AI อ่านข้อมูลสุขภาพ เช่น จำนวนก้าว อัตราการเต้นของหัวใจ การนอน และการออกกำลังกายแทนคุณได้";
+"NSHealthUpdateUsageDescription" = "Psyche เขียนข้อมูลลง HealthKit เพื่อให้เอเจนต์ AI บันทึกข้อมูลสุขภาพ เช่น จำนวนก้าว น้ำหนัก และการดื่มน้ำแทนคุณได้";
+"NSContactsUsageDescription" = "Psyche เข้าถึงรายชื่อเพื่อให้เอเจนต์ AI ค้นหา แสดง และจัดการรายชื่อของคุณแทนคุณได้";
+"NSAppleMusicUsageDescription" = "Psyche ค้นหาและควบคุมการเล่นเพลง ตรวจสอบเพลงในคลัง และเพิ่มเพลงหรือเพลย์ลิสต์ที่คุณยืนยัน";
+"NSMicrophoneUsageDescription" = "Psyche ต้องการเข้าถึงไมโครโฟนสำหรับการป้อนข้อมูลด้วยเสียงในแชท";
+"NSSpeechRecognitionUsageDescription" = "Psyche ใช้การรู้จำเสียงพูดเพื่อแปลงเสียงของคุณเป็นข้อความ";
+"NSHomeKitUsageDescription" = "Psyche เข้าถึง HomeKit เพื่อให้เอเจนต์ AI ตรวจสอบและควบคุมอุปกรณ์สมาร์ทโฮมของคุณแทนคุณได้";
+"NSAlarmKitUsageDescription" = "Psyche ใช้ AlarmKit เพื่อให้เอเจนต์ AI ตั้งนาฬิกาปลุกและตัวจับเวลาแทนคุณได้";
+"NSLocalNetworkUsageDescription" = "Psyche ใช้สิทธิ์เข้าถึงเครือข่ายท้องถิ่นเพื่อเชื่อมต่อกับโมเดลใน LAN และบริการดีบักในเครื่อง";

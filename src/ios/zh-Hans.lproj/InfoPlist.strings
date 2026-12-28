@@ -1,0 +1,24 @@
+/* Info.plist permission strings — 简体中文 */
+
+"NSLocationWhenInUseUsageDescription" = "当你主动使用定位工具时，Psyche 会获取你的位置信息。";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "如果你启用基于定位的后台继续运行功能，Psyche 会使用位置更新来帮助代理任务在后台继续运行。";
+"NSCalendarsUsageDescription" = "Psyche 需要访问日历，以便 AI 智能体查询您的日程、检查空闲时间并代您创建日程。";
+"NSCalendarsFullAccessUsageDescription" = "Psyche 需要访问日历，以便 AI 智能体查询您的日程、检查空闲时间并代您创建日程。";
+"NSRemindersUsageDescription" = "Psyche 需要访问提醒事项，以便 AI 智能体代您查询和创建提醒。";
+"NSRemindersFullAccessUsageDescription" = "Psyche 需要访问提醒事项，以便 AI 智能体代您查询和创建提醒。";
+"NSCameraUsageDescription" = "Psyche 需要使用相机来拍摄照片用于 AI 对话。";
+"NSPhotoLibraryUsageDescription" = "Psyche 可将照片作为聊天附件，并在本机比对重复或相似照片。你可以把保留项存入相簿，确认后删除选中的副本。";
+"NSPhotoLibraryAddUsageDescription" = "Psyche 需要权限来将视频和图片保存到您的相册。";
+"NSHealthShareUsageDescription" = "Psyche 需要访问健康数据，以便 AI 智能体代您读取步数、心率、睡眠和运动等数据。";
+"NSHealthUpdateUsageDescription" = "Psyche 需要写入健康数据的权限，以便 AI 智能体代您记录步数、体重和饮水量等数据。";
+"NSContactsUsageDescription" = "Psyche 需要访问通讯录，以便 AI 智能体代您搜索、查看和管理联系人。";
+"NSAppleMusicUsageDescription" = "Psyche 可搜索音乐、控制播放，并核对资料库已有歌曲。你确认后，才会添加所选歌曲或新建歌单。";
+"NSMicrophoneUsageDescription" = "Psyche 需要使用麦克风进行语音转文字输入。";
+"NSSpeechRecognitionUsageDescription" = "Psyche 使用语音识别将您的语音转换为文字消息。";
+"NSHomeKitUsageDescription" = "Psyche 需要访问 HomeKit，以便 AI 智能体代您查询和控制智能家居设备。";
+"NSAlarmKitUsageDescription" = "Psyche 使用闹钟功能，以便 AI 智能体代您设置闹钟和计时器。";
+"NFCReaderUsageDescription" = "Psyche 需要使用 NFC，以便 AI 智能体代您读取和写入 NFC 标签。";
+"NSBluetoothAlwaysUsageDescription" = "Psyche 需要使用蓝牙，以便 AI 智能体代您搜索、连接附近的低功耗蓝牙设备并与其通信。";
+"NSBluetoothPeripheralUsageDescription" = "Psyche 需要使用蓝牙，以便 AI 智能体代您搜索、连接附近的低功耗蓝牙设备并与其通信。";
+"NSFaceIDUsageDescription" = "Psyche 使用面容 ID 保护已锁定的对话，仅您可以查看其中的内容。";
+"NSLocalNetworkUsageDescription" = "Psyche 使用本地网络权限连接局域网中的模型和本地调试服务。";

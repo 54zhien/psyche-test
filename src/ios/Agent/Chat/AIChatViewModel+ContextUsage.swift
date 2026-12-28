@@ -1,0 +1,212 @@
+//  AIChatViewModel, context usage and model capabilities: session token
+//  totals, the composer's context-usage glow / hint (publishContextUsage and
+//  its compaction and mid-loop variants), and what the current model or
+//  group supports - reasoning, thinking levels, max output tokens, window.
+
+import AVFoundation
+import Combine
+import CryptoKit
+import Foundation
+import ImageIO
+import SQLite3
+import UIKit
+import os.log
+
+private let logger = AppLogger(category: "AIChatVM")
+
+extension AIChatViewModel {
+    /// Session-level token totals.
+    var sessionTokenStats: (input: Int, output: Int, cacheRead: Int, cacheWrite: Int, context: Int, loopCount: Int) {
+        var context = 0
+        var toolCalls = 0
+        for msg in messages where msg.role == .assistant {
+            if let u = msg.usage, u.latestContextTokens > 0 {
+                context = u.latestContextTokens
+            }
+            for block in msg.blocks {
+                switch block.kind {
+                case .text, .info: break
+                default: toolCalls += 1
+                }
+            }
+        }
+        let assistantCount = messages.filter({ $0.role == .assistant }).count
+        return (sessionInputTokens, sessionOutputTokens, sessionCacheReadTokens, sessionCacheWriteTokens, context, max(toolCalls, assistantCount))
+    }
+
+    /// Context window size of the current model (from models.dev or heuristic).
+    /// Resolved via `resolveCurrentEntry()` so the UI shows the same window the
+    /// send path and capacity checks use (availability re-routing included).
+    var currentModelContextWindow: Int? {
+        guard let entry = resolveCurrentEntry() else { return nil }
+        return effectiveContextWindow(for: entry.model)
+    }
+
+    /// [T-ios-context-usage-hint] Recompute `contextUsage` from the newest
+    /// assistant message that carries a non-zero `latestContextTokens`, against
+    /// the current model's window. Publishes only on change, so the repeated
+    /// calls from the usage-write sites and session loads do not churn the
+    /// composer. Sets nil (hiding glow + hint) when either side is unknown.
+    ///
+    /// [T-ios-context-usage-realtime-crossing] `liveContextTokens` lets the
+    /// running agent loop publish the context size of the API call that just
+    /// returned, before that usage is stamped on the message at turn end —
+    /// this is what makes the glow follow a multi-tool turn in real time
+    /// instead of changing colour only when the whole turn finishes. The
+    /// message-side usage (and the footer capsule) is untouched.
+    func publishContextUsage(liveContextTokens: Int? = nil) {
+        let reported = messages.last(where: {
+            $0.role == .assistant && ($0.usage?.latestContextTokens ?? 0) > 0
+        })
+        var used = liveContextTokens ?? (reported?.usage?.latestContextTokens ?? 0)
+        // [T-ctx-usage-after-compact] A report taken before the latest
+        // compaction describes the context that compaction replaced. Showing
+        // it after a manual or automatic compaction made the glow and the
+        // placeholder read as if compaction had done nothing. Until a newer
+        // turn reports, use the measured size of what will actually be sent.
+        // `isCompactedHistory` covers a reload, where the in-memory marker
+        // from the compaction itself is gone.
+        if liveContextTokens == nil, cachedLatestMarker != nil, let reported,
+           reported.id == usageReportSupersededByCompaction || reported.isCompactedHistory {
+            ensureContextFixedTokens()
+            let measured = measureOutboundContextTokens()
+            if measured > 0 { used = measured }
+        }
+        let window = currentModelContextWindow ?? 0
+        let next: ContextUsage? = (used > 0 && window > 0)
+            ? ContextUsage(usedTokens: used, windowTokens: window) : nil
+        if next != contextUsage { contextUsage = next }
+    }
+
+    /// [T-ctx-usage-after-compact] Called when a compaction (manual or
+    /// automatic — every path goes through `compactBefore`) has installed its
+    /// marker. Re-measures the glow from the compacted context and issues a
+    /// new placeholder line with the post-compaction estimate, superseding the
+    /// pre-compaction figure the composer was still showing. Without this the
+    /// line kept the old percentage until the user typed, so compaction looked
+    /// like it had no effect.
+    func announceContextUsageAfterCompaction() {
+        usageReportSupersededByCompaction = messages.last(where: {
+            $0.role == .assistant && ($0.usage?.latestContextTokens ?? 0) > 0
+        })?.id
+        // Live measured size, not the message-derived path: it also works when
+        // no turn has reported usage yet.
+        publishMeasuredContextUsage()
+        guard let usage = contextUsage else {
+            logger.info("[ContextUsageHint] post-compact → NO hint: usage unknown")
+            return
+        }
+        let now = Date()
+        // Record the (usually lower) tier so a later climb back over 70% / 80%
+        // counts as a fresh upward crossing and is announced again.
+        _ = contextTierTracker.observe(usage.tier, now: now)
+        guard inputText.isEmpty else {
+            logger.info("[ContextUsageHint] post-compact → NO hint: composer not empty (\(usage.usedTokens)/\(usage.windowTokens))")
+            return
+        }
+        contextUsageHintGeneration += 1
+        // Deliberately not `markFired`: the next turn's loop-end line carries
+        // the real reported size and must not be deduplicated against this
+        // estimate.
+        contextUsageHint = ContextUsageHint.make(usage: usage, generation: contextUsageHintGeneration,
+                                                              quota: composerQuotaPart())
+        logger.info("[ContextUsageHint] post-compact → hint gen\(contextUsageHintGeneration) '\(contextUsageHint?.text ?? "")' (\(usage.usedTokens)/\(usage.windowTokens))")
+    }
+
+    /// [T-quota-composer-hint] The current model's quota for the composer's
+    /// usage line, from data the quota store already holds (no request here:
+    /// the store refreshes on its own schedule). nil when the model has no
+    /// quota data — the line is then the context figures alone, as before.
+    func composerQuotaPart() -> ContextUsageHint.QuotaPart? {
+        guard let entry = resolveCurrentEntry() else { return nil }
+        let quota = QuotaStore.shared
+        let view = quota.modelView(instanceId: entry.providerInstanceId, modelId: entry.baseModel.id)
+        guard let seg = QuotaComposerHintRules.segment(view, pools: quota.pools) else { return nil }
+        let tier: ContextUsage.Tier
+        switch seg.level {
+        case .normal: tier = .normal
+        case .low: tier = .warning
+        case .depleted: tier = .critical
+        }
+        return ContextUsageHint.QuotaPart(text: seg.text, highlight: seg.highlight, tier: tier)
+    }
+
+    /// [T-ios-context-usage-realtime-crossing] Called after every API call
+    /// inside the agent loop with that call's context size. Publishes the
+    /// live usage (glow) and raises the placeholder line immediately when the
+    /// tier crosses 70% / 80% upward for the first time since it was last
+    /// below — the loop-end path stays as the fallback for turns that end
+    /// without a crossing. Same eligibility as the loop-end hint: a turn the
+    /// user started and has not cancelled, with an empty composer.
+    func noteContextUsageMidLoop(liveContextTokens: Int) {
+        // [T-ctx-measure-outbound] The report now feeds the capacity guard by
+        // calibrating ContextSizeMeter (calibrateContextSize, at the call site)
+        // rather than being mirrored in as a raw size.
+        publishContextUsage(liveContextTokens: liveContextTokens)
+        guard let usage = contextUsage else { return }
+        let now = Date()
+        guard contextTierTracker.observe(usage.tier, now: now) else { return }
+        guard !userDidCancel, !programmaticSilentTurn, inputText.isEmpty else {
+            logger.info("[ContextUsageHint] mid-loop crossing → \(usage.tier) NOT shown: cancel=\(userDidCancel) silent=\(programmaticSilentTurn) inputEmpty=\(inputText.isEmpty) (\(usage.usedTokens)/\(usage.windowTokens))")
+            return
+        }
+        contextUsageHintGeneration += 1
+        contextUsageHint = ContextUsageHint.make(usage: usage, generation: contextUsageHintGeneration,
+                                                              quota: composerQuotaPart())
+        contextTierTracker.markFired(usage.tier, now: now)
+        logger.info("[ContextUsageHint] mid-loop crossing → \(usage.tier) hint gen\(contextUsageHintGeneration) '\(contextUsageHint?.text ?? "")' (\(usage.usedTokens)/\(usage.windowTokens))")
+    }
+
+    var availableThinkingLevels: [ThinkingLevel] {
+        // Offer one option per DISTINCT wire
+        // tier the model declares, instead of every level below a ceiling.
+        // The old ladder let four options collapse onto a single
+        // `reasoning_effort` — verified on-device 2026-08-01: glm-5.2
+        // (declares ["high","max"]) sent "high" for Low/Med/High/XHigh alike,
+        // while "max" was declared yet unreachable. See
+        // `ModelEntry.selectableThinkingLevels` for the fallback rules.
+        resolveCurrentEntry()?.selectableThinkingLevels ?? []
+    }
+
+
+    /// Max output tokens of the current model (from models.dev).
+    var currentModelMaxOutputTokens: Int? {
+        resolveCurrentEntry()?.model.maxOutputTokens
+    }
+
+    /// Thinking mode info for the current model.
+    var currentModelThinkingInfo: (supported: Bool, level: String)? {
+        guard let entry = resolveCurrentEntry(),
+              let instance = ProviderConfigStore.shared.instance(for: entry.providerInstanceId) else { return nil }
+        let model = entry.model
+        let supported = model.allowsChatReasoning
+        let thinkLvl = currentThinkingLevel
+
+        let level: String
+        if !supported {
+            level = "—"
+        } else {
+            switch instance.providerType {
+            case .anthropic:
+                level = "budget: \(AnthropicAgentProvider.thinkingBudget(for: model, maxTokens: 64000, level: thinkLvl))"
+            case .gemini:
+                level = thinkLvl.displayName
+            case .openAI, .openAIResponses, .openRouter, .xAI, .kimiCode, .githubCopilot:
+                level = OpenAIAgentProvider.reasoningEffort(for: model, level: thinkLvl) ?? "—"
+            case .unsupported:
+                level = "—"
+            case .antigravity:
+                let lid = model.id.lowercased()
+                if lid.contains("claude") { level = "budget: \(AnthropicAgentProvider.thinkingBudget(for: model, maxTokens: 64000, level: thinkLvl))" }
+                else { level = thinkLvl.displayName }
+            }
+        }
+        return (supported, level)
+    }
+
+    /// Average output tokens per second across this session.
+    var sessionOutputTokensPerSecond: Double {
+        guard sessionStreamDuration > 0 else { return 0 }
+        return Double(sessionStreamOutputTokens) / sessionStreamDuration
+    }
+}

@@ -1,0 +1,9 @@
+// Registers `apple-media` — MediaPlayer framework.
+
+#ifndef MediaOffload_h
+#define MediaOffload_h
+
+/// Register the apple-media native handler.
+void media_offload_register(void);
+
+#endif /* MediaOffload_h */
