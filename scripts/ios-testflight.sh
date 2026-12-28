@@ -171,7 +171,7 @@ for path in [app, *sorted((app / "PlugIns").glob("*.appex"))]:
     info = plistlib.loads((path / "Info.plist").read_bytes())
     bid = info["CFBundleIdentifier"]
     assert (info["CFBundleShortVersionString"], info["CFBundleVersion"]) == (version, build)
-    e = plistlib.loads(subprocess.check_output(["codesign", "-d", "--entitlements", "-", path], stderr=subprocess.DEVNULL))
+    e = plistlib.loads(subprocess.check_output(["codesign", "-d", "--entitlements", "-", "--xml", path], stderr=subprocess.DEVNULL))
     assert e["application-identifier"] == options["teamID"] + "." + bid
     assert not e.get("get-task-allow") and e.get("beta-reports-active")
     assert "group.com.imzhien.psyche" in e["com.apple.security.application-groups"]
