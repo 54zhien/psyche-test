@@ -5,7 +5,7 @@ struct PsycheSkeletonView: View {
     var height: CGFloat = PsycheSpacing.lg
     var cornerRadius: CGFloat = PsycheRadius.md
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.psycheReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
     init(width: CGFloat? = nil, height: CGFloat = PsycheSpacing.lg, cornerRadius: CGFloat = PsycheRadius.md) {
@@ -34,7 +34,7 @@ struct PsycheShimmeringText: View {
     private let baseColor: Color
     private let highlightColor: Color
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.psycheReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
     init(_ text: Text, baseColor: Color = PsycheColors.textSecondary, highlightColor: Color = PsycheColors.textPrimary) {

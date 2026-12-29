@@ -84,6 +84,9 @@ enum PsycheUIColors {
     static let statusErrorText = dynamic(light: 0xFF002A, dark: 0xFF8583)
     // Translucent red tint for error Liquid Glass banners (keeps primary text crisp).
     static let glassErrorTint = dynamic(light: 0xDC2626, lightAlpha: 0.24, dark: 0xD92D20, darkAlpha: 0.42)
+    // Small destructive labels are read on a tinted background. Keep the
+    // original, brighter status color available for pictograms and outlines.
+    static let destructiveLabel = dynamic(light: 0xB41834, dark: 0xFF8583)
     static let statusSuccessBg = dynamic(light: 0xD9F4E4, dark: 0x004F1F)
     static let statusSuccessText = dynamic(light: 0x004F1F, dark: 0xEDFAF2)
     static let statusWarningBg = dynamic(light: 0xFFF5F0, dark: 0x4A2206)
@@ -142,6 +145,7 @@ enum PsycheColors {
     // MARK: - Interactive
 
     static let glassButtonGold = Color(uiColor: PsycheUIColors.glassButtonGold)
+    static let messageHighlight = Color(uiColor: PsycheUIColors.messageHighlight)
     static let glassButtonLabel = Color(uiColor: PsycheUIColors.glassButtonLabel)
     static let glassAction = Color(uiColor: PsycheUIColors.glassAction)
     static let interactivePrimaryBg = Color(uiColor: PsycheUIColors.interactivePrimaryBg)
@@ -156,6 +160,7 @@ enum PsycheColors {
     static let statusErrorBg = Color(uiColor: PsycheUIColors.statusErrorBg)
     static let statusErrorText = Color(uiColor: PsycheUIColors.statusErrorText)
     static let glassErrorTint = Color(uiColor: PsycheUIColors.glassErrorTint)
+    static let destructiveLabel = Color(uiColor: PsycheUIColors.destructiveLabel)
     static let statusSuccessBg = Color(uiColor: PsycheUIColors.statusSuccessBg)
     static let statusSuccessText = Color(uiColor: PsycheUIColors.statusSuccessText)
     static let statusWarningBg = Color(uiColor: PsycheUIColors.statusWarningBg)

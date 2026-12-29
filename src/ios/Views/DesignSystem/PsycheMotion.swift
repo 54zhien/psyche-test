@@ -34,3 +34,20 @@ enum PsycheMotion {
         reduceMotion ? nil : animation
     }
 }
+
+// A host may ask this subtree to use less motion or an opaque surface.
+// Neither request can turn off the user's system accessibility settings.
+private struct PsycheLimitMotionKey: EnvironmentKey { static let defaultValue = false }
+private struct PsycheOpaqueSurfaceKey: EnvironmentKey { static let defaultValue = false }
+
+extension EnvironmentValues {
+    var psycheReduceMotion: Bool {
+        get { accessibilityReduceMotion || self[PsycheLimitMotionKey.self] }
+        set { self[PsycheLimitMotionKey.self] = newValue }
+    }
+
+    var psycheReduceTransparency: Bool {
+        get { accessibilityReduceTransparency || self[PsycheOpaqueSurfaceKey.self] }
+        set { self[PsycheOpaqueSurfaceKey.self] = newValue }
+    }
+}

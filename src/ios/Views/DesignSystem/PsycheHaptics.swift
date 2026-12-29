@@ -1,3 +1,4 @@
+import AVFAudio
 import CoreHaptics
 import QuartzCore
 import UIKit
@@ -97,7 +98,9 @@ enum PsycheHaptics {
     // Prepare the short, silent patterns ahead of the gesture. No requests
     // are queued while the engine starts: a late tap feels like a second tap.
     private static let supportsPatterns = CHHapticEngine.capabilitiesForHardware().supportsHaptics
-    private static var engine: CHHapticEngine?
+    // Only the session ID crosses Core Haptics callbacks. A delayed callback
+    // from a discarded engine must never affect its replacement.
+    private static var engine: (id: UUID, value: CHHapticEngine)?
     private static var sendPlayer: CHHapticPatternPlayer?
     private static var panelPlayer: CHHapticPatternPlayer?
     private static let effortSteps = 5
@@ -106,28 +109,31 @@ enum PsycheHaptics {
     static func preparePatterns() {
         guard engine == nil, canPlay, supportsPatterns,
               let candidate = try? CHHapticEngine(audioSession: nil) else { return }
-        engine = candidate
+        let sessionID = UUID()
+        engine = (sessionID, candidate)
         candidate.playsHapticsOnly = true
         candidate.isAutoShutdownEnabled = true
-        candidate.resetHandler = { [weak candidate] in
-            DispatchQueue.main.async { [weak candidate] in
-                guard let candidate, engine === candidate else { return }
+        candidate.resetHandler = {
+            DispatchQueue.main.async {
+                guard engine?.id == sessionID else { return }
                 discardPatterns()
                 preparePatterns()
             }
         }
-        candidate.stoppedHandler = { [weak candidate] reason in
+        candidate.stoppedHandler = { reason in
             // Auto-shutdown wakes the engine on the next player request.
             guard reason != .idleTimeout else { return }
-            DispatchQueue.main.async { [weak candidate] in
-                guard let candidate, engine === candidate else { return }
+            DispatchQueue.main.async {
+                guard engine?.id == sessionID else { return }
                 discardPatterns()
             }
         }
-        candidate.start { [weak candidate] error in
-            DispatchQueue.main.async { [weak candidate] in
-                guard let candidate, engine === candidate else { return }
-                guard error == nil, canPlay else { discardPatterns(); return }
+        candidate.start { error in
+            let started = error == nil
+            DispatchQueue.main.async {
+                guard let engine, engine.id == sessionID else { return }
+                guard started, canPlay else { discardPatterns(); return }
+                let candidate = engine.value
                 do {
                     // Send releases sharply and fades. The panel starts round
                     // and gains definition as the glass expands into place.
@@ -155,7 +161,7 @@ enum PsycheHaptics {
         sendPlayer = nil
         panelPlayer = nil
         effortPlayers.removeAll()
-        engine?.stop(completionHandler: nil)
+        engine?.value.stop(completionHandler: nil)
         engine = nil
     }
 

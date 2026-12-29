@@ -1,0 +1,37 @@
+{
+  "colorRoles": {
+    "canvas": "bgCanvas",
+    "surface": "bgElevatedPrimary",
+    "ink": "textPrimary",
+    "secondary": "textSecondary",
+    "meta": "textSecondary",
+    "divider": "separator",
+    "gold": "glassButtonGold",
+    "onGold": "glassButtonLabel",
+    "accentText": "messageHighlight",
+    "danger": "destructiveLabel",
+    "success": "statusSuccessText"
+  },
+  "approval": {
+    "pending": "等待授权",
+    "allow": "允许一次",
+    "deny": "拒绝",
+    "approved": "已允许本次操作",
+    "denied": "已拒绝本次操作",
+    "expired": "请求已过期",
+    "cancelled": "请求已取消"
+  },
+  "glass": {
+    "standard": "clear",
+    "emphasized": "solidGoldInterior",
+    "clearRimPt": 3,
+    "reduceTransparency": "surface"
+  },
+  "presentation": {
+    "shortTask": "PsycheFittedSheet",
+    "selection": "psychePanelPresentation",
+    "editor": "psycheEditorPresentation",
+    "context": "psycheFloatingGlassSheet",
+    "destination": "NavigationStack"
+  }
+}

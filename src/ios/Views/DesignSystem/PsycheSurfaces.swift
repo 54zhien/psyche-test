@@ -17,7 +17,7 @@ struct PsycheSurfaceModifier: ViewModifier {
 
 struct PsychePressableButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.psycheReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -33,7 +33,7 @@ struct PsycheSecondaryActionStyle: ButtonStyle {
     var destructive = false
 
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.psycheReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -122,8 +122,8 @@ struct PsycheListIconBadge: View {
 
 struct PsycheProgressBar: View {
     let progress: Double
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.psycheReduceMotion) private var reduceMotion
+    @Environment(\.psycheReduceTransparency) private var reduceTransparency
 
     init(progress: Double) {
         self.progress = progress
@@ -162,7 +162,7 @@ struct PsycheProgressBar: View {
 struct PsycheLiquidGlassContainer<Content: View>: View {
     let spacing: CGFloat
     @ViewBuilder let content: () -> Content
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.psycheReduceTransparency) private var reduceTransparency
 
     var body: some View {
         if #available(iOS 26.0, *), !MacOS27GlassWorkaround.isActive, !reduceTransparency {
@@ -184,7 +184,7 @@ struct PsycheFloatingGlassSurface<S: InsettableShape>: ViewModifier {
     var tint: Color? = nil
     var opaqueFallback: Color? = nil
 
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.psycheReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *), !MacOS27GlassWorkaround.isActive, !reduceTransparency {
