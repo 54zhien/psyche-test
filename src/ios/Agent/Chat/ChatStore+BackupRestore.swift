@@ -115,6 +115,7 @@ extension ChatStore {
                 return .failed
             }
             sqlite3_finalize(up)
+            // FULL: a restore may change parentage, pinning or Bot ownership.
             invalidateSessionListCache()
             return .updated
         }
@@ -157,6 +158,7 @@ extension ChatStore {
             return .failed
         }
         sqlite3_finalize(ins)
+        // FULL: a newly restored row is absent from the cached ID set.
         invalidateSessionListCache()
         return .inserted
     }

@@ -859,6 +859,7 @@ extension ChatStore {
                 missing += 1
             }
         }
+        // PER-SESSION: a forced pull changed only this session's local history.
         invalidateSessionListCache(sessionId: sessionId)
         if missing > 0 {
             return .failed(AppLocalized("\(missing) cloud records could not be verified locally. Existing messages were retained."))

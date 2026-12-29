@@ -219,7 +219,6 @@ extension ChatStore {
               sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else { return false }
         committed = true
         pendingSyncSessionIds.insert(sessionId)
-        invalidateSessionListCache(sessionId: sessionId)
         return true
     }
 
@@ -290,7 +289,6 @@ extension ChatStore {
         guard sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else { return nil }
         committed = true
         pendingSyncSessionIds.insert(sessionId)
-        invalidateSessionListCache(sessionId: sessionId)
         let stats = sessionWriteStats(sessionId: sessionId)
         return (stats.count, stats.maxSortOrder, savedParts)
     }

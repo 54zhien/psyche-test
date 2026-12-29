@@ -260,25 +260,32 @@ check("some sites use the targeted form", perSession > 0)
 check("some sites still need a full rebuild", full > 0)
 print("  📊 \(perSession) per-session, \(full) full-rebuild")
 
-// The hot path specifically MUST be targeted — it is the one the whole phase
-// exists for. A future edit that reverts it to a full invalidation would
-// silently restore the storm, so pin it by name.
+// Read the whole member, including post-commit work. A fixed line window
+// misses the cache update at the end of a transaction.
+func member(_ name: String) -> String? {
+    guard let start = srcLines.firstIndex(where: { $0.contains("func \(name)(") }),
+          let end = srcLines[(start + 1)...].firstIndex(of: "    }") else { return nil }
+    return srcLines[start...end].joined(separator: "\n")
+}
+
+// appendMessages touches each affected session once at commit. Both direct
+// and delegated targeted invalidation must reject a full cache reset.
 for fn in ["touchSession", "appendMessages"] {
-    guard let at = srcLines.firstIndex(where: { $0.contains("func \(fn)(") }) else {
+    guard let body = member(fn) else {
         check("found \(fn)", false); continue
     }
-    let body = srcLines[at..<min(at + 14, srcLines.count)].joined(separator: "\n")
+    let touches = fn == "appendMessages" && body.contains("touchSession(sessionId)")
     check("\(fn) uses the targeted invalidation",
-          body.contains("invalidateSessionListCache(sessionId:"))
+          (touches || body.contains("invalidateSessionListCache(sessionId:"))
+              && !body.contains("invalidateSessionListCache()"))
 }
 
 // Row-set changes must NOT be targeted — a per-session patch cannot add or
 // remove a row, so using it there would drop a new session from the sidebar.
 for fn in ["createSession", "deleteSession", "mergeRemoteSession", "restoreSession"] {
-    guard let at = srcLines.firstIndex(where: { $0.contains("func \(fn)(") }) else {
+    guard let body = member(fn) else {
         check("found \(fn)", false); continue
     }
-    let body = srcLines[at..<min(at + 16, srcLines.count)].joined(separator: "\n")
     guard body.contains("invalidateSessionListCache") else {
         check("\(fn) invalidates at all", false); continue
     }
