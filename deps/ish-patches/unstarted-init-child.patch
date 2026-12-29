@@ -1,0 +1,103 @@
+--- a/kernel/init.h
++++ b/kernel/init.h
+@@ -8,6 +8,10 @@
+ void set_console_device(int major, int minor);
+ int become_first_process(void);
+ int become_new_init_child(void);
++// Roll back a successful become_new_init_child on the calling host thread
++// before task_start succeeds. Clears current. Never call on a running task.
++#define ISH_HAS_DISCARD_UNSTARTED_INIT_CHILD 1
++void ish_discard_unstarted_init_child(void);
+ int create_stdio(const char *file, int major, int minor);
+ int create_piped_stdio(void);
+
+--- a/kernel/exit.c
++++ b/kernel/exit.c
+@@ -9,6 +9,7 @@
+ #endif
+ #include "kernel/calls.h"
+ #include "kernel/diag.h"
++#include "kernel/init.h"
+ #include "kernel/mm.h"
+ #include "kernel/futex.h"
+ #include "kernel/ptrace.h"
+@@ -59,6 +60,9 @@
+     return pid_get_task(1);
+ }
+
++static void finish_exit(int status, bool unstarted);
++static void destroy_exited_group(struct task *task);
++
+ noreturn void do_exit(int status) {
+     /* pid 1 dumps to stderr (the original behaviour). With ISH_PC_HIST_DIR set,
+      * EVERY exiting process also dumps its own per-pid histogram file, so a
+@@ -103,6 +107,22 @@
+             futex_wake(clear_tid, 1);
+     }
+
++    finish_exit(status, false);
++    pthread_exit(NULL);
++}
++
++// A host launch can fail after become_new_init_child has published a pid,
++// allocated an mm and installed real descriptors. Reuse the kernel's own
++// resource teardown, but never terminate the caller's host worker thread.
++void ish_discard_unstarted_init_child(void) {
++    assert(current && current->parent && current->parent->pid == 1);
++    assert(current->group->leader == current && list_empty(&current->children));
++    atomic_store(&current->exit_started, true);
++    finish_exit(0, true);
++    current = NULL;
++}
++
++static void finish_exit(int status, bool unstarted) {
+     // release all our resources (may already be NULL if force-released by do_exit_group)
+     //
+     // [T-ish-exit-mm-general-lock] general_lock protects task->mm/task->mem
+@@ -190,6 +210,15 @@
+     }
+
+     if (exit_tgroup(current)) {
++        // A failed launch has no waitable child or shell exit callback.
++        // Remove the group and pid in the same critical section as exit.
++        if (unstarted) {
++            pidfd_notify_exit(current->pid);
++            destroy_exited_group(current);
++            current = NULL;
++            unlock(&pids_lock);
++            return;
++        }
+         // If already marked zombie by do_exit_group force path, skip
+         if (leader->zombie)
+             goto skip_zombie_notify;
+@@ -240,8 +269,6 @@
+         task_destroy(self);
+     }
+     unlock(&pids_lock);
+-
+-    pthread_exit(NULL);
+ }
+
+ noreturn void do_exit_group(int status) {
+@@ -616,7 +643,12 @@
+                current->pid, task->pid, (unsigned)exit_code, task->comm);
+     }
+
+-    // tear down group
++    destroy_exited_group(task);
++    return true;
++}
++
++// The last thread has exited. The caller holds pids_lock.
++static void destroy_exited_group(struct task *task) {
+     cond_destroy(&task->group->child_exit);
+     task_leave_session(task);
+     list_remove(&task->group->pgroup);
+@@ -625,7 +657,6 @@
+     atomic_fetch_sub_explicit(&ish_live_guest_procs, 1, memory_order_relaxed);   // [T-ish-freeze-watch]
+
+     task_destroy(task);
+-    return true;
+ }
+
+ static bool notify_if_stopped(struct task *task, struct siginfo_ *info_out) {

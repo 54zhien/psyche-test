@@ -1,6 +1,7 @@
 # macOS executes these files directly, including after a Windows checkout.
 *.sh text eol=lf
 deps/ish-arm64.rev text eol=lf
+deps/ish-patches/*.patch text eol=lf
 deps/lame-3.100/configure text eol=lf
 
 # These files were imported with CRLF. Keep checking for spaces before the CR.

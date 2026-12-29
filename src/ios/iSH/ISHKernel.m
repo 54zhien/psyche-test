@@ -17,6 +17,7 @@ static NSString *const AOJITEnabledDefaultsKey = @"aojitEnabled";
 #include <sys/un.h>
 #include <mach/mach.h>
 #include "ish/kernel/init.h"
+#include "ISHShellLaunch.h"
 #include "ish/kernel/task.h"
 #include "ish/kernel/calls.h"
 #include "ish/kernel/fs.h"
@@ -1633,10 +1634,27 @@ static void handle_process_exit(struct task *task, int code) {
     // Spawn shell as a child of init process
     // This must be done in a background thread
     NSArray<NSString *> *commandCopy = [command copy];
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        // Create a new child process of init
+    dispatch_async(_commandQueue, ^{
+        // Serialize launch and PTY replacement. iSH chooses any Node flags
+        // itself. A truncated argument array must never reach do_execve.
+        char argv[16384];
+        size_t pos = 0;
+        for (NSString *arg in commandCopy) {
+            if (!ISHAppendArgument(argv, sizeof(argv), &pos, arg.UTF8String)) {
+                NSLog(@"ISHKernel: Invalid or oversized argv");
+                return;
+            }
+        }
+        const char *exec_path = argv;
+        if (!*exec_path) return;
+        const char *base = strrchr(exec_path, '/');
+        bool is_node = strcmp(base ? base + 1 : exec_path, "node") == 0;
+
+        // current is thread-local. GCD may reuse this worker for a later launch.
+        struct task *saved_current = current;
         int err = become_new_init_child();
         if (err < 0) {
+            current = saved_current;
             NSLog(@"ISHKernel: become_new_init_child failed: %d", err);
             return;
         }
@@ -1647,12 +1665,10 @@ static void handle_process_exit(struct task *task, int code) {
         // as a controlling terminal by the child process.
         struct tty *tty = pty_open_fake(&ish_pty_driver);
         if (IS_ERR(tty)) {
+            ISHRollbackChild(saved_current);
             NSLog(@"ISHKernel: pty_open_fake failed: %ld", PTR_ERR(tty));
             return;
         }
-
-        // Store TTY reference for input/resize (thread-safe: only read after this point)
-        self->_consoleTTY = tty;
 
         // Set terminal window size
         struct winsize_ winsize = {.row = 24, .col = 200, .xpixel = 0, .ypixel = 0};
@@ -1663,50 +1679,11 @@ static void handle_process_exit(struct task *task, int code) {
         NSString *stdioFile = [NSString stringWithFormat:@"/dev/pts/%d", tty->num];
         err = create_stdio(stdioFile.fileSystemRepresentation, TTY_PSEUDO_SLAVE_MAJOR, tty->num);
         if (err < 0) {
+            ISHRollbackChild(saved_current);
+            ISHReleaseConsoleTTY(tty);
             NSLog(@"ISHKernel: create_stdio failed: %d", err);
             return;
         }
-
-        // Build argv. node gets NO V8 flags from here: the ish kernel adds the
-        // right ones on every exec of node (its default mode, or the jitless
-        // fallback when ISH_NODE_MODE=jitless). A --jitless / --no-expose-wasm
-        // from the app would push node into that fallback, which halves the
-        // node AOT image's hit rate and drops WebAssembly.
-        char argv[16384];
-        size_t pos = 0;
-        int exec_argc = 0;
-
-        const char *exec_path = commandCopy[0].UTF8String;
-        const char *base = strrchr(exec_path, '/');
-        base = base ? base + 1 : exec_path;
-        bool is_node = (strcmp(base, "node") == 0);
-
-        if (is_node) {
-            // Copy argv[0] first
-            size_t len = strlen(exec_path) + 1;
-            memcpy(argv + pos, exec_path, len);
-            pos += len;
-            exec_argc++;
-            // Copy remaining args (skip argv[0])
-            for (NSUInteger ai = 1; ai < commandCopy.count; ai++) {
-                const char *carg = commandCopy[ai].UTF8String;
-                len = strlen(carg) + 1;
-                if (pos + len >= sizeof(argv)) break;
-                memcpy(argv + pos, carg, len);
-                pos += len;
-                exec_argc++;
-            }
-        } else {
-            for (NSString *arg in commandCopy) {
-                const char *carg = arg.UTF8String;
-                size_t len = strlen(carg) + 1;
-                if (pos + len >= sizeof(argv)) break;
-                memcpy(argv + pos, carg, len);
-                pos += len;
-                exec_argc++;
-            }
-        }
-        argv[pos] = '\0';
 
         // Build environment variables
         char envp_buf[8192];
@@ -1779,16 +1756,33 @@ static void handle_process_exit(struct task *task, int code) {
         const char *envp = envp_buf;
 
         // Execute command
-        err = do_execve(exec_path, exec_argc, argv, envp);
+        err = do_execve(exec_path, commandCopy.count, argv, envp);
         if (err < 0) {
+            ISHRollbackChild(saved_current);
+            ISHReleaseConsoleTTY(tty);
             NSLog(@"ISHKernel: do_execve failed: %d", err);
             return;
         }
 
         NSLog(@"ISHKernel: Starting shell process (PID %d)", current->pid);
 
-        // Start task - this runs the emulator loop and doesn't return
-        task_start(current);
+        err = task_start(current);
+        if (err < 0) {
+            ISHRollbackChild(saved_current);
+            ISHReleaseConsoleTTY(tty);
+            NSLog(@"ISHKernel: task_start failed: %d", err);
+            return;
+        }
+        current = saved_current;
+
+        // Only publish a live PTY. A concurrent input/resize must finish
+        // before we drop the host's reference to the previous terminal.
+        struct tty *previous;
+        @synchronized(self) {
+            previous = self->_consoleTTY;
+            self->_consoleTTY = tty;
+        }
+        ISHReleaseConsoleTTY(previous);
     });
 
     NSLog(@"ISHKernel: Shell launch initiated: %@", command[0]);
@@ -1796,8 +1790,9 @@ static void handle_process_exit(struct task *task, int code) {
 }
 
 - (void)sendInput:(NSData *)data {
-    if (_consoleTTY && data.length > 0) {
-        tty_input(_consoleTTY, data.bytes, data.length, false);
+    if (data.length == 0) return;
+    @synchronized(self) {
+        if (_consoleTTY) tty_input(_consoleTTY, data.bytes, data.length, false);
     }
 }
 
@@ -1808,16 +1803,10 @@ static void handle_process_exit(struct task *task, int code) {
 }
 
 - (void)setTerminalSize:(int)columns rows:(int)rows {
-    if (_consoleTTY) {
-        struct winsize_ winsize;
-        winsize.row = rows;
-        winsize.col = columns;
-        winsize.xpixel = 0;
-        winsize.ypixel = 0;
+    @synchronized(self) {
+        if (!_consoleTTY) return;
+        struct winsize_ winsize = {.row = rows, .col = columns};
         tty_set_winsize(_consoleTTY, winsize);
-        NSLog(@"ISHKernel: Terminal size updated to %dx%d", columns, rows);
-    } else {
-        NSLog(@"ISHKernel: Warning - cannot set terminal size, TTY not initialized");
     }
 }
 

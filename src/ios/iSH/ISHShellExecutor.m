@@ -2,7 +2,7 @@
 #import "ISHKernel.h"
 
 #include <poll.h>
-#include <libkern/OSAtomic.h>
+#include <stdatomic.h>
 #include "ish/kernel/init.h"
 #include "ish/kernel/calls.h"
 #include "ish/kernel/task.h"
@@ -10,6 +10,7 @@
 #include "ish/kernel/fs.h"
 #include "ish/fs/devices.h"
 #include "ish/fs/real.h"
+#include "ISHShellLaunch.h"
 
 #pragma mark - Leak Guard Tunables
 
@@ -49,13 +50,13 @@ static const NSTimeInterval ISHShellExecutorStaleContextAge = 7200.0; // 2h
 @interface ISHShellExecutionContext : NSObject {
     int _stdoutPipe[2];
     int _stderrPipe[2];
-    /// Reader count. A plain int32 driven by OSAtomic rather than an `atomic`
+    /// Reader count. A C11 atomic integer rather than an `atomic`
     /// property: `self.liveReaders--` on an atomic property is still a
     /// read-modify-write with a gap between the load and the store, so two
     /// readers finishing at once can both read N and both store N-1. Losing a
     /// decrement leaves the count permanently above zero and the pipes never
     /// close; losing it the other way closes them while a reader still polls.
-    int32_t _liveReaders;
+    _Atomic int32_t _liveReaders;
 }
 @property (nonatomic) int guestPid;
 @property (nonatomic) NSDate *startTime;
@@ -68,9 +69,9 @@ static const NSTimeInterval ISHShellExecutorStaleContextAge = 7200.0; // 2h
 @property (atomic) BOOL isCompleted;
 /// Readers still running for this context. Incremented before each reader is
 /// dispatched and decremented as it returns, so `cleanup` can tell whether the
-/// pipe fds are still being polled. Mutated only via retainReader/releaseReader.
+/// pipe fds are still being polled. Reserve both before publishing the pid.
 @property (readonly) int32_t liveReaders;
-- (void)retainReader;
+- (void)reservePipeReaders;
 /// Returns the count remaining after this reader leaves.
 - (int32_t)releaseReader;
 /// Set once the run has been finalised (by exit OR by timeout), so the two
@@ -99,6 +100,7 @@ static const NSTimeInterval ISHShellExecutorStaleContextAge = 7200.0; // 2h
 
 - (instancetype)init {
     if (self = [super init]) {
+        atomic_init(&_liveReaders, 0);
         _stdoutBuffer = [NSMutableString string];
         _stderrBuffer = [NSMutableString string];
         _stdoutPipe[0] = -1;
@@ -128,15 +130,15 @@ static const NSTimeInterval ISHShellExecutorStaleContextAge = 7200.0; // 2h
 /// see a non-negative fd and close it twice, and a double close is just as
 /// dangerous as an early one (it can close an unrelated, freshly-recycled fd).
 - (int32_t)liveReaders {
-    return OSAtomicAdd32(0, &_liveReaders);   // atomic load
+    return atomic_load_explicit(&_liveReaders, memory_order_acquire);
 }
 
-- (void)retainReader {
-    OSAtomicIncrement32(&_liveReaders);
+- (void)reservePipeReaders {
+    atomic_store_explicit(&_liveReaders, 2, memory_order_release);
 }
 
 - (int32_t)releaseReader {
-    return OSAtomicDecrement32(&_liveReaders);
+    return atomic_fetch_sub_explicit(&_liveReaders, 1, memory_order_acq_rel) - 1;
 }
 
 - (BOOL)closePipesIfNoReaders {
@@ -186,11 +188,11 @@ static dispatch_source_t _sweepTimer;
 /// prevent shows up here as a number that only ever goes up: each stranded
 /// command pins two readers on a DISPATCH_QUEUE_CONCURRENT queue, and once
 /// GCD's worker pool is exhausted no new command can run at all.
-static int32_t _globalLiveReaders = 0;
+static _Atomic int32_t _globalLiveReaders = 0;
 /// How many contexts the sweeper has had to reclaim. Non-zero means a run
 /// finished without either the exit notification or the timeout path
 /// finalising it — i.e. a bug upstream of the sweeper, worth seeing in logs.
-static int32_t _sweptContexts = 0;
+static _Atomic int32_t _sweptContexts = 0;
 
 + (void)initialize {
     if (self == [ISHShellExecutor class]) {
@@ -258,13 +260,13 @@ static int32_t _sweptContexts = 0;
 
     NSLog(@"ISHShellExecutor[sweep]: reclaiming %lu stale context(s) — these should "
           @"have been finalised by exit or timeout; liveReaders=%d",
-          (unsigned long)stale.count, _globalLiveReaders);
+          (unsigned long)stale.count, atomic_load_explicit(&_globalLiveReaders, memory_order_relaxed));
 
     for (ISHShellExecutionContext *ctx in stale) {
         NSLog(@"ISHShellExecutor[sweep]: pid=%d age=%.0fs isCompleted=%d readers=%d",
               ctx.guestPid, -[ctx.startTime timeIntervalSinceNow],
               ctx.isCompleted, ctx.liveReaders);
-        OSAtomicIncrement32(&_sweptContexts);
+        atomic_fetch_add_explicit(&_sweptContexts, 1, memory_order_relaxed);
         [self finalizeContext:ctx exitCode:-1 error:ISHShellExecutorErrorTimeout];
     }
 }
@@ -275,7 +277,8 @@ static int32_t _sweptContexts = 0;
     @synchronized(_activeExecutions) { active = _activeExecutions.count; }
     return [NSString stringWithFormat:
             @"activeExecutions=%lu liveReaders=%d sweptContexts=%d",
-            (unsigned long)active, _globalLiveReaders, _sweptContexts];
+            (unsigned long)active, atomic_load_explicit(&_globalLiveReaders, memory_order_relaxed),
+            atomic_load_explicit(&_sweptContexts, memory_order_relaxed)];
 }
 
 #pragma mark - Public API
@@ -346,6 +349,24 @@ static int32_t _sweptContexts = 0;
         return ISHShellExecutorErrorProcessCreationFailed;
     }
 
+    // Validate and serialize argv before allocating a guest process. An
+    // oversized argument must not silently drop the rest of a Node command.
+    const char *exec_path = executable.UTF8String;
+    if (!exec_path || !*exec_path) return ISHShellExecutorErrorExecFailed;
+    const char *base = strrchr(exec_path, '/');
+    bool is_node = strcmp(base ? base + 1 : exec_path, "node") == 0;
+    char argv_buf[16384];
+    size_t pos = 0;
+    int exec_argc = 0;
+    for (NSUInteger i = 0; i <= arguments.count; i++) {
+        const char *str = i == 0 ? exec_path : arguments[i - 1].UTF8String;
+        if (!ISHAppendArgument(argv_buf, sizeof(argv_buf), &pos, str)) {
+            NSLog(@"ISHShellExecutor: argv too long");
+            return ISHShellExecutorErrorExecFailed;
+        }
+        exec_argc++;
+    }
+
     ISHShellExecutionContext *ctx = [[ISHShellExecutionContext alloc] init];
     ctx.lineCallback = lineCallback;
     ctx.completion = completion;
@@ -383,123 +404,29 @@ static int32_t _sweptContexts = 0;
         task->group->fs_context = fsContext;
     }
 
-    // Setup stdin: pipe if stdinData provided, /dev/null otherwise
+    // Move the pipe ends into guest stdio. After a successful transfer
+    // exactly one side owns the descriptor, including on a partial failure.
     int stdinPipe[2] = {-1, -1};
     if (stdinData) {
         if (pipe(stdinPipe) < 0) {
             NSLog(@"ISHShellExecutor[stdin]: pipe() failed: %s", strerror(errno));
-            current = saved_current;
+            ISHRollbackChild(saved_current);
             [ctx cleanup];
             return ISHShellExecutorErrorProcessCreationFailed;
-        }
-        NSLog(@"ISHShellExecutor[stdin]: pipe created (read=%d, write=%d), stdinData=%lu bytes",
-              stdinPipe[0], stdinPipe[1], (unsigned long)stdinData.length);
-    } else {
-        NSLog(@"ISHShellExecutor[stdin]: no stdinData, will use /dev/null");
-    }
-    struct fd *stdin_fd = adhoc_fd_create(&realfs_fdops);
-    if (stdin_fd) {
-        int real_fd = stdinData ? dup(stdinPipe[0]) : open("/dev/null", O_RDONLY);
-        if (real_fd < 0) {
-            NSLog(@"ISHShellExecutor[stdin]: fd creation failed: %s", strerror(errno));
-            if (stdinData) { close(stdinPipe[0]); close(stdinPipe[1]); }
-            current = saved_current;
-            [ctx cleanup];
-            return ISHShellExecutorErrorProcessCreationFailed;
-        }
-        stdin_fd->real_fd = real_fd;
-        NSLog(@"ISHShellExecutor[stdin]: fd0 real_fd=%d (source=%s)", stdin_fd->real_fd, stdinData ? "pipe" : "/dev/null");
-        task->files->files[0] = stdin_fd;
-    }
-    if (stdinData) {
-        close(stdinPipe[0]);
-        stdinPipe[0] = -1;
-    }
-
-    // Setup stdout to pipe
-    struct fd *stdout_fd = adhoc_fd_create(&realfs_fdops);
-    if (stdout_fd) {
-        int real_fd = dup([ctx stdoutPipe][1]);
-        if (real_fd < 0) {
-            NSLog(@"ISHShellExecutor[stdout]: dup() failed: %s", strerror(errno));
-            current = saved_current;
-            [ctx cleanup];
-            return ISHShellExecutorErrorProcessCreationFailed;
-        }
-        stdout_fd->real_fd = real_fd;
-        task->files->files[1] = stdout_fd;
-    }
-
-    // Setup stderr to pipe
-    struct fd *stderr_fd = adhoc_fd_create(&realfs_fdops);
-    if (stderr_fd) {
-        int real_fd = dup([ctx stderrPipe][1]);
-        if (real_fd < 0) {
-            NSLog(@"ISHShellExecutor[stderr]: dup() failed: %s", strerror(errno));
-            current = saved_current;
-            [ctx cleanup];
-            return ISHShellExecutorErrorProcessCreationFailed;
-        }
-        stderr_fd->real_fd = real_fd;
-        task->files->files[2] = stderr_fd;
-    }
-
-    // Close write ends in parent
-    close([ctx stdoutPipe][1]);
-    close([ctx stderrPipe][1]);
-    [ctx stdoutPipe][1] = -1;
-    [ctx stderrPipe][1] = -1;
-
-    // Detect if we're launching node
-    const char *exec_path = executable.UTF8String;
-    const char *base = strrchr(exec_path, '/');
-    base = base ? base + 1 : exec_path;
-    bool is_node = (strcmp(base, "node") == 0);
-
-    // Build argv (NUL-separated string). node gets NO V8 flags from here: the
-    // ish kernel adds the right ones on every exec of node (its default mode,
-    // or the jitless fallback when ISH_NODE_MODE=jitless). A --jitless /
-    // --no-expose-wasm from the app would push node into that fallback, which
-    // halves the node AOT image's hit rate and drops WebAssembly.
-    char argv_buf[16384];
-    size_t pos = 0;
-    int exec_argc = 0;
-
-    if (is_node) {
-        // Copy argv[0] (executable)
-        size_t len = strlen(exec_path) + 1;
-        memcpy(argv_buf + pos, exec_path, len);
-        pos += len;
-        exec_argc++;
-        // Copy remaining arguments
-        for (NSString *arg in arguments) {
-            const char *str = arg.UTF8String;
-            len = strlen(str) + 1;
-            if (pos + len >= sizeof(argv_buf) - 1) break;
-            memcpy(argv_buf + pos, str, len);
-            pos += len;
-            exec_argc++;
         }
     } else {
-        NSMutableArray<NSString *> *fullArgs = [NSMutableArray arrayWithObject:executable];
-        if (arguments) {
-            [fullArgs addObjectsFromArray:arguments];
-        }
-        for (NSString *arg in fullArgs) {
-            const char *str = arg.UTF8String;
-            size_t len = strlen(str) + 1;
-            if (pos + len >= sizeof(argv_buf) - 1) {
-                current = saved_current;
-                [ctx cleanup];
-                NSLog(@"ISHShellExecutor: argv too long");
-                return ISHShellExecutorErrorExecFailed;
-            }
-            memcpy(argv_buf + pos, str, len);
-            pos += len;
-            exec_argc++;
-        }
+        stdinPipe[0] = open("/dev/null", O_RDONLY);
     }
-    argv_buf[pos] = '\0'; // double-NUL terminate
+    if (!ISHTransferStdio(task, 0, &stdinPipe[0]) ||
+        !ISHTransferStdio(task, 1, &[ctx stdoutPipe][1]) ||
+        !ISHTransferStdio(task, 2, &[ctx stderrPipe][1])) {
+        NSLog(@"ISHShellExecutor: could not install guest stdio");
+        if (stdinPipe[0] >= 0) close(stdinPipe[0]);
+        if (stdinPipe[1] >= 0) close(stdinPipe[1]);
+        ISHRollbackChild(saved_current);
+        [ctx cleanup];
+        return ISHShellExecutorErrorProcessCreationFailed;
+    }
 
     // Build envp as a C buffer (NUL-separated, double-NUL terminated)
     // NSString truncates at first NUL so we must use a raw C buffer
@@ -577,22 +504,33 @@ static int32_t _sweptContexts = 0;
     // Execute
     err = do_execve(exec_path, exec_argc, argv_buf, envp);
     if (err < 0) {
-        current = saved_current;
+        if (stdinPipe[1] >= 0) close(stdinPipe[1]);
+        ISHRollbackChild(saved_current);
         [ctx cleanup];
         NSLog(@"ISHShellExecutor: do_execve failed: %d", err);
         return ISHShellExecutorErrorExecFailed;
     }
 
-    // Get guest PID and start task
+    // A short command can exit on another thread before task_start returns.
+    // Publish both reader reservations and the context before it can run.
     ctx.guestPid = task->pid;
     ctx.result.pid = ctx.guestPid;
-    task_start(task);
-    current = saved_current;
-
-    // Register context
+    [ctx reservePipeReaders];
     @synchronized(_activeExecutions) {
         _activeExecutions[@(ctx.guestPid)] = ctx;
     }
+    err = task_start(task);
+    if (err < 0) {
+        [self unregisterContext:ctx];
+        [ctx releaseReader];
+        [ctx releaseReader];
+        if (stdinPipe[1] >= 0) close(stdinPipe[1]);
+        ISHRollbackChild(saved_current);
+        [ctx cleanup];
+        NSLog(@"ISHShellExecutor: task_start failed: %d", err);
+        return ISHShellExecutorErrorProcessCreationFailed;
+    }
+    current = saved_current;
 
     // Write stdinData to pipe in background, then close write end
     if (stdinData && stdinPipe[1] >= 0) {
@@ -899,7 +837,7 @@ static BOOL ISHTaskIsDescendantOf(struct task *t, pid_t_ rootPid) {
     ctx.result.output = outCopy ?: @"";
     ctx.result.errorOutput = errCopy ?: @"";
 
-    [self unregisterContextForPid:ctx.guestPid];
+    [self unregisterContext:ctx];
 
     // Closes now only if the readers have already gone; otherwise the last
     // reader out does it. Never closes an fd that is still being polled.
@@ -928,10 +866,11 @@ static BOOL ISHTaskIsDescendantOf(struct task *t, pid_t_ rootPid) {
     [self finalizeContext:ctx exitCode:-1 error:ISHShellExecutorErrorTimeout];
 }
 
-/// Drop a context from the registry. Safe to call for a pid that is not there.
-+ (void)unregisterContextForPid:(int)pid {
+/// A delayed drain must not remove a newer command that reused this pid.
++ (void)unregisterContext:(ISHShellExecutionContext *)ctx {
     @synchronized(_activeExecutions) {
-        [_activeExecutions removeObjectForKey:@(pid)];
+        NSNumber *key = @(ctx.guestPid);
+        if (_activeExecutions[key] == ctx) [_activeExecutions removeObjectForKey:key];
     }
 }
 
@@ -1014,12 +953,8 @@ static int ISHDecodeWaitStatus(int status) {
 #pragma mark - Pipe Reading
 
 + (void)startReaderForPipe:(int)fd context:(ISHShellExecutionContext *)ctx isStdErr:(BOOL)isStdErr {
-    // Counted BEFORE the dispatch, not inside the block: between the two the
-    // reader is already committed but has not started, and a cleanup landing
-    // in that window would otherwise see zero readers and close the fd out
-    // from under the one about to poll it.
-    [ctx retainReader];
-    OSAtomicIncrement32(&_globalLiveReaders);
+    // The context reserved both readers before the guest became runnable.
+    atomic_fetch_add_explicit(&_globalLiveReaders, 1, memory_order_relaxed);
 
     dispatch_async(_readerQueue, ^{
         @try {
@@ -1028,7 +963,7 @@ static int ISHDecodeWaitStatus(int status) {
             // @finally so the count is right even if something above throws;
             // a reader that "leaked" only in the bookkeeping would keep the
             // pipes open forever, which is the bug being fixed here.
-            int32_t remaining = OSAtomicDecrement32(&_globalLiveReaders);
+            int32_t remaining = atomic_fetch_sub_explicit(&_globalLiveReaders, 1, memory_order_relaxed) - 1;
             int32_t ctxRemaining = [ctx releaseReader];
             // Whoever leaves last closes the fds — by then nobody can poll
             // them. If the run was already finalised this is the close that
