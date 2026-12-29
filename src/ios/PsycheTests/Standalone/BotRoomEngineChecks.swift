@@ -111,6 +111,24 @@ enum BotRoomEngineChecks {
         expect(BotMentionBoundary.extractMentionedBots(in: chinese, members: members).map(\.id) == ["ada", "rev2"],
                "a fullwidth at sign and adjacent Chinese prose route to the displayed members once")
         let otherAda = BotRosterMember(id: "other", name: "Ada")
+        let names = [
+            BotRosterMember(id: "one", name: "René"),
+            BotRosterMember(id: "hidden", name: "René", isHidden: true),
+            BotRosterMember(id: "two", name: "RENE\u{301}"),
+            BotRosterMember(id: "private", name: "RENÉ", isPrivate: true),
+            BotRosterMember(id: "long", name: "René L"),
+            BotRosterMember(id: "blank", name: "   ")
+        ]
+        let repeated = "＠Rene\u{301} L请帮忙，@RENÉ。@René @RenéX @René_2"
+        let sameNames = BotMentionBoundary.matches(in: repeated, members: names)
+        expect(sameNames.map { $0.members.map(\.id) } == [["long"], ["one", "two"], ["one", "two"]],
+               "longest valid candidate wins and duplicate visible names keep roster order")
+        expect(sameNames.map { String(repeated[$0.range]) } == ["＠Rene\u{301} L", "@RENÉ", "@René"],
+               "repeated tags keep exact original ranges")
+        let many = (0..<80).map { BotRosterMember(id: "\($0)", name: "Worker \($0)") }
+        let tags = (0..<80).reversed().map { "@Worker \($0)" }.joined(separator: " ")
+        expect(BotMentionBoundary.extractMentionedBots(in: tags, members: many).map(\.id) ==
+                   many.reversed().map(\.id), "shared prefixes still resolve in mention order")
         let addressed = BotRoomEngine.selectResponders(
             messageText: "@Ada @Reviewer 2", members: members + [otherAda], heldIds: [],
             defaultResponder: .all, addressedBotIds: ["other", "rev2", "sec", "hid"]

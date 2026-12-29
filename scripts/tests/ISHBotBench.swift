@@ -182,6 +182,17 @@ enum ISHBotBench {
     }
 
     static func room() {
+        // Same-length names are common in numbered teams. A miss or a hit
+        // late in the roster should not fold the same prefix for every Bot.
+        let team = (0..<64).map { BotRosterMember(id: String($0), name: String(format: "Worker %02d", $0)) }
+        let order = (0..<80).map { 63 - $0 % team.count }
+        let tags = order.map { "@\(team[$0].name)" }.joined(separator: " ")
+        let targets = measure("room.mentions", "\(team.count)members-\(order.count)tags") {
+            BotMentionBoundary.matches(in: tags, members: team)
+                .flatMap(\.members).map(\.id).joined(separator: ",")
+        }
+        precondition(targets == order.map(String.init).joined(separator: ","))
+
         let members = ["Ada", "Quill", "Reviewer", "Lin"].map { BotRosterMember(id: $0, name: $0) }
         // The same request, with and without a pasted build log. No direct
         // mention or broadcast, so the previous addressee should answer alone.

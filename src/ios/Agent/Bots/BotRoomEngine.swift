@@ -79,7 +79,13 @@ enum BotMentionBoundary {
     ) -> [BotRosterMember] {
         let surface = ignoreQuoted ? BotRoomEngine.stripQuotedAndCode(text) : text
         var seen = Set<String>()
-        return matches(in: surface, members: members).flatMap(\.members).filter { seen.insert($0.id).inserted }
+        var result: [BotRosterMember] = []
+        for match in matches(in: surface, members: members) {
+            for member in match.members where seen.insert(member.id).inserted {
+                result.append(member)
+            }
+        }
+        return result
     }
 
     struct Match {
@@ -87,73 +93,64 @@ enum BotMentionBoundary {
         let members: [BotRosterMember]
     }
 
+    private struct NameIndex {
+        private struct Candidate {
+            let member: BotRosterMember
+            let length: Int
+            let endsInASCII: Bool
+        }
+        private let lengths: [Int]
+        private var names: [String: [Candidate]] = [:]
+
+        init(_ members: [BotRosterMember]) {
+            var sizes = Set<Int>()
+            for member in members where !member.isHidden && !member.isPrivate {
+                guard !member.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                let nfc = member.name.precomposedStringWithCanonicalMapping
+                let candidate = Candidate(member: member, length: nfc.count, endsInASCII: nfc.last?.isASCII == true)
+                sizes.insert(candidate.length)
+                names[nfc.lowercased(), default: []].append(candidate)
+            }
+            lengths = sizes.sorted(by: >)
+        }
+
+        func match(in text: String, at sign: String.Index, after start: String.Index) -> Match? {
+            // Fold the visible prefix once per distinct name length. Keep
+            // original indices and roster order, including repeated names.
+            for length in lengths {
+                guard let end = text.index(start, offsetBy: length, limitedBy: text.endIndex) else { continue }
+                let key = text[start..<end].precomposedStringWithCanonicalMapping.lowercased()
+                guard let candidates = names[key] else { continue }
+                let tail = text[end...]
+                let continuation = isMentionNameContinuation(tail)
+                // Latin handles may touch Chinese text, e.g. @test2你好.
+                let ideograph = tail.unicodeScalars.first?.properties.isIdeographic == true
+                guard candidates.contains(where: {
+                    $0.length == length && (!continuation || ($0.endsInASCII && ideograph))
+                }) else { continue }
+                return Match(range: sign..<end, members: candidates.map(\.member))
+            }
+            return nil
+        }
+    }
+
     /// Keep the ranges in the original string, including decomposed user names.
     /// The composer, transcript and router must agree on exactly which text is a tag.
     static func matches(in surface: String, members: [BotRosterMember]) -> [Match] {
         // U+FF20 starts with 0xEF. The Character check below is authoritative.
-        guard surface.utf8.contains(0x40) || surface.utf8.contains(0xEF) else { return [] }
-
-        struct Candidate {
-            let member: BotRosterMember
-            let nfcName: String
-            let loweredName: String
-            let order: Int
-        }
-
-        let eligible: [Candidate] = members.enumerated().compactMap { index, member in
-            guard !member.isHidden, !member.isPrivate else { return nil }
-            let trimmed = member.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return nil }
-            let nfc = member.name.precomposedStringWithCanonicalMapping
-            return Candidate(member: member, nfcName: nfc, loweredName: nfc.lowercased(), order: index)
-        }
-
-        let sortedCandidates = eligible.sorted { a, b in
-            if a.nfcName.count != b.nfcName.count {
-                return a.nfcName.count > b.nfcName.count
-            }
-            return a.order < b.order
-        }
-
-        guard !sortedCandidates.isEmpty else { return [] }
-
+        guard !members.isEmpty, surface.utf8.contains(0x40) || surface.utf8.contains(0xEF) else { return [] }
+        // Most log lines and emails have no standalone at-sign.
+        lazy var index = NameIndex(members)
         var result: [Match] = []
-        var searchStart = surface.startIndex
-
-        while searchStart < surface.endIndex,
-              let atIndex = surface[searchStart...].firstIndex(where: { $0 == "@" || $0 == "＠" }) {
-            searchStart = surface.index(after: atIndex)
-            guard isMentionBoundary(surface, at: atIndex) else { continue }
-            let afterAt = surface.index(after: atIndex)
-
-            let hit = sortedCandidates.first { candidate in
-                guard let endIdx = surface.index(
-                    afterAt,
-                    offsetBy: candidate.nfcName.count,
-                    limitedBy: surface.endIndex
-                ) else {
-                    return false
-                }
-                guard surface[afterAt..<endIdx].precomposedStringWithCanonicalMapping.lowercased()
-                        == candidate.loweredName else {
-                    return false
-                }
-                let tail = surface[endIdx...]
-                // Chinese text often follows a Latin handle without a space, e.g. @test2你好.
-                if let last = candidate.nfcName.last, last.isASCII,
-                   let next = tail.unicodeScalars.first, next.properties.isIdeographic {
-                    return true
-                }
-                return !isMentionNameContinuation(tail)
-            }
-
-            guard let hit else { continue }
-            let end = surface.index(afterAt, offsetBy: hit.nfcName.count)
-            let sharing = eligible.filter { $0.loweredName == hit.loweredName }.map(\.member)
-            result.append(Match(range: atIndex..<end, members: sharing))
-            searchStart = end
+        var start = surface.startIndex
+        while start < surface.endIndex,
+              let sign = surface[start...].firstIndex(where: { $0 == "@" || $0 == "＠" }) {
+            start = surface.index(after: sign)
+            guard isMentionBoundary(surface, at: sign),
+                  let hit = index.match(in: surface, at: sign, after: start) else { continue }
+            result.append(hit)
+            start = hit.range.upperBound
         }
-
         return result
     }
 }
