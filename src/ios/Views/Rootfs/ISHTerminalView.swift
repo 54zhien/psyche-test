@@ -250,48 +250,10 @@ class ISHTerminalViewModel: ObservableObject, @unchecked Sendable {
         Self.generationLock.unlock()
         myGeneration = gen
 
-        // Coalesce TTY output bursts. ISHKernel fires outputCallback thousands
-        // of times per millisecond with tiny (4–24 byte) chunks during commands
-        // like `ls`. Dispatching each chunk to the main queue floods it and
-        // starves touch/keyboard events. Instead: append to a pending buffer
-        // under a lock, and schedule a single main.async only on the
-        // empty→non-empty transition. The main block drains whatever has
-        // accumulated by the time it runs — typically the entire burst.
-        let pendingLock = NSLock()
-        var pendingData = Data()
-        // A guest that floods stdout faster than the
-        // main queue drains (yes to /dev/zero, cat of a large binary) grew this
-        // buffer without limit — 4 MiB is far above a normal burst (a whole
-        // `ls -R` coalesces to a few hundred KB) while keeping the wait bounded.
-        // On overflow the OLDEST bytes are dropped: the terminal is a rolling
-        // view, so losing the start of a flood is preferable to unbounded memory
-        // or to discarding the newest output the user is waiting for.
-        let maxPendingBytes = 4 << 20
-        ISHKernel.shared.outputCallback = { (data: Data) in
-            pendingLock.lock()
-            let wasEmpty = pendingData.isEmpty
-            if pendingData.count + data.count > maxPendingBytes {
-                let overflow = pendingData.count + data.count - maxPendingBytes
-                if overflow >= pendingData.count {
-                    pendingData.removeAll(keepingCapacity: true)
-                    pendingData.append(contentsOf: data.suffix(maxPendingBytes))
-                } else {
-                    pendingData.removeFirst(overflow)
-                    pendingData.append(data)
-                }
-            } else {
-                pendingData.append(data)
-            }
-            pendingLock.unlock()
-            guard wasEmpty else { return }
-            DispatchQueue.main.async {
-                pendingLock.lock()
-                let drained = pendingData
-                pendingData = Data()
-                pendingLock.unlock()
-                guard !drained.isEmpty else { return }
-                emulator.feed(drained)
-            }
+        // The kernel coalesces and bounds raw bytes before dispatching to the
+        // main queue. A second pending buffer would add a copy and a UI turn.
+        ISHKernel.shared.outputCallback = { data in
+            emulator.feed(data)
         }
         // Wire up the terminal → TTY response path so the emulator can reply
         // to queries like DSR (ESC[6n → ESC[row;colR). Without this, programs
@@ -500,7 +462,11 @@ class ISHTerminalViewModel: ObservableObject, @unchecked Sendable {
 
     func handleResize(cols: Int, rows: Int) {
         emulator.resize(cols: cols, rows: rows)
-        ISHKernel.shared.setTerminalSize(Int32(cols), rows: Int32(rows))
+        // Keep resizing ordered with input and off the UI thread. Sending
+        // SIGWINCH can wait behind a guest holding the kernel pid lock.
+        inputQueue.async {
+            ISHKernel.shared.setTerminalSize(Int32(cols), rows: Int32(rows))
+        }
     }
 }
 

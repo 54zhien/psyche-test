@@ -18,6 +18,7 @@ static NSString *const AOJITEnabledDefaultsKey = @"aojitEnabled";
 #include <mach/mach.h>
 #include "ish/kernel/init.h"
 #include "ISHShellLaunch.h"
+#include "ISHTerminalOutput.h"
 #include "ish/kernel/task.h"
 #include "ish/kernel/calls.h"
 #include "ish/kernel/fs.h"
@@ -966,48 +967,38 @@ static void install_jit_crash_handler(void) {
 
 // Forward declaration of private methods for C callbacks
 @interface ISHKernel()
-- (void)handleCommandOutputInternal:(NSString *)output;
+- (void)handleCommandOutputInternal:(NSData *)data;
 @end
 
 #pragma mark - TTY Driver
 
-// TTY write callback - sends output to UI
-static int ish_tty_write(struct tty *tty, const void *buf, size_t len, bool blocking) {
-    if (len == 0) return 0;
+// TTY writes often arrive in very small fragments. Bound and coalesce them
+// here, before allocating Objective-C objects or queuing work on the main thread.
+static ISHTerminalOutput terminalOutput = ISH_TERMINAL_OUTPUT_INIT;
 
-    NSData *data = [NSData dataWithBytes:buf length:len];
-    // Guest output is arbitrary bytes (`cat` of a binary,
-    // a partial multi-byte rune at a chunk boundary), and -initWithData: with
-    // UTF-8 returns nil for it. That nil then reached
-    // -handleCommandOutputInternal: → -appendString: and raised
-    // NSInvalidArgumentException on the main queue. Fall back to a lossy
-    // Latin-1 decode (never nil) so prompt matching still sees the ASCII
-    // bytes; the raw `data` below is unaffected and remains the terminal's
-    // source of truth.
-    NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
-        ?: [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding]
-        ?: @"";
+static void deliverTerminalOutput(void *unused) {
+    uint8_t bytes[ISHTerminalDeliverySize];
+    bool more;
+    size_t length = ISHTerminalTake(&terminalOutput, bytes, sizeof(bytes), &more);
+    if (!length) return;
 
-    dispatch_async(dispatch_get_main_queue(), ^{
-        // If we're waiting for command completion, buffer the output
-        if (g_sharedKernel) {
-            [g_sharedKernel handleCommandOutputInternal:text];
-        }
-
-        // Call output callback if set
-        if (g_sharedKernel.outputCallback) {
-            g_sharedKernel.outputCallback(data);
-        } else {
-            NSLog(@"ISHKernel: Warning - no output callback set");
-        }
-
-        // Also post notification
+    @autoreleasepool {
+        NSData *data = [NSData dataWithBytes:bytes length:length];
+        [g_sharedKernel handleCommandOutputInternal:data];
+        ISHOutputCallback callback = g_sharedKernel.outputCallback;
+        if (callback) callback(data);
         [[NSNotificationCenter defaultCenter]
             postNotificationName:ISHTerminalOutputNotification
             object:nil
             userInfo:@{@"data": data}];
-    });
+    }
+    if (more) dispatch_async_f(dispatch_get_main_queue(), NULL, deliverTerminalOutput);
+}
 
+static int ish_tty_write(struct tty *tty, const void *buf, size_t len, bool blocking) {
+    if (ISHTerminalAppend(&terminalOutput, buf, len)) {
+        dispatch_async_f(dispatch_get_main_queue(), NULL, deliverTerminalOutput);
+    }
     return (int)len;
 }
 
@@ -1851,106 +1842,90 @@ static void handle_process_exit(struct task *task, int code) {
         return;
     }
 
-    if (_commandCompletionCallback) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            NSError *error = [NSError errorWithDomain:@"ISHKernel"
+    // Serialize the busy check, callback and timer with output delivery.
+    // The actual write can block on tty->lock and stays on the command queue.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self->_commandCompletionCallback) {
+            completion(nil, [NSError errorWithDomain:@"ISHKernel"
                                                  code:-2
-                                             userInfo:@{NSLocalizedDescriptionKey: @"Another command is already executing"}];
-            completion(nil, error);
-        });
-        return;
-    }
-
-    dispatch_async(_commandQueue, ^{
-        // Clear buffer and set callback
-        [self->_commandOutputBuffer setString:@""];
-        self->_commandCompletionCallback = completion;
-
-        // Set timeout if specified
-        if (timeout > 0) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                self->_commandTimeoutTimer = [NSTimer scheduledTimerWithTimeInterval:timeout
-                                                                              repeats:NO
-                                                                                block:^(NSTimer *timer) {
-                    [self completeCommandWithOutput:nil
-                                              error:[NSError errorWithDomain:@"ISHKernel"
-                                                                        code:-3
-                                                                    userInfo:@{NSLocalizedDescriptionKey: @"Command timed out"}]];
-                }];
-            });
+                                             userInfo:@{NSLocalizedDescriptionKey: @"Another command is already executing"}]);
+            return;
         }
-
-        // Send command with newline
-        NSString *commandWithNewline = [commandString stringByAppendingString:@"\n"];
-        [self sendInputString:commandWithNewline];
-
-        NSLog(@"ISHKernel: Executing command and waiting: %@", commandString);
+        [self->_commandOutputBuffer setString:@""];
+        self->_commandCompletionCallback = [completion copy];
+        if (timeout > 0) {
+            self->_commandTimeoutTimer = [NSTimer scheduledTimerWithTimeInterval:timeout
+                                                                          repeats:NO
+                                                                            block:^(NSTimer *timer) {
+                [self completeCommandWithOutput:nil
+                                          error:[NSError errorWithDomain:@"ISHKernel"
+                                                                    code:-3
+                                                                userInfo:@{NSLocalizedDescriptionKey: @"Command timed out"}]];
+            }];
+        }
+        dispatch_async(self->_commandQueue, ^{
+            [self sendInputString:[commandString stringByAppendingString:@"\n"]];
+        });
     });
 }
 
-- (void)handleCommandOutputInternal:(NSString *)output {
-    if (!_commandCompletionCallback) {
-        return;
-    }
+- (void)handleCommandOutputInternal:(NSData *)data {
+    if (!_commandCompletionCallback) return;
 
-    // Append to buffer
+    // Prompt matching is opt-in. Ordinary terminal traffic stays raw, including
+    // binary data and UTF-8 sequences split across deliveries.
+    NSString *output = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
+        ?: [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding]
+        ?: @"";
     [_commandOutputBuffer appendString:output];
 
     // Check if we've received a shell prompt (indicating command completion)
     // Common prompt patterns: "$ ", "# ", "root@psyche:", etc.
     NSString *buffer = _commandOutputBuffer;
 
-    // Look for prompt patterns at the end of the buffer
-    // We look for patterns like:
-    // - "$ " or "# " at the end
-    // - "username@hostname:path$ " or similar
-    // - Any line ending with "$ " or "# "
-    NSArray<NSString *> *promptPatterns = @[
-        @"\\$\\s*$",           // $ at end with optional whitespace
-        @"#\\s*$",             // # at end with optional whitespace
-        @"[a-zA-Z0-9_-]+@[a-zA-Z0-9_-]+:[^$#]*[$#]\\s*$",  // user@host:path$ or #
-        @"\\[.*\\][$#]\\s*$"   // [some context]$ or #
-    ];
+    // The previous user@host and bracket patterns also end in $ or #, so
+    // one of these earlier matches always won. Compile only once.
+    static NSArray<NSRegularExpression *> *prompts;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        prompts = @[
+            [NSRegularExpression regularExpressionWithPattern:@"\\$\\s*$" options:NSRegularExpressionAnchorsMatchLines error:NULL],
+            [NSRegularExpression regularExpressionWithPattern:@"#\\s*$" options:NSRegularExpressionAnchorsMatchLines error:NULL],
+        ];
+    });
+    for (NSRegularExpression *regex in prompts) {
+        NSRange range = NSMakeRange(0, buffer.length);
+        NSTextCheckingResult *match = [regex firstMatchInString:buffer options:0 range:range];
 
-    for (NSString *pattern in promptPatterns) {
-        NSError *error = nil;
-        NSRegularExpression *regex = [NSRegularExpression regularExpressionWithPattern:pattern
-                                                                               options:NSRegularExpressionAnchorsMatchLines
-                                                                                 error:&error];
-        if (regex) {
-            NSRange range = NSMakeRange(0, buffer.length);
-            NSTextCheckingResult *match = [regex firstMatchInString:buffer options:0 range:range];
+        if (match) {
+            // Found a prompt - command is complete
+            NSLog(@"ISHKernel: Detected command completion (prompt pattern: %@)", regex.pattern);
 
-            if (match) {
-                // Found a prompt - command is complete
-                NSLog(@"ISHKernel: Detected command completion (prompt pattern: %@)", pattern);
-
-                // Extract the output (everything before the prompt)
-                NSString *commandOutput = buffer;
-                if (match.range.location > 0) {
-                    commandOutput = [buffer substringToIndex:match.range.location];
-                }
-
-                // Clean up the output:
-                // 1. Remove the echoed command line (first line)
-                // 2. Remove trailing whitespace
-                NSArray<NSString *> *lines = [commandOutput componentsSeparatedByString:@"\n"];
-                if (lines.count > 1) {
-                    // Skip first line (echoed command) and last empty lines
-                    NSMutableArray<NSString *> *outputLines = [NSMutableArray array];
-                    for (NSInteger i = 1; i < lines.count; i++) {
-                        NSString *line = lines[i];
-                        if (line.length > 0 || i < lines.count - 1) {
-                            [outputLines addObject:line];
-                        }
-                    }
-                    commandOutput = [outputLines componentsJoinedByString:@"\n"];
-                }
-                commandOutput = [commandOutput stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-
-                [self completeCommandWithOutput:commandOutput error:nil];
-                return;
+            // Extract the output (everything before the prompt)
+            NSString *commandOutput = buffer;
+            if (match.range.location > 0) {
+                commandOutput = [buffer substringToIndex:match.range.location];
             }
+
+            // Clean up the output:
+            // 1. Remove the echoed command line (first line)
+            // 2. Remove trailing whitespace
+            NSArray<NSString *> *lines = [commandOutput componentsSeparatedByString:@"\n"];
+            if (lines.count > 1) {
+                // Skip first line (echoed command) and last empty lines
+                NSMutableArray<NSString *> *outputLines = [NSMutableArray array];
+                for (NSInteger i = 1; i < lines.count; i++) {
+                    NSString *line = lines[i];
+                    if (line.length > 0 || i < lines.count - 1) {
+                        [outputLines addObject:line];
+                    }
+                }
+                commandOutput = [outputLines componentsJoinedByString:@"\n"];
+            }
+            commandOutput = [commandOutput stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+
+            [self completeCommandWithOutput:commandOutput error:nil];
+            return;
         }
     }
 
@@ -1978,9 +1953,10 @@ static void handle_process_exit(struct task *task, int code) {
         _commandTimeoutTimer = nil;
     }
 
-    // Call completion on main queue
+    // Snapshot the mutable buffer before another command can clear it.
+    NSString *snapshot = [output copy];
     dispatch_async(dispatch_get_main_queue(), ^{
-        callback(output, error);
+        callback(snapshot, error);
     });
 
     NSLog(@"ISHKernel: Command completed with %@ (output: %ld chars)",

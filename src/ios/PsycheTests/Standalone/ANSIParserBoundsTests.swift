@@ -254,9 +254,21 @@ check("parser caps the OSC payload and tracks its byte cost",
       parserSource.contains("private static let maxOSCPayloadBytes = 1_048_576")
       && parserSource.contains("guard oscPayload.count < Self.maxOSCPayloadBytes else")
       && parserSource.contains("guard payload.count + highBytes <= Self.maxOSCPayloadBytes else"))
-check("ISHTerminalView bounds its coalescing buffer",
-      terminalView.contains("let maxPendingBytes = 4 << 20")
-      && terminalView.contains("pendingData.count + data.count > maxPendingBytes"))
+let tty = source("iSH/ISHTerminalOutput.h")
+check("TTY output is bounded before the first main queue dispatch",
+      tty.contains("ISHTerminalOutputCapacity = 4 << 20")
+      && kernel.contains("if (ISHTerminalAppend(&terminalOutput, buf, len))")
+      && kernel.contains("ISHTerminalTake(&terminalOutput, bytes, sizeof(bytes), &more)")
+      && terminalView.contains("emulator.feed(data)"))
+let ttyBin = tmp.appendingPathComponent("tty")
+let ttyTest = iosRoot.appendingPathComponent("../../scripts/ios-unit-tests/ISHTerminalOutputTests.c")
+let (ttyCC, ttyCCOut) = run(compiler, ["clang", "-std=c11", "-O2", "-pthread",
+                                     "-I", iosRoot.appendingPathComponent("iSH").path,
+                                     ttyTest.path, "-o", ttyBin.path])
+if ttyCC != 0 { print(ttyCCOut); exit(1) }
+let (ttyStatus, ttyOut) = run(ttyBin.path, [])
+if ttyStatus != 0 { print(ttyOut) }
+check("TTY wrap, overflow, wakeup and concurrent writers", ttyStatus == 0)
 check("ISHKernel's tty write cannot hand nil to the command-completion buffer",
       kernel.contains("encoding:NSISOLatin1StringEncoding]\n        ?: @\"\""))
 

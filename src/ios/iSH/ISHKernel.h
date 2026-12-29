@@ -6,7 +6,7 @@ extern NSNotificationName const ISHProcessExitedNotification;
 extern NSNotificationName const ISHTerminalOutputNotification;
 
 typedef void (^ISHOutputCallback)(NSData *data);
-typedef void (^ISHCommandCompletionCallback)(NSString *output, NSError * _Nullable error);
+typedef void (^ISHCommandCompletionCallback)(NSString * _Nullable output, NSError * _Nullable error);
 
 @interface ISHKernel : NSObject
 
@@ -16,7 +16,8 @@ typedef void (^ISHCommandCompletionCallback)(NSString *output, NSError * _Nullab
 /// Whether the kernel has been booted
 @property (nonatomic, readonly) BOOL isBooted;
 
-/// Output callback for terminal output
+/// Receives coalesced raw bytes on the main queue. During sustained overload
+/// the rolling queue retains the latest 4 MiB, matching the terminal view.
 @property (nonatomic, copy, nullable) ISHOutputCallback outputCallback;
 
 /// Custom environment variables to inject into shell execution.

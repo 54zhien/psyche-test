@@ -1052,6 +1052,7 @@
 		E54000AC2 /* DebugSkillGenerated.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DebugSkillGenerated.swift; path = Generated/DebugSkillGenerated.swift; sourceTree = "<group>"; };
 		E55000011 /* ISHShellExecutor.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ISHShellExecutor.h; sourceTree = "<group>"; };
 		41AE5EC0B6C3405AA01A2D7F /* ISHShellLaunch.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ISHShellLaunch.h; sourceTree = "<group>"; };
+		309B866547E94EE7825E0655 /* ISHTerminalOutput.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ISHTerminalOutput.h; sourceTree = "<group>"; };
 		E55000012 /* ISHShellExecutor.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ISHShellExecutor.m; sourceTree = "<group>"; };
 		E57000011 /* BrowserUseActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserUseActions.swift; sourceTree = "<group>"; };
 		E57000012 /* BrowserUseJavaScript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserUseJavaScript.swift; sourceTree = "<group>"; };
@@ -2200,6 +2201,7 @@
 				AA0838D12F3B941A00049557 /* CurrentRoot.m */,
 				E55000011 /* ISHShellExecutor.h */,
 				41AE5EC0B6C3405AA01A2D7F /* ISHShellLaunch.h */,
+				309B866547E94EE7825E0655 /* ISHTerminalOutput.h */,
 				E55000012 /* ISHShellExecutor.m */,
 				AA26CCBF2F31080100AECF2D /* RootfsManager.swift */,
 				B4E2528E67C54D68944F81AC /* FakeFSMetadata.swift */,
