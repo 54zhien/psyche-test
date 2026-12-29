@@ -159,26 +159,59 @@ extension OpenAIAgentProvider {
             let task = Task {
                 var emittedTextStart = false
                 var hasToolCalls = false
+                var receivedText = false
                 // [T-ios-responses-empty-args] Function calls being assembled
                 // from their stream events; see ResponsesFunctionCallAssembler.
                 var functionCalls = ResponsesFunctionCallAssembler()
+                // A complete item is still provisional until the whole response succeeds.
+                var startOrder: [String] = []
+                var pendingCalls: [String: ResponsesFunctionCallAssembler.Completed] = [:]
+                func checkedArguments(_ value: Any?) throws -> String? {
+                    guard let value else { return nil }
+                    guard let text = value as? String, Self.parseJsonToDict(text) != nil else {
+                        throw LLMError.providerError(message: "Invalid or incomplete function arguments")
+                    }
+                    return text
+                }
+                var refused = false
+                var incompleteCall = false
+                func containsRefusal(_ item: [String: Any]) -> Bool {
+                    let content = item["content"] as? [[String: Any]] ?? []
+                    return content.contains { ($0["type"] as? String) == "refusal" }
+                }
                 func logFunctionCallNotes() {
                     for note in functionCalls.takeNotes() { logger.warning("[RespArgs] \(note)") }
                 }
-                func yieldFunctionCall(_ call: ResponsesFunctionCallAssembler.Completed, source: String) {
+                func queueFunctionCall(_ call: ResponsesFunctionCallAssembler.Completed) {
                     let combinedId = Self.combineResponsesAPIIds(callId: call.callId, fcId: call.itemId)
                     if !call.announced {
+                        startOrder.append(call.itemId)
                         emittedTextStart = false
                         hasToolCalls = true
                         continuation.yield(.contentBlockStart(.toolUse(id: combinedId, name: call.name)))
                     }
-                    let args = Self.parseJsonToDict(call.json)
-                    if args.isEmpty {
-                        Self.diagEmptyToolArgs(rawJson: call.json, toolName: call.name, toolId: combinedId, model: self.model.id, source: source)
+                    pendingCalls[call.itemId] = call
+                }
+                func completedEvent(_ itemID: String, finalArguments: String?) throws -> AgentStreamEvent {
+                    guard let call = pendingCalls[itemID] else {
+                        throw LLMError.providerError(message: "Missing function call")
                     }
-                    continuation.yield(.toolCallComplete(
-                        id: combinedId, name: call.name, args: args, metadata: nil
-                    ))
+                    // An empty output_item.done already left the assembler. The
+                    // final output may be the first complete snapshot for it.
+                    let json: String
+                    if call.source != "item", let finalArguments, !finalArguments.isEmpty {
+                        json = finalArguments
+                    } else {
+                        json = call.json
+                    }
+                    guard let args = Self.parseJsonToDict(json) else {
+                        throw LLMError.providerError(message: "Invalid or incomplete function arguments")
+                    }
+                    let combinedId = Self.combineResponsesAPIIds(callId: call.callId, fcId: call.itemId)
+                    if args.isEmpty {
+                        Self.diagEmptyToolArgs(rawJson: json, toolName: call.name, toolId: combinedId, model: self.model.id, source: "responsesAPI.completed")
+                    }
+                    return .toolCallComplete(id: combinedId, name: call.name, args: args, metadata: nil)
                 }
 
                 // Per-item streamed summary text. Keyed by reasoning item id.
@@ -199,12 +232,32 @@ extension OpenAIAgentProvider {
                 do {
                     for try await line in lineStream {
                         guard let payload = Self.ssePayload(from: line) else { continue }
-                        if payload == "[DONE]" { break }
+                        if payload == "[DONE]" {
+                            try Task.checkCancellation()
+                            if refused {
+                                continuation.yield(.done(stopReason: .refusal))
+                            } else if receivedText && !hasToolCalls {
+                                continuation.yield(.done(stopReason: .endTurn))
+                            }
+                            break
+                        }
 
-                        guard let data = payload.data(using: .utf8),
-                              let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                        guard let event = (try? JSONSerialization.jsonObject(with: Data(payload.utf8))) as? [String: Any] else {
+                            // Never drop a damaged JSON frame and later run a call
+                            // whose arguments or refusal could have been in it.
+                            if payload.trimmingCharacters(in: .whitespaces).hasPrefix("{") {
+                                throw LLMError.providerError(message: "Invalid or truncated stream event")
+                            }
+                            continue
+                        }
 
                         let type = event["type"] as? String ?? ""
+                        // Even a fragment without a usable ID disqualifies the
+                        // text-only [DONE] fallback.
+                        if type.hasPrefix("response.function_call_arguments.")
+                            || (event["item"] as? [String: Any])?["type"] as? String == "function_call" {
+                            hasToolCalls = true
+                        }
 
                         switch type {
                         // Reasoning text deltas (Responses API)
@@ -231,28 +284,38 @@ extension OpenAIAgentProvider {
                                 continuation.yield(.contentBlockStart(.text))
                                 emittedTextStart = true
                             }
-                            if let delta = event["delta"] as? String {
+                            if let delta = event["delta"] as? String, !delta.isEmpty {
+                                receivedText = true
                                 continuation.yield(.textDelta(delta))
                             }
 
                         case "response.function_call_arguments.delta":
-                            if let delta = event["delta"] as? String,
-                               let progress = functionCalls.delta(
-                                itemId: event["item_id"] as? String,
-                                outputIndex: event["output_index"] as? Int, delta: delta) {
-                                let id = Self.combineResponsesAPIIds(callId: progress.callId, fcId: progress.itemId)
-                                continuation.yield(.toolInputDelta(id: id, name: progress.name, fragment: delta))
+                            guard let delta = event["delta"] as? String else {
+                                throw LLMError.providerError(message: "Invalid function argument fragment")
                             }
+                            guard let progress = functionCalls.delta(
+                                itemId: event["item_id"] as? String,
+                                outputIndex: event["output_index"] as? Int, delta: delta) else {
+                                throw LLMError.providerError(message: "Unmatched function argument fragment")
+                            }
+                            let id = Self.combineResponsesAPIIds(callId: progress.callId, fcId: progress.itemId)
+                            continuation.yield(.toolInputDelta(id: id, name: progress.name, fragment: delta))
                             logFunctionCallNotes()
 
                         case "response.function_call_arguments.done":
                             functionCalls.argumentsDone(
                                 itemId: event["item_id"] as? String,
                                 outputIndex: event["output_index"] as? Int,
-                                arguments: event["arguments"] as? String)
+                                arguments: try checkedArguments(event["arguments"]))
                             logFunctionCallNotes()
 
+                        case "response.refusal.delta", "response.refusal.done":
+                            refused = true
+
                         case "response.output_item.done":
+                            if let item = event["item"] as? [String: Any], containsRefusal(item) {
+                                refused = true
+                            }
                             if let item = event["item"] as? [String: Any],
                                let itemType = item["type"] as? String,
                                itemType == "reasoning" {
@@ -276,10 +339,13 @@ extension OpenAIAgentProvider {
                                let itemType = item["type"] as? String,
                                itemType == "function_call",
                                let itemId = item["id"] as? String {
+                                if let status = item["status"] as? String, status != "completed" {
+                                    incompleteCall = true
+                                }
                                 if let call = functionCalls.itemDone(
                                     itemId: itemId, callId: item["call_id"] as? String,
-                                    name: item["name"] as? String, arguments: item["arguments"] as? String) {
-                                    yieldFunctionCall(call, source: "responsesAPI.outputItemDone")
+                                    name: item["name"] as? String, arguments: try checkedArguments(item["arguments"])) {
+                                    queueFunctionCall(call)
                                 }
                                 logFunctionCallNotes()
                             }
@@ -306,8 +372,11 @@ extension OpenAIAgentProvider {
                                 emittedTextStart = false
                                 hasToolCalls = true
                                 let combinedId = Self.combineResponsesAPIIds(callId: callId, fcId: itemId)
+                                guard !startOrder.contains(itemId) else { continue }
+                                startOrder.append(itemId)
                                 functionCalls.added(itemId: itemId, callId: callId, name: name,
-                                                    outputIndex: event["output_index"] as? Int)
+                                                    outputIndex: event["output_index"] as? Int,
+                                                    initialArguments: try checkedArguments(item["arguments"]))
                                 continuation.yield(.contentBlockStart(.toolUse(id: combinedId, name: name)))
                             }
 
@@ -360,11 +429,12 @@ extension OpenAIAgentProvider {
                             let response = event["response"] as? [String: Any]
                             let reason = ((response?["incomplete_details"] as? [String: Any])?["reason"] as? String) ?? "unknown"
                             logger.error("response.incomplete — reason: \(reason)")
-                            throw LLMError.providerError(
-                                message: "Response ended incomplete (reason: \(reason))"
-                                    + (reason == "max_output_tokens"
-                                       ? " — output hit max_output_tokens; raise the model's Max Output Tokens or shorten the request."
-                                       : ""))
+                            if reason == "content_filter" || reason == "max_output_tokens" {
+                                continuation.yield(.done(stopReason: reason == "content_filter" ? .refusal : .maxTokens))
+                                continuation.finish()
+                                return
+                            }
+                            throw LLMError.providerError(message: "Response ended incomplete (reason: \(reason))")
 
                         case "response.created":
                             // [T-agent-model-identity] The served model, named by
@@ -499,35 +569,52 @@ extension OpenAIAgentProvider {
                                 )
                                 continuation.yield(.usage(u))
                             }
+                            if refused || outputItems.contains(where: containsRefusal)
+                                || apiStopReason == "content_filter" || apiStopReason == "refusal" {
+                                continuation.yield(.done(stopReason: .refusal))
+                                continuation.finish()
+                                return
+                            }
+                            if apiStopReason == "max_output_tokens" || apiStopReason == "max_tokens" || apiStopReason == "length" {
+                                continuation.yield(.done(stopReason: .maxTokens))
+                                continuation.finish()
+                                return
+                            }
+                            // Text-only relays may omit status. Never infer it for tools.
+                            guard apiStatus == "completed" || (apiStatus == nil && !hasToolCalls),
+                                  !incompleteCall,
+                                  !(response?["error"] is [String: Any]),
+                                  !(response?["incomplete_details"] is [String: Any]) else {
+                                throw LLMError.providerError(message: "Response did not complete (status: \(apiStatus ?? "missing"))")
+                            }
                             // [T-ios-responses-empty-args] Calls whose
                             // output_item.done never arrived, completed from
                             // the response's own output items.
                             var outputArguments: [String: String] = [:]
                             for item in outputItems where (item["type"] as? String) == "function_call" {
-                                if let id = item["id"] as? String, let a = item["arguments"] as? String {
+                                if let status = item["status"] as? String, status != "completed" {
+                                    throw LLMError.providerError(message: "Incomplete function call")
+                                }
+                                if let id = item["id"] as? String, let a = try checkedArguments(item["arguments"]) {
                                     outputArguments[id] = a
                                 }
                             }
                             for call in functionCalls.flush(outputArguments: outputArguments) {
-                                yieldFunctionCall(call, source: "responsesAPI.completedFlush")
+                                queueFunctionCall(call)
                             }
                             logFunctionCallNotes()
 
-                            // Use the API's actual stop reason to decide loop continuation.
-                            // Codex models may emit text + function_calls in the same response;
-                            // relying on hasToolCalls alone could miss edge cases.
-                            let reason: AgentStopReason
-                            if hasToolCalls {
-                                reason = .toolUse
-                            } else if apiStatus == "incomplete" && apiStopReason == "content_filter" {
-                                logger.warning("[OpenAIStream] response.completed status=incomplete reason=content_filter — OpenAI safety system blocked this response")
-                                reason = .refusal
-                            } else if apiStatus == "incomplete" {
-                                reason = .maxTokens
-                            } else {
-                                reason = .endTurn
+                            try Task.checkCancellation()
+                            // Item completion can race. Publish in the same order as
+                            // the UI starts, and only after every argument object parsed.
+                            let calls = try startOrder.map { id in
+                                try completedEvent(id, finalArguments: outputArguments[id])
                             }
+                            for call in calls { continuation.yield(call) }
+                            let reason: AgentStopReason = pendingCalls.isEmpty ? .endTurn : .toolUse
                             continuation.yield(.done(stopReason: reason))
+                            continuation.finish()
+                            return
 
                         default:
                             break

@@ -2,6 +2,31 @@ import Foundation
 import CryptoKit
 import os.log
 
+extension JSONSerialization {
+    /// Validate the wire bytes before Foundation removes syntax information.
+    static func parseStrictJSONObject(_ data: Data) -> [String: Any]? {
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        // Foundation accepts trailing commas even without JSON5. Check only
+        // structural commas, never punctuation in a quoted tool argument.
+        if data.contains(0x2C) {
+            var quoted = false, escaped = false, afterComma = false
+            for byte in data {
+                if escaped { escaped = false; continue }
+                if quoted && byte == 0x5C { escaped = true; continue } // backslash
+                if byte == 0x22 { quoted.toggle(); afterComma = false; continue }
+                if quoted { continue }
+                switch byte {
+                case 0x20, 0x09, 0x0A, 0x0D: continue
+                case 0x5D, 0x7D: if afterComma { return nil } // ] or }
+                default: break
+                }
+                afterComma = byte == 0x2C
+            }
+        }
+        return object
+    }
+}
+
 extension OpenAIAgentProvider {
     // MARK: - Helpers
 
@@ -21,20 +46,14 @@ extension OpenAIAgentProvider {
         return String(after)
     }
 
-    static func parseJsonToDict(_ json: String) -> [String: Any] {
-        guard let data = json.data(using: .utf8),
-              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return [:]
-        }
-        return dict
+    /// Some compatible endpoints encode a no-argument call as an empty
+    /// string. A supplied JSON value must be a complete object, including {}.
+    static func parseJsonToDict(_ json: String) -> [String: Any]? {
+        if json.isEmpty { return [:] }
+        return JSONSerialization.parseStrictJSONObject(Data(json.utf8))
     }
 
-    /// [ToolArgsProbe] Diagnose empty-args problem: log enough to tell apart
-    /// "stream never received any arg delta" (raw == "") vs "model truly sent
-    /// empty `{}`" (raw == "{}") vs "stream truncated mid-JSON" (raw == `{"path"…`
-    /// not closed). Called from both Chat Completions and Responses paths
-    /// when the resolved dict is empty so we never print noise on the happy
-    /// path. Output goes through AppLogger so it lands in the daily log file.
+    /// Distinguish an omitted argument string from an explicit empty object.
     static func diagEmptyToolArgs(rawJson: String, toolName: String, toolId: String, model: String, source: String) {
         let utf8Bytes = rawJson.utf8.count
         let trimmedEmpty = rawJson.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

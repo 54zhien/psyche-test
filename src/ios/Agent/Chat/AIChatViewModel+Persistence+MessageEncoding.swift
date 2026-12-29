@@ -2,6 +2,12 @@ import Foundation
 
 private let logger = AppLogger(category: "AIChatVM")
 
+// Carry the error through persistAgentMessage without consulting mutable UI
+// state after a suspension. Only this exact assistant INSERT may consume it.
+enum AssistantCommitContext {
+    @TaskLocal static var snapshot: (anchorId: UUID, errorInfo: String?)?
+}
+
 extension AIChatViewModel {
     /// Persist an AgentMessage to the database as a RawMessage.
     /// Build a RawMessage from an AgentMessage without persisting it.
@@ -49,6 +55,9 @@ extension AIChatViewModel {
             reasoningContent: reasoningContent ?? msg.reasoningContent,
             streamInterruptCount: streamInterruptCount
         )
+        if msg.role == .assistant, let snapshot = AssistantCommitContext.snapshot, snapshot.anchorId == msg.anchorId {
+            raw.errorInfo = snapshot.errorInfo
+        }
         // [T-responses-echo-persist] Carry the native reasoning head to disk.
         // Taken off the AgentMessage itself, so every persist site gets it
         // without a new parameter. `persistableJSON` drops `encrypted_content`

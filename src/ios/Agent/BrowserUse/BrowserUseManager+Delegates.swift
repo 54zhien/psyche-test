@@ -92,10 +92,6 @@ extension BrowserUseManager: WKNavigationDelegate {
             return
         }
 
-        // Use _WKNavigationActionPolicy.allowWithoutTryingAppLink (rawValue 2) to
-        // prevent WKWebView from opening universal links in external apps.
-        let allowWithoutAppLink = WKNavigationActionPolicy(rawValue: WKNavigationActionPolicy.allow.rawValue + 2) ?? .allow
-
         // Override preferredContentMode per current UA profile + viewport.
         // navigation-delegate callbacks run on the main thread per the
         // WebKit contract, so MainActor.assumeIsolated is safe here.
@@ -106,7 +102,7 @@ extension BrowserUseManager: WKNavigationDelegate {
             return wantsDesktop ? .desktop : .mobile
         }
         preferences.preferredContentMode = mode
-        decisionHandler(allowWithoutAppLink, preferences)
+        decisionHandler(.allow, preferences)
     }
 
     nonisolated func webView(

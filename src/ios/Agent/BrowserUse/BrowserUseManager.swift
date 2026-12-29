@@ -140,6 +140,7 @@ final class BrowserUseManager: NSObject, ObservableObject {
                                         psycheHandler: handler)
         super.init()
         handler.setSessionIdProvider { [weak self] in self?.sessionIdProvider?() }
+        CookieBackupStore.shared.start()
         webView.navigationDelegate = self
         webView.uiDelegate = self
         registerPrintHandler(on: webView)
@@ -312,9 +313,7 @@ final class BrowserUseManager: NSObject, ObservableObject {
     func execute(action input: BrowserActionInput, callerSessionId: String? = nil) async throws -> BrowserActionResult {
         let mgrStart = CFAbsoluteTimeGetCurrent()
         browserUseLogger.info("[MgrTiming] enter action=\(input.action.rawValue)")
-        // Backup + re-inject cookies (throttled to once per 60s) so login
-        // cookies survive WebKit ITP's site-data wipes. Runs before the
-        // action so a restored cookie is already in place for a navigate.
+        // Wait for shared browser startup, then mirror WebKit to disk only.
         await CookieBackupStore.shared.syncIfNeeded()
         var result: BrowserActionResult
         switch input.action {

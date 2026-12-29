@@ -94,31 +94,35 @@ private final class MusicImportModel: ObservableObject {
         ticket.record("\(result) \(entries.count) rows, \(unavailable) unavailable, \(added) confirmed library additions, \(failures) failed. Do not retry or infer other changes.", success: confirmed)
     }
 
-    func submit() {
-        guard canSubmit, !ticket.cancelled else { return }
-        let tracks = selected
+    func submit(confirmed additions: [Song]) {
+        guard canSubmit, !ticket.cancelled, !additions.isEmpty else { return }
+        let confirmedIDs = Set(additions.map(\.id))
         do { try ticket.beginMusicWrite() }
         catch { message = error.localizedDescription; return }
         run(AppLocalized("Adding to library…")) { model in
-            let previous = model.imported.count
+            defer { model.ticket.endMusicWrite() }
             model.failed.removeAll()
-            var confirmed = false
-            defer {
-                model.record(confirmed: confirmed, added: model.imported.count - previous)
-                model.ticket.endMusicWrite()
-            }
             try await MusicImportSource.authorize()
             try model.ticket.checkMusicAccess()
-            var fresh = try await MusicImportIndex.read()
-            for item in tracks where model.imported.contains(item.id) { fresh.insert(item) }
+            let fresh = try await MusicImportIndex.read()
+            try model.ticket.checkMusicAccess()
             model.index = fresh
-            let additions = tracks.filter { !fresh.contains($0) }
+            model.imported.formIntersection(model.entries.compactMap(\.song).filter(fresh.contains).map(\.id))
+            guard Set(model.pending.map(\.id)) == confirmedIDs else {
+                model.message = AppLocalized("Your library changed. Review the updated selection. No songs were added.")
+                model.ticket.record("Library changed. Review the refreshed selection. No songs added.", success: false)
+                return
+            }
+            var confirmed = false
+            var added = 0
+            defer { model.record(confirmed: confirmed, added: added) }
             for (i, song) in additions.enumerated() {
                 try model.ticket.checkMusicAccess()
                 do {
                     try await MusicLibrary.shared.add(song)
                     model.index.insert(song)
                     model.imported.insert(song.id)
+                    added += 1
                 } catch {
                     try Task.checkCancellation()
                     model.failed.insert(song.id)
@@ -126,7 +130,7 @@ private final class MusicImportModel: ObservableObject {
                 model.progress = Double(i + 1) / Double(max(1, additions.count))
             }
             guard model.failed.isEmpty else {
-                model.message = String(format: AppLocalized("Added %ld. Failed %ld. You can retry the remaining songs."), model.imported.count - previous, model.failed.count)
+                model.message = String(format: AppLocalized("Added %ld. Failed %ld. You can retry the remaining songs."), added, model.failed.count)
                 return
             }
             try model.ticket.checkMusicAccess()
@@ -140,6 +144,7 @@ private final class MusicImportModel: ObservableObject {
     func edit() {
         entries.removeAll()
         message = nil
+        imported.removeAll()
         failed.removeAll()
     }
 
@@ -379,9 +384,10 @@ struct MusicLibraryImportView: View {
     private func status(_ row: MusicImportLine) -> String? {
         guard let song = row.song else { return row.note }
         if model.failed.contains(song.id) { return AppLocalized("Could not add. Try again.") }
-        if model.imported.contains(song.id) { return AppLocalized("Added to library") }
         if !row.isAvailable { return AppLocalized("Unavailable in your region") }
-        if model.index.contains(song) { return AppLocalized("Already in library") }
+        if model.index.contains(song) {
+            return model.imported.contains(song.id) ? AppLocalized("Added to library") : AppLocalized("Already in library")
+        }
         return row.note
     }
 
@@ -432,10 +438,11 @@ struct MusicLibraryImportView: View {
                     choosePlaylist = true
                 }
             } else {
-                let title = String(format: AppLocalized("Add %ld to library"), model.pending.count)
+                let additions = model.pending
+                let title = String(format: AppLocalized("Add %ld to library"), additions.count)
                 LibraryAction(title: title, symbol: "plus", enabled: model.canSubmit) {
                     editing = false
-                    model.submit()
+                    model.submit(confirmed: additions)
                 }
             }
         }

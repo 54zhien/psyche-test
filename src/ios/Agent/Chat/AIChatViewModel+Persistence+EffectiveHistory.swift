@@ -8,15 +8,15 @@ extension AIChatViewModel {
         return Self.effectiveHistoryFilters(sliced, agentHistoryCount: agentHistory.count, markerId: cachedLatestMarker?.id)
     }
 
-    /// [T-ctx-builder] The request-side filters of effectiveAgentHistory(),
-    /// moved verbatim into a static so RequestContextBuilder runs the same
-    /// code: legacy bridge rows dropped, then the orphan tool-part pass (last).
-    /// No behaviour change.
+    /// Shared by effectiveAgentHistory() and RequestContextBuilder.
     static func effectiveHistoryFilters(_ sliced: [AgentMessage], agentHistoryCount: Int, markerId: String?) -> [AgentMessage] {
-        let withoutBridges = Self.droppingLegacyBridgeRows(sliced)
+        var withoutBridges = Self.droppingLegacyBridgeRows(sliced)
         if withoutBridges.count != sliced.count {
             logger.info("[Bridge] dropped \(sliced.count - withoutBridges.count) legacy bridge row(s) from the request")
         }
+        // The local transcript needs every DB id for verified tail edits.
+        // Strip error carriers before tool pairing checks the final message.
+        withoutBridges.removeAll { $0.role == .assistant && $0.parts.isEmpty }
         let result = Self.dropOrphanedToolParts(withoutBridges, logger: logger)
         // One-line breadcrumb on every inference call so a "summary-only"
         // regression is visible in logs without scraping agent traces.
@@ -538,12 +538,8 @@ extension AIChatViewModel {
 
     /// [T-error-persist-ios] Persist (or clear, when `error == nil`) the device-local
     /// error string for the CURRENT assistant turn, so the indicator survives session
-    /// reload / app restart. The error lives on the UI ChatMessage, but the DB row is
-    /// keyed by the last assistant agentHistory entry's `dbMessageId` (the same id the
-    /// persist path wrote). No-op until that turn has been persisted (dbMessageId set)
-    /// — the row doesn't exist yet, and the eventual INSERT carries error_info itself
-    /// only if set on RawMessage; for the common "set error after persist" ordering
-    /// this UPDATE is what writes it. iCloud is untouched (error_info is device-local).
+    /// reload / app restart. Update an existing row by dbMessageId or insert
+    /// the error with an empty carrier when the provider failed before output.
     ///
     /// [T-ios-error-banner-lost] When no assistant row has been persisted yet,
     /// this used to give up and return — which is exactly the case that loses
@@ -594,31 +590,37 @@ extension AIChatViewModel {
         // Clearing is a no-op when there is nothing persisted: an absent row
         // already means "no error", and creating one to record its absence
         // would put an empty assistant bubble in the transcript.
-        guard let error else {
+        guard let error, !error.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             logger.info("[ErrorPersist] skip clear — no persisted assistant row")
             return
         }
 
         // Only for a real session. A draft has no session id yet, so there is
         // nothing to reload into and nothing to lose.
-        guard sessionId != nil else {
+        guard let sessionId else {
             logger.info("[ErrorPersist] skip — no sessionId (draft)")
             return
         }
 
+        let generation = activeTurnGeneration
+        let tail = agentHistory.last?.anchorId
         let carrier = AgentMessage(role: .assistant, parts: [])
-        guard let newId = await persistAgentMessage(carrier) else {
+        let savedId = await AssistantCommitContext.$snapshot.withValue((carrier.anchorId, error)) {
+            await persistAgentMessage(carrier)
+        }
+        guard let newId = savedId else {
             logger.warning("[ErrorPersist] failed to persist error-carrier assistant row")
             return
         }
+        guard self.sessionId == sessionId, activeTurnGeneration == generation,
+              agentHistory.last?.anchorId == tail else { return }
         // Record the id so a later clear (retry succeeding) can find this row
         // instead of orphaning it — the same link `retry()` walks.
         var stamped = carrier
         stamped.dbMessageId = newId
         agentHistory.append(stamped)
 
-        let ok = await ChatStore.shared.updateMessageErrorInfo(messageId: newId, errorInfo: error)
-        logger.info("[ErrorPersist] created carrier row msg=\(newId.prefix(8)) for early failure ok=\(ok)")
+        logger.info("[ErrorPersist] created carrier row msg=\(newId.prefix(8)) for early failure")
     }
 
 }

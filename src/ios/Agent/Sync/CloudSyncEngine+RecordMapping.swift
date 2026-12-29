@@ -131,16 +131,15 @@ extension CloudSyncEngine {
 
         case "SessionFile":
             // id format: "sessionId:relativePath" (e.g. "ABC123:workspace/notes.md")
-            let parts = id.split(separator: ":", maxSplits: 1)
+            let parts = id.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
             guard parts.count == 2 else { return nil }
             let sessionId = String(parts[0])
             let relativePath = String(parts[1])
-            let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
-            let fileURL = library.appendingPathComponent("PsycheChat/psyche/\(sessionId)/\(relativePath)")
-            guard FileManager.default.fileExists(atPath: fileURL.path),
+            guard let fileURL = SessionFileSync.safeURL(sessionId: sessionId, relativePath: relativePath),
+                  let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+                  attrs[.type] as? FileAttributeType == .typeRegular,
+                  let fileSize = attrs[.size] as? Int,
                   FileManager.default.isReadableFile(atPath: fileURL.path) else { return nil }
-            let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
-            let fileSize = (attrs?[.size] as? Int) ?? 0
             if fileSize > maxSyncFileSize {
                 logger.info("[CloudSync] Skipping session file (too large: \(fileSize)): \(relativePath)")
                 return nil

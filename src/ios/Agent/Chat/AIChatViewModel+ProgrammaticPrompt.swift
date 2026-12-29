@@ -264,7 +264,56 @@ extension AIChatViewModel {
 
 // MARK: - Waiting for a programmatic turn  [T-shortcut-wait-queued-turn]
 
+/// The submitting task holds this until it observes idle. Only a committed
+/// final assistant for the same user history entry can publish success.
+@MainActor
+final class BotPromptWaiter {
+    let prompt: ChatMessage
+    var outcome: BotRuntimeEvent?
+
+    init(prompt: ChatMessage) { self.prompt = prompt }
+}
+
 extension AIChatViewModel {
+    func awaitBotPrompt(_ prompt: ChatMessage) async -> BotRuntimeEvent {
+        let waiter = BotPromptWaiter(prompt: prompt)
+        botPromptWaiters[prompt.id] = waiter
+        defer { botPromptWaiters.removeValue(forKey: prompt.id) }
+        let finished = await awaitProgrammaticTurn(queuedPromptId: prompt.queuedPromptId)
+        guard !Task.isCancelled else { return .cancelled }
+        if let outcome = waiter.outcome { return outcome }
+        return finished ? .failed(prompt.error ?? "Bot turn ended without a final reply.") : .cancelled
+    }
+
+    func recordBotReply(_ assistant: ChatMessage, finalMessage: AgentMessage, errorInfo: String?) {
+        guard !botPromptWaiters.isEmpty, !turnWasStopped,
+              assistant.id == activeTurnAssistantMessageId, assistant.role == .assistant,
+              let user = agentHistory.last(where: { entry in
+                  entry.role == .user && !entry.parts.contains { if case .toolResult = $0 { return true }; return false }
+              }) else { return }
+        let text = finalMessage.parts.compactMap { part -> String? in
+            if case .text(let value) = part { return value }
+            return nil
+        }.joined()
+        for waiter in botPromptWaiters.values where waiter.outcome == nil && waiter.prompt.historyAnchorId == user.anchorId {
+            if let error = errorInfo ?? assistant.error {
+                waiter.outcome = .failed(error)
+            } else if !finalMessage.isInterrupted && !assistant.isInternalBridge &&
+                        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                waiter.outcome = .completed(finalText: text)
+            }
+        }
+    }
+
+    /// Stop publishes idle before cleaning up partial text. Freeze the outcome
+    /// now, leaving prompts still queued for the next processing task alone.
+    func settleBotPromptWaiters() {
+        for waiter in botPromptWaiters.values where waiter.outcome == nil {
+            if let id = waiter.prompt.queuedPromptId, promptQueue.contains(where: { $0.id == id }) { continue }
+            waiter.outcome = userDidCancel ? .cancelled :
+                .failed(waiter.prompt.error ?? errorMessage ?? "Bot turn ended without a final reply.")
+        }
+    }
 
     /// The id of the prompt `submitProgrammaticPrompt` just queued, or nil when
     /// the outcome was not `.queued`. Read it IMMEDIATELY after the submit, on

@@ -248,11 +248,75 @@ enum MusicLibraryService {
     }
 }
 
+struct MusicSongIdentity {
+    // MusicKit exposes PlayParameters as Codable, without public ID accessors.
+    private struct Parameters: Decodable {
+        let id: String?
+        let catalogId: String?
+        let catalogID: String?
+        let isLibrary: Bool?
+    }
+
+    let storeID: String?
+    let playbackID: String?
+    let isLibrary: Bool
+
+    init(_ song: Song) {
+        let parameters = song.playParameters.flatMap { value -> Parameters? in
+            guard let data = try? JSONEncoder().encode(value) else { return nil }
+            return try? JSONDecoder().decode(Parameters.self, from: data)
+        }
+        let raw = song.id.rawValue
+        playbackID = parameters?.id.flatMap { $0.isEmpty || $0 == "0" ? nil : $0 }
+        isLibrary = parameters?.isLibrary == true || raw.hasPrefix("i.")
+        let catalog = parameters?.catalogId ?? parameters?.catalogID
+        if let catalog {
+            storeID = Self.productID(catalog)
+        } else if !isLibrary {
+            storeID = Self.productID(raw) ?? parameters?.id.flatMap(Self.productID)
+        } else {
+            storeID = nil
+        }
+    }
+
+    private static func productID(_ value: String) -> String? {
+        guard let number = UInt64(value), number > 0, String(number) == value else { return nil }
+        return value
+    }
+}
+
 struct MusicPlaylistSnapshot {
     let playlist: Playlist
     let entries: [Playlist.Entry]
 
     var editableItems: Bool { entries.allSatisfy { $0.item != nil } }
+
+    // Import deduplication may collapse releases of a recording. A saved playlist
+    // must preserve each release at its exact position.
+    private static func matchesSong(_ expected: Song, _ actual: Song) -> Bool {
+        let left = MusicSongIdentity(expected), right = MusicSongIdentity(actual)
+        if let a = left.storeID, let b = right.storeID { return a == b }
+        if expected.id == actual.id || left.playbackID == actual.id.rawValue ||
+            right.playbackID == expected.id.rawValue { return true }
+        if let id = left.playbackID, id == right.playbackID { return true }
+
+        // Only a catalog-to-library conversion can fall back to version metadata.
+        guard left.isLibrary != right.isLibrary else { return false }
+        if let a = expected.discNumber, let b = actual.discNumber, a != b { return false }
+        if let a = expected.trackNumber, let b = actual.trackNumber, a != b { return false }
+        let album = expected.albumTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let otherAlbum = actual.albumTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard (left.isLibrary ? right : left).storeID != nil,
+              !album.isEmpty, album == otherAlbum,
+              !expected.title.isEmpty, expected.title == actual.title,
+              !expected.artistName.isEmpty, expected.artistName == actual.artistName,
+              let a = expected.duration, let b = actual.duration, a > 0, b > 0,
+              abs(a - b) <= 1 else { return false }
+        if let a = MusicImportIndex.recording(expected), let b = MusicImportIndex.recording(actual) {
+            return a == b
+        }
+        return true
+    }
 
     static func matchesSaved(id: MusicItemID, name: String, details: String? = nil,
                              entries: [Playlist.Entry] = [], appended: [Song] = []) async -> Bool {
@@ -266,7 +330,7 @@ struct MusicPlaylistSnapshot {
                 // Saving can regenerate entry IDs and convert catalog songs into library songs.
                 let existing = zip(entries, current.entries).allSatisfy { before, after in
                     switch (before.item, after.item) {
-                    case (.song(let a), .song(let b)): return MusicImportIndex.sameRecording(a, b)
+                    case (.song(let a), .song(let b)): return matchesSong(a, b)
                     case (.musicVideo(let a), .musicVideo(let b)): return a.id == b.id
                     case (nil, nil): return before.id == after.id
                     default: return false
@@ -274,7 +338,7 @@ struct MusicPlaylistSnapshot {
                 }
                 let added = zip(appended, current.entries.dropFirst(entries.count)).allSatisfy { expected, entry in
                     guard case .song(let actual) = entry.item else { return false }
-                    return MusicImportIndex.sameRecording(expected, actual)
+                    return matchesSong(expected, actual)
                 }
                 if existing && added { return true }
             } catch is CancellationError { return false }

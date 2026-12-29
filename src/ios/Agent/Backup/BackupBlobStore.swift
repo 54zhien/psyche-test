@@ -57,6 +57,10 @@ final class BackupBlobStore {
     /// packages produced by an older build.
     var packageSink: BackupZipWriter?
 
+    /// The tree walker treats unreadable inputs as skippable. A changed file
+    /// or failed ZIP write must instead abort before the category is marked done.
+    private(set) var exportFailure: Error?
+
     init(stagingRoot: URL, maxFileBytes: Int64?) {
         self.blobsRoot = stagingRoot.appendingPathComponent("blobs", isDirectory: true)
         self.maxFileBytes = maxFileBytes
@@ -67,6 +71,26 @@ final class BackupBlobStore {
         "blobs/\(digest.prefix(2))/\(digest)"
     }
 
+    /// A .enc member keeps its plaintext address, so its ZIP digest differs.
+    static func plaintextDigest(for path: String) throws -> String? {
+        guard path.hasPrefix("blobs/"), !path.hasSuffix(".enc") else { return nil }
+        guard let leaf = path.split(separator: "/").last,
+              BackupRoomArchive.isDigest(String(leaf)), packagePath(for: String(leaf)) == path
+        else { throw BackupZipWriter.WriteError.sourceChanged(path) }
+        return String(leaf)
+    }
+
+    /// Catch missing indexed members and ciphertext replaced after sealing.
+    func verifyPackagedBlobs(in writer: BackupZipWriter, encryptedDigests: [String: String]?) throws {
+        for entry in blobIndex {
+            let path = Self.packagePath(for: entry.sha256) + (encryptedDigests == nil ? "" : ".enc")
+            let expected = encryptedDigests == nil ? entry.sha256 : encryptedDigests?[path]
+            guard let expected, writer.integrity[path] == expected else {
+                throw BackupZipWriter.WriteError.sourceChanged(path)
+            }
+        }
+    }
+
     /// Rebuild in-memory state from a staging tree left by an interrupted run.
     ///
     /// Needed because `blobs.index.jsonl` is only written once, at the very end
@@ -75,22 +99,22 @@ final class BackupBlobStore {
     /// carries the digest, so the index is reconstructed from there and
     /// cross-checked against the blobs actually present on disk.
     ///
-    /// Entries whose blob is missing (the run died between writing the index
-    /// line and copying the content) are deliberately NOT re-registered: the
-    /// digest stays out of `seen`, so the next pass over that file re-stores
-    /// it. That is what stops a resumed package from referencing content it
-    /// does not contain.
-    func rehydrate(fromFileIndexAt url: URL) {
-        guard let data = try? Data(contentsOf: url) else { return }
+    /// Completed categories are skipped on resume. Never adopt a stale or
+    /// incomplete blob into the dedup set on the strength of its name alone.
+    func rehydrate(fromFileIndexAt url: URL) throws {
+        guard fm.fileExists(atPath: url.path) else { return }
+        let data = try Data(contentsOf: url)
         let decoder = JSONDecoder()
         var restored = 0
         for line in data.split(separator: 0x0A) where !line.isEmpty {
-            guard let entry = try? decoder.decode(BackupFileIndexEntry.self, from: Data(line)),
-                  let sha = entry.sha256, entry.skipped == nil, entry.isDirectory != true
-            else { continue }
+            let entry = try decoder.decode(BackupFileIndexEntry.self, from: Data(line))
+            guard let sha = entry.sha256, entry.skipped == nil, entry.isDirectory != true else { continue }
             guard !seen.contains(sha) else { continue }
+            guard BackupRoomArchive.isDigest(sha) else { throw CocoaError(.fileReadCorruptFile) }
             let blob = blobURL(for: sha)
-            guard fm.fileExists(atPath: blob.path) else { continue }
+            guard try Self.sha256OfFile(at: blob, expectedSize: entry.size) == sha else {
+                throw BackupZipWriter.WriteError.sourceChanged(entry.path)
+            }
             seen.insert(sha)
             totalBytesStored += entry.size
             blobIndex.append(BackupBlobIndexEntry(
@@ -117,7 +141,10 @@ final class BackupBlobStore {
     /// derived purely from its content hash.
     @discardableResult
     func addFile(at url: URL, logicalPath: String, sessionId: String? = nil) throws -> Outcome {
-        let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+        if let exportFailure { throw exportFailure }
+        guard let size = try fm.attributesOfItem(atPath: url.path)[.size] as? Int64 else {
+            throw CocoaError(.fileReadUnknown)
+        }
 
         // Cap check FIRST — before hashing or copying. A skipped 2GB file must
         // cost a stat, not a full read.
@@ -129,29 +156,41 @@ final class BackupBlobStore {
             return .skippedTooLarge(size: size)
         }
 
-        let digest = try Self.sha256OfFile(at: url)
-
-        if seen.contains(digest) {
-            return .duplicate(sha256: digest, size: size)
-        }
-
-        if let packageSink {
-            // Straight into the package, reading from the user's ORIGINAL file.
-            // No copy is made at all, so there is nothing to delete afterwards
-            // and nothing accumulates in staging.
-            try packageSink.addFile(at: url, name: Self.packagePath(for: digest))
-        } else {
-            let dest = blobURL(for: digest)
-            try fm.createDirectory(at: dest.deletingLastPathComponent(),
-                                   withIntermediateDirectories: true)
-            // A hash collision on an identical digest would mean identical
-            // content, so an existing file is already correct — but `seen`
-            // missing it means a prior interrupted run left it. Replace to be
-            // safe.
-            if fm.fileExists(atPath: dest.path) {
-                try? fm.removeItem(at: dest)
+        let digest: String
+        do {
+            if let packageSink {
+                // The first pass only selects the content address. The writer
+                // verifies it against the bytes actually sent to the package.
+                digest = try Self.sha256OfFile(at: url, expectedSize: size)
+                if seen.contains(digest) { return .duplicate(sha256: digest, size: size) }
+                do {
+                    try packageSink.addFile(at: url, name: Self.packagePath(for: digest),
+                                            expectedSHA256: digest, expectedSize: UInt64(size))
+                } catch {
+                    exportFailure = error
+                    throw error
+                }
+            } else {
+                // Encrypted and resumed exports need a private copy anyway.
+                // Hash that copy, then publish it by rename under its digest.
+                try fm.createDirectory(at: blobsRoot, withIntermediateDirectories: true)
+                let snapshot = blobsRoot.appendingPathComponent(UUID().uuidString)
+                defer { try? fm.removeItem(at: snapshot) }
+                try fm.copyItem(at: url, to: snapshot)
+                guard try fm.attributesOfItem(atPath: snapshot.path)[.type] as? FileAttributeType == .typeRegular else {
+                    throw BackupZipWriter.WriteError.sourceChanged(logicalPath)
+                }
+                digest = try Self.sha256OfFile(at: snapshot, expectedSize: size)
+                if seen.contains(digest) { return .duplicate(sha256: digest, size: size) }
+                let dest = blobURL(for: digest)
+                try fm.createDirectory(at: dest.deletingLastPathComponent(),
+                                       withIntermediateDirectories: true)
+                if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+                try fm.moveItem(at: snapshot, to: dest)
             }
-            try fm.copyItem(at: url, to: dest)
+        } catch let error as BackupZipWriter.WriteError {
+            exportFailure = error
+            throw error
         }
 
         seen.insert(digest)
@@ -200,15 +239,58 @@ final class BackupBlobStore {
 
     // MARK: - Hashing
 
+    /// Same MBK1 framing and AAD as BackupCrypto.encryptFile. Hash the exact
+    /// plaintext passed to seal and the bytes emitted for later ZIP validation.
+    static func encryptBlob(at source: URL, to destination: URL, key: SymmetricKey,
+                            path: String, expectedSHA256: String) throws -> String {
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        try BackupCrypto.magic.write(to: destination, options: .withoutOverwriting)
+        var complete = false
+        defer { if !complete { try? FileManager.default.removeItem(at: destination) } }
+        let output = try FileHandle(forWritingTo: destination)
+        defer { try? output.close() }
+        try output.seekToEnd()
+        var plain = SHA256()
+        var cipher = SHA256()
+        cipher.update(data: BackupCrypto.magic)
+        var index = 0
+        while true {
+            try Task.checkCancellation()
+            let done = try autoreleasepool { () -> Bool in
+                guard let chunk = try input.read(upToCount: BackupCrypto.segmentSize),
+                      !chunk.isEmpty else { return true }
+                plain.update(data: chunk)
+                let sealed = try AES.GCM.seal(chunk, using: key,
+                                              authenticating: Data("\(path)#\(index)".utf8))
+                guard let combined = sealed.combined else { throw BackupCrypto.CryptoError.corruptMember(path) }
+                var length = UInt32(combined.count).bigEndian
+                let header = Data(bytes: &length, count: 4)
+                try output.write(contentsOf: header)
+                try output.write(contentsOf: combined)
+                cipher.update(data: header)
+                cipher.update(data: combined)
+                index += 1
+                return false
+            }
+            if done { break }
+        }
+        let actual = plain.finalize().map { String(format: "%02x", $0) }.joined()
+        guard actual == expectedSHA256 else { throw BackupZipWriter.WriteError.sourceChanged(path) }
+        complete = true
+        return cipher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
     /// Streaming SHA-256 — never loads the file into memory.
     ///
     /// Media offloads run to hundreds of MB and the app has a documented jetsam
     /// history from whole-file reads, so this reads in 1MB chunks regardless of
     /// file size.
-    static func sha256OfFile(at url: URL) throws -> String {
+    static func sha256OfFile(at url: URL, expectedSize: Int64? = nil) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hasher = SHA256()
+        var bytesRead: Int64 = 0
         while true {
             try Task.checkCancellation()
             // [T-backup-scan-jetsam] FileHandle.read returns AUTORELEASED
@@ -220,10 +302,17 @@ final class BackupBlobStore {
             let done = try autoreleasepool { () -> Bool in
                 let chunk = try handle.read(upToCount: 1024 * 1024) ?? Data()
                 if chunk.isEmpty { return true }
+                bytesRead += Int64(chunk.count)
+                if let expectedSize, bytesRead > expectedSize {
+                    throw BackupZipWriter.WriteError.sourceChanged(url.lastPathComponent)
+                }
                 hasher.update(data: chunk)
                 return false
             }
             if done { break }
+        }
+        if let expectedSize, bytesRead != expectedSize {
+            throw BackupZipWriter.WriteError.sourceChanged(url.lastPathComponent)
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }

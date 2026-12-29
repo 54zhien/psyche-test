@@ -18,6 +18,7 @@ extension AIChatViewModel {
     /// Spawns a fresh Task (not cancelled) so the drain loop can call runAgentLoop().
     func resumeQueueAfterCancel() {
         // Small delay to let the cancelled task's error handler finish cleanup.
+        let scheduledGeneration = activeTurnGeneration
         currentTask = Task { @MainActor [weak self] in
             guard let self else { return }
             // Wait briefly for the previous task to complete cleanup
@@ -28,7 +29,7 @@ extension AIChatViewModel {
             // (cleaning it twice) and drain the queue inside a cancelled task,
             // racing the drain the second Stop spawns. That Stop's cancel()
             // owns the handover now — leave everything to it.
-            guard !Task.isCancelled else {
+            guard !Task.isCancelled, !self.isProcessing, self.activeTurnGeneration == scheduledGeneration else {
                 logger.info("📨[DRAIN] queue-resume superseded by another Stop during the settle wait — handing over")
                 return
             }
@@ -41,6 +42,7 @@ extension AIChatViewModel {
             // it also lets the didSet replay any sync reload it deferred.
             self.canResume = false
             self.isProcessing = true
+            let generation = self.activeTurnGeneration
             self.beginBackgroundProcessing()
             logger.info("📨[DRAIN] Resuming queue in new task — \(self.promptQueue.count) prompt(s)")
             await self.drainQueuedPrompts()
@@ -48,12 +50,13 @@ extension AIChatViewModel {
             // [T-stop-with-queue-render-desync] A second Stop during this drained
             // run cancels THIS task and may spawn yet another drain task — same
             // handover as send()'s epilogue, so don't clobber its state either.
-            guard !Task.isCancelled else {
+            guard self.ownsTurn(generation) else {
                 logger.info("📨[DRAIN] queue-resume epilogue skipped (task cancelled) session=\(self.sessionId ?? "nil")")
                 return
             }
 
             await self.refreshDbBaselineFromStore()
+            guard self.ownsTurn(generation) else { return }
             self.isProcessing = false
             self.endBackgroundProcessing()
         }
@@ -78,10 +81,12 @@ extension AIChatViewModel {
         }
         guard conversationInputs.hasNewInput || !promptQueue.isEmpty else { return }
         logger.info("📨[DRAIN] startDrainIfIdle(\(reason)) — \(self.promptQueue.count) prompt(s), no loop running")
+        let scheduledGeneration = activeTurnGeneration
         currentTask = Task { @MainActor [weak self] in
             // A compact-and-send or a new send may have taken ownership
             // between scheduling this idle check and running it.
-            guard let self, !Task.isCancelled, !self.isProcessing, !self.isCompacting,
+            guard let self, !Task.isCancelled, self.activeTurnGeneration == scheduledGeneration,
+                  !self.isProcessing, !self.isCompacting,
                   !self.postCompactDrainPending, !self.isDrainingQueue,
                   self.conversationInputs.hasNewInput || !self.promptQueue.isEmpty else { return }
             self.settlePendingStop(before: "startDrainIfIdle")
@@ -92,15 +97,17 @@ extension AIChatViewModel {
             self.programmaticSilentTurn = !self.conversationInputs.hasNewInput && !batch.isEmpty && batch.allSatisfy { self.silentQueuedPromptIds.contains($0.id) }
             self.silentQueuedPromptIds.subtract(batch.map(\.id))
             self.isProcessing = true
+            let generation = self.activeTurnGeneration
             self.beginBackgroundProcessing()
             await self.drainQueuedPrompts()
             // Same stop-handover rule as every other epilogue: a Stop during
             // the drained run hands state ownership to cancel().
-            guard !Task.isCancelled else {
+            guard self.ownsTurn(generation) else {
                 logger.info("📨[DRAIN] idle-drain epilogue skipped (task cancelled) session=\(self.sessionId ?? "nil")")
                 return
             }
             await self.refreshDbBaselineFromStore()
+            guard self.ownsTurn(generation) else { return }
             logger.info("📨[DRAIN] idle-drain DONE session=\(self.sessionId ?? "nil")")
             self.playCompletionHaptic()
             self.isProcessing = false
@@ -160,6 +167,7 @@ extension AIChatViewModel {
     /// attached files. A partial group must never reach a model.
     private func stageQueueFiles(_ queued: [QueuedPrompt], in directory: URL) async -> [UUID: StagedAttachments]? {
         let owner = sessionId
+        let generation = activeTurnGeneration
         let stamp = Date()
         var staged: [UUID: StagedAttachments] = [:]
         for prompt in queued where !prompt.attachments.isEmpty {
@@ -168,12 +176,16 @@ extension AIChatViewModel {
                 prompt.attachments, uploadsDir: directory, submittedAt: stamp, onFailure: { failed = $0 }
             ) else {
                 for existing in staged.values { existing.discard() }
-                if sessionId == owner {
+                if sessionId == owner && ownsTurn(generation) {
                     rejectQueuedBatch(queued, pastes: [], reason: AppLocalized("Attachment unavailable") + " · " + failed)
                 }
                 return nil
             }
             staged[prompt.id] = files
+            guard ownsTurn(generation) else {
+                for file in staged.values { file.discard() }
+                return nil
+            }
         }
         return staged
     }
@@ -210,15 +222,12 @@ extension AIChatViewModel {
     /// arrivals (below) doesn't trip the reentrancy guard — that guard only
     /// gates cross-Task duplicate entry, which all goes through the wrapper.
     private func drainQueuedPromptsInner() async {
-        while !self.userDidCancel && (self.conversationInputs.hasNewInput || !self.promptQueue.isEmpty) {
+        let generation = activeTurnGeneration
+        while ownsTurn(generation) && !self.userDidCancel && (self.conversationInputs.hasNewInput || !self.promptQueue.isEmpty) {
             BotApprovalCenter.shared.invalidateRemoteScope(sessionId: sessionId)
-            // If the Task itself is cancelled (e.g. user tapped stop), don't
-            // consume queue items — resumeQueueAfterCancel() handles them
-            // in a fresh Task.
-            guard !Task.isCancelled else {
-                logger.info("📨[DRAIN] Task cancelled — leaving \(self.promptQueue.count) prompt(s) in queue")
-                break
-            }
+            // The previous loop may have finished before this prompt arrived.
+            // Stop during admission must never flush that loop's assistant.
+            activeTurnAssistantMessageId = nil
             // [T-scheduled-preempt] One take per turn: each scheduled job's fire
             // is its own turn (older piled-up fires of that job coalesced into
             // it); everything else still drains together as before.
@@ -226,7 +235,7 @@ extension AIChatViewModel {
             if self.conversationInputs.hasNewInput {
                 fromComposer = true
                 guard await self.admitConversationInputs(self.conversationInputs.entries) != nil else { continue }
-                guard !Task.isCancelled && !self.userDidCancel else { break }
+                guard ownsTurn(generation) && !self.userDidCancel else { break }
                 self.programmaticSilentTurn = false
                 self.delegationResultsMuted = false
                 self.canResume = false
@@ -317,6 +326,10 @@ extension AIChatViewModel {
                     continue
                 }
                 if let drainReminder { combinedParts.append(.text(drainReminder)) }
+                guard ownsTurn(generation) else {
+                    for file in staged.values { file.discard() }
+                    return
+                }
                 let queueAgentMsg = AgentMessage(role: .user, parts: combinedParts)
                 let qIdx = self.agentHistory.count
                 self.agentHistory.append(queueAgentMsg)
@@ -324,7 +337,9 @@ extension AIChatViewModel {
                 for msg in self.messages where msg.queuedPromptId.map(queuedIds.contains) == true {
                     msg.historyAnchorId = queueAgentMsg.anchorId
                 }
-                if let pid = await self.persistAgentMessage(queueAgentMsg, pastedParts: drainPastedParts), qIdx < self.agentHistory.count {
+                let savedId = await self.persistAgentMessage(queueAgentMsg, pastedParts: drainPastedParts)
+                guard ownsTurn(generation) else { return }
+                if let pid = savedId, agentHistory.indices.contains(qIdx), agentHistory[qIdx].anchorId == queueAgentMsg.anchorId {
                     self.agentHistory[qIdx].dbMessageId = pid
                     for prompt in queued { Self.cleanupAttachmentFiles(prompt.attachments) }
                 } else {
@@ -337,12 +352,14 @@ extension AIChatViewModel {
             do {
                 try await self.runAgentLoop(fromComposer: fromComposer)
             } catch is CancellationError {
+                guard ownsTurn(generation) else { return }
                 logger.info("Agent loop (queued-drain) cancelled")
                 self.finishStoppedTurn()
                 // Don't consume remaining queue items — resumeQueueAfterCancel()
                 // will pick them up in a fresh Task.
                 break
             } catch {
+                guard ownsTurn(generation) else { return }
                 let rawDesc = String(describing: error)
                 logger.error("Agent loop (queued-drain) error: \(rawDesc)")
                 if self.turnWasStopped {   // [T-stop-queued-cancel-error]
@@ -388,7 +405,7 @@ extension AIChatViewModel {
 
         // Yield once to let any last-moment enqueuePrompt() calls execute
         await Task.yield()
-        if !Task.isCancelled && !self.userDidCancel && (self.conversationInputs.hasNewInput || !self.promptQueue.isEmpty) {
+        if ownsTurn(generation) && !self.userDidCancel && (self.conversationInputs.hasNewInput || !self.promptQueue.isEmpty) {
             logger.info("📨[DRAIN] Late arrivals after yield: \(self.promptQueue.count)")
             // Recurse on the INNER worker (we already hold the reentrancy guard)
             // so late-arrival handling isn't skipped by our own guard.
@@ -423,11 +440,22 @@ extension AIChatViewModel {
         turnUsage: TokenUsage,
         at point: QueueDeliveryPoint
     ) async -> QueueInjection {
+        let generation = activeTurnGeneration
+        guard ownsTurn(generation) else { return .none }
         // [T-scheduled-preempt] One delivery = one take (QueueDeliveryPlanner):
         // a scheduled fire is its own turn, never merged with other prompts.
         guard let take = planQueueTake(at: point) else { return .none }
         let queued = removeQueueTake(take)
         guard !queued.isEmpty else { return .none }
+        // Retire the previous row before staging files or saving the new user.
+        // A failed injection can still resume the previous loop at a tool gap.
+        let previousAssistant = activeTurnAssistantMessageId
+        activeTurnAssistantMessageId = nil
+        defer {
+            if ownsTurn(generation), activeTurnAssistantMessageId == nil {
+                activeTurnAssistantMessageId = previousAssistant
+            }
+        }
         let reminder = scheduledReminder(for: take, delivered: queued, at: point)
         // Mark corresponding chat messages as no longer queued (remove dashed border + X)
         let queuedIds = Set(queued.map(\.id))
@@ -481,6 +509,10 @@ extension AIChatViewModel {
             }
         }
 
+        guard ownsTurn(generation) else {
+            for file in staged.values { file.discard() }
+            return .none
+        }
         // Guard: if every queued prompt was empty (no text, no attachments) the
         // combined parts are empty — an empty user message is a 400. Skip.
         guard !qCombinedParts.isEmpty else {
@@ -517,7 +549,9 @@ extension AIChatViewModel {
         for msg in messages where msg.queuedPromptId.map(queuedIds.contains) == true {
             msg.historyAnchorId = queueMsg.anchorId
         }
-        if let pid = await persistAgentMessage(queueMsg, snapshots: [:], pastedParts: qPastedParts), queueIdx < agentHistory.count {
+        let savedId = await persistAgentMessage(queueMsg, snapshots: [:], pastedParts: qPastedParts)
+        guard ownsTurn(generation) else { return .none }
+        if let pid = savedId, agentHistory.indices.contains(queueIdx), agentHistory[queueIdx].anchorId == queueMsg.anchorId {
             agentHistory[queueIdx].dbMessageId = pid
             for prompt in queued { Self.cleanupAttachmentFiles(prompt.attachments) }
         } else {
@@ -548,6 +582,7 @@ extension AIChatViewModel {
         // Start a new assistant message so the next response appears below the queued user message
         messages.append(ChatMessage(role: .assistant, content: "", blocks: []))
         msgIdx = messages.count - 1
+        activeTurnAssistantMessageId = messages[msgIdx].id
         committedBlockCount = 0
         self.committedBlockCount = 0
         self.prevCommittedBlockCount = 0   // [T-double-stop-empty-bubble] fresh bubble

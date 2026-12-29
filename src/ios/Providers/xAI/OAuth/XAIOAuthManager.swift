@@ -79,6 +79,7 @@ final class XAIOAuthManager: NSObject, ObservableObject {
         logger.info("=== xAI OAuth login started (instance: \(instanceId)) ===")
         callbackServer?.stop()
         callbackServer = nil
+        let login = OAuthCredentialState.shared.beginLogin(instanceId: instanceId)
         isAuthenticating = true
         defer {
             isAuthenticating = false
@@ -147,7 +148,7 @@ final class XAIOAuthManager: NSObject, ObservableObject {
         )
         logger.info("Token exchange successful")
 
-        ProviderKeychainHelper.saveOAuthToken(token, instanceId: instanceId)
+        try ProviderKeychainHelper.saveOAuthToken(token, for: login)
         // isAuthenticated(instanceId:) is a plain Keychain read, not @Published —
         // emit objectWillChange so observing views (Provider Detail / AddProvider)
         // refresh their "Signed in" badge immediately on successful login.
@@ -162,15 +163,29 @@ final class XAIOAuthManager: NSObject, ObservableObject {
     }
 
     func validAccessToken(instanceId: String) async throws -> String {
-        guard var storage = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: XAITokenStorage.self) else {
+        guard let context = OAuthRefreshContext<XAITokenStorage>.load(instanceId: instanceId) else {
             throw LLMError.invalidAPIKey(detail: "xAI: no OAuth token found for instance \(instanceId)")
         }
 
-        let needsRefresh = storage.refreshToken != nil
-            && (storage.expireDate.map({ $0.timeIntervalSinceNow <= refreshBuffer }) ?? false)
-
-        if needsRefresh {
-            storage = try await refreshTokenGuarded(instanceId: instanceId, existingStorage: storage)
+        var storage = context.token
+        if let refreshToken = storage.refreshToken,
+           let expiry = storage.expireDate, expiry.timeIntervalSinceNow <= refreshBuffer {
+            storage = try await refreshSingleFlight.run(context) { [weak self] in
+                guard let self else { throw LLMError.cancelled }
+                logger.info("Refreshing xAI token on-demand (instance: \(instanceId))...")
+                return try await self.performRefresh(refreshToken: refreshToken, cachedEndpoint: context.token.tokenEndpoint)
+            } recover: { error in
+                try OAuthRefreshCoordinator.resolveAfterRefreshFailure(
+                    providerName: "xAI",
+                    staleRefreshToken: refreshToken,
+                    existingStorage: context.token,
+                    error: error,
+                    isFatal: { [weak self] in self?.isRefreshTokenInvalid($0) ?? false },
+                    loadCurrent: { context.token },
+                    markNeedsReauth: { ProviderKeychainHelper.markOAuthNeedsReauth(instanceId: instanceId) },
+                    log: { logger.info($0) }
+                )
+            }
         }
 
         guard !storage.accessToken.isEmpty else {
@@ -188,34 +203,6 @@ final class XAIOAuthManager: NSObject, ObservableObject {
             fatalErrorCodes: ["invalid_grant", "invalid_token", "invalid_request",
                               "unauthorized_client", "refresh_token_reused"]
         )
-    }
-
-    /// [T-oauth-refresh-race] Refresh under instance-level single-flight, with a
-    /// compare-before-delete backstop on failure so a stale concurrent refresh
-    /// never wipes a token another caller just rotated. Mirrors ClaudeOAuthManager.
-    private func refreshTokenGuarded(instanceId: String, existingStorage: XAITokenStorage) async throws -> XAITokenStorage {
-        let staleRefreshToken = existingStorage.refreshToken!
-        let cachedEndpoint = existingStorage.tokenEndpoint
-        do {
-            return try await refreshSingleFlight.run(instanceId: instanceId) { [weak self] in
-                guard let self else { throw LLMError.providerError(message: "OAuth manager deallocated") }
-                logger.info("Refreshing xAI token on-demand (instance: \(instanceId))...")
-                let refreshed = try await self.performRefresh(refreshToken: staleRefreshToken, cachedEndpoint: cachedEndpoint)
-                ProviderKeychainHelper.saveOAuthToken(refreshed, instanceId: instanceId)
-                return refreshed
-            }
-        } catch {
-            return try OAuthRefreshCoordinator.resolveAfterRefreshFailure(
-                providerName: "xAI",
-                staleRefreshToken: staleRefreshToken,
-                existingStorage: existingStorage,
-                error: error,
-                isFatal: { [weak self] in self?.isRefreshTokenInvalid($0) ?? false },
-                loadCurrent: { ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: XAITokenStorage.self) },
-                markNeedsReauth: { ProviderKeychainHelper.markOAuthNeedsReauth(instanceId: instanceId) },
-                log: { logger.info($0) }
-            )
-        }
     }
 
     // MARK: - Discovery

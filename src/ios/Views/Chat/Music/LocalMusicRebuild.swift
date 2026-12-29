@@ -101,11 +101,21 @@ struct LocalMusicRebuild: Codable, Equatable, Identifiable {
 }
 
 struct MusicRebuildJournal: Codable, Equatable, Identifiable {
+    enum State: Equatable {
+        case none
+        case recoverable(MusicRebuildJournal)
+        case corrupted
+        case temporarilyUnavailable
+    }
+
     let snapshot: LocalMusicRebuild
     let created: Date
     var listIndex = 0
     var step = 0
     var issued = false
+    // Absent in v1 records with an unknown outcome. Only a definite failure
+    // permits checking the pre-append order on a later, authorized resume.
+    var appendNotApplied: Bool?
     var id: UUID { snapshot.id }
 
     private static func location() throws -> URL {
@@ -119,38 +129,49 @@ struct MusicRebuildJournal: Codable, Equatable, Identifiable {
         return directory.appendingPathComponent("playlist-entries-v1.json")
     }
 
-    fileprivate static func read() throws -> Self? {
-        let url = try location()
+    fileprivate static func read() -> State {
+        guard let url = try? location() else { return .temporarilyUnavailable }
+        let data: Data
         do {
-            let data = try Data(contentsOf: url)
+            data = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile { return .none }
+        catch { return .temporarilyUnavailable }
+
+        do {
             let journal = try JSONDecoder().decode(Self.self, from: data)
             try journal.snapshot.validate()
             let lists = journal.snapshot.lists
-            guard (0...lists.count).contains(journal.listIndex), journal.step >= 0 else { throw MusicRebuildIssue.storage }
+            guard (0...lists.count).contains(journal.listIndex), journal.step >= 0,
+                  journal.appendNotApplied == nil || (journal.issued && journal.step == 0)
+            else { return .corrupted }
             if journal.listIndex == lists.count {
-                guard journal.step == 0, !journal.issued else { throw MusicRebuildIssue.storage }
-            } else if journal.step > lists[journal.listIndex].moves.count { throw MusicRebuildIssue.storage }
-            return journal
-        } catch CocoaError.fileReadNoSuchFile { return nil }
-        catch { throw MusicRebuildIssue.storage }
+                guard journal.step == 0, !journal.issued else { return .corrupted }
+            } else if journal.step > lists[journal.listIndex].moves.count { return .corrupted }
+            return .recoverable(journal)
+        } catch { return .corrupted }
     }
 
     fileprivate func save(replacing previous: Self?) throws {
-        guard try Self.read() == previous else { throw MusicRebuildIssue.pending }
+        guard Self.read() == (previous.map(State.recoverable) ?? .none) else { throw MusicRebuildIssue.pending }
         let data = try JSONEncoder().encode(self)
         try data.write(to: Self.location(), options: [.atomic, .completeFileProtection])
-        guard try Self.read() == self else { throw MusicRebuildIssue.storage }
+        guard Self.read() == .recoverable(self) else { throw MusicRebuildIssue.storage }
     }
 
-    fileprivate func clear() throws {
-        guard try Self.read() == self else { throw MusicRebuildIssue.storage }
-        try FileManager.default.removeItem(at: Self.location())
+    fileprivate static func clear(_ expected: State) throws {
+        switch expected {
+        case .recoverable, .corrupted:
+            guard read() == expected else { throw MusicRebuildIssue.storage }
+            try FileManager.default.removeItem(at: location())
+        case .none, .temporarilyUnavailable:
+            throw MusicRebuildIssue.storage
+        }
     }
 }
 
 extension LocalMusicLibrary {
-    func pendingRebuild() throws -> MusicRebuildJournal? {
-        try MusicRebuildJournal.read()
+    func pendingRebuild() -> MusicRebuildJournal.State {
+        MusicRebuildJournal.read()
     }
 
     func checkRebuildAccess() throws {
@@ -158,9 +179,9 @@ extension LocalMusicLibrary {
         guard PSLocalMusicAvailable(.removeSongs) else { throw MusicProblem.unsupported }
     }
 
-    func discardRebuild(_ journal: MusicRebuildJournal, approval: UUID, ticket: LibraryReviewTicket) async throws {
+    func discardRebuild(_ expected: MusicRebuildJournal.State, approval: UUID, ticket: LibraryReviewTicket) async throws {
         try await ticket.consumeMusicConfirmation(approval)
-        try journal.clear()
+        try MusicRebuildJournal.clear(expected)
     }
 
     private func rebuildDatabase(_ expected: String? = nil) throws -> String {
@@ -203,7 +224,7 @@ extension LocalMusicLibrary {
     }
 
     func prepareRebuild(_ plan: LocalMusicPlan, ticket: LibraryReviewTicket) async throws -> LocalMusicRebuild {
-        guard try pendingRebuild() == nil else { throw MusicRebuildIssue.pending }
+        guard pendingRebuild() == .none else { throw MusicRebuildIssue.pending }
         let database = try rebuildDatabase()
         try checkPreview(plan)
         let targets = try plan.tracks.map { track -> LocalMusicRebuild.Track in
@@ -257,7 +278,7 @@ extension LocalMusicLibrary {
             _ = try rebuildDatabase(preview.database)
             try checkPreview(plan)
         } catch {
-            try journal.clear()
+            try MusicRebuildJournal.clear(.recoverable(journal))
             throw error
         }
         guard PSLocalMusicSubmit(.removeSongs, selection.items, nil, ids),
@@ -266,7 +287,7 @@ extension LocalMusicLibrary {
     }
 
     func resumeRebuild(_ journal: MusicRebuildJournal, approval: UUID, ticket: LibraryReviewTicket) async throws {
-        guard try pendingRebuild() == journal else { throw MusicProblem.changed }
+        guard pendingRebuild() == .recoverable(journal) else { throw MusicProblem.changed }
         try await ticket.consumeMusicConfirmation(approval)
         try await restore(journal, ticket: ticket)
     }
@@ -325,18 +346,46 @@ extension LocalMusicLibrary {
         throw MusicProblem.uncertain
     }
 
+    private func recordUnappliedAppend(_ issued: MusicRebuildJournal, ticket: LibraryReviewTicket) async throws {
+        // Cancellation, lost access or a failed GET can also prevent verification.
+        // Keep the failure evidence so a later resume can check the same step.
+        var pending = issued
+        pending.appendNotApplied = true
+        try pending.save(replacing: issued)
+        // The caller may already be cancelled. Only verify and update the local
+        // cursor here, with all ticket checks still enforced.
+        _ = try await Task { [pending] in
+            try await resetUnappliedAppend(pending, ticket: ticket)
+        }.value
+    }
+
+    private func resetUnappliedAppend(_ pending: MusicRebuildJournal,
+                                      ticket: LibraryReviewTicket) async throws -> MusicRebuildJournal {
+        let snapshot = pending.snapshot
+        let list = snapshot.lists[pending.listIndex]
+        try await verifyOrder(list, after: pending.step, snapshot: snapshot, ticket: ticket)
+        var retry = pending
+        retry.issued = false
+        retry.appendNotApplied = nil
+        try retry.save(replacing: pending)
+        return retry
+    }
+
     // The durable cursor is set before each write. A previous request with an
     // unknown outcome can only be verified, never issued again.
     private func restore(_ saved: MusicRebuildJournal, ticket: LibraryReviewTicket) async throws {
         let snapshot = saved.snapshot
-        guard try pendingRebuild() == saved else { throw MusicRebuildIssue.storage }
+        guard pendingRebuild() == .recoverable(saved) else { throw MusicRebuildIssue.storage }
         try await verifyRemoval(snapshot, ticket: ticket)
+        var journal = saved
+        if saved.appendNotApplied == true {
+            journal = try await resetUnappliedAppend(saved, ticket: ticket)
+        }
         for (index, list) in snapshot.lists.enumerated() {
-            let step = index < saved.listIndex ? list.moves.count + 1 :
-                index == saved.listIndex ? saved.step + (saved.issued ? 1 : 0) : 0
+            let step = index < journal.listIndex ? list.moves.count + 1 :
+                index == journal.listIndex ? journal.step + (journal.issued ? 1 : 0) : 0
             try await verifyOrder(list, after: step, snapshot: snapshot, ticket: ticket)
         }
-        var journal = saved
         while journal.listIndex < snapshot.lists.count {
             let list = snapshot.lists[journal.listIndex]
             let moves = list.moves
@@ -355,12 +404,20 @@ extension LocalMusicLibrary {
                     current = try localPlaylist(list)
                     guard try absent(snapshot), matches(current, before) else { throw MusicProblem.changed }
                 } catch {
-                    // No write has been sent yet.
-                    try previous.save(replacing: journal)
+                    if journal.step == 0 {
+                        try await recordUnappliedAppend(journal, ticket: ticket)
+                    } else {
+                        try previous.save(replacing: journal)
+                    }
                     throw error
                 }
                 if journal.step == 0 {
-                    try await MusicCloudLibrary.appendForRebuild(list.removed, playlist: list.cloudID)
+                    do {
+                        try await MusicCloudLibrary.appendForRebuild(list.removed, playlist: list.cloudID)
+                    } catch let failure as MusicCloudLibrary.AppendNotApplied {
+                        try await recordUnappliedAppend(journal, ticket: ticket)
+                        throw failure.cause
+                    }
                 } else {
                     let move = moves[journal.step - 1]
                     let expected = current.items.map { NSNumber(value: $0.persistentID) }
@@ -384,7 +441,7 @@ extension LocalMusicLibrary {
         }
         try await verifyRemoval(snapshot, ticket: ticket)
         try await ticket.checkMusicAccess()
-        try journal.clear()
+        try MusicRebuildJournal.clear(.recoverable(journal))
     }
 }
 #endif

@@ -59,7 +59,9 @@ extension ProviderConfigStore {
         RunLoop.main.add(timer, forMode: .default)
     }
 
-    func applyMergedConfigFromSync(_ newConfig: ProviderConfig, source: String = "v3-db-refresh") {
+    func applyMergedConfigFromSync(_ newConfig: ProviderConfig?, source: String = "v3-db-refresh") {
+        // A failed DB scan is never a request to publish an empty configuration.
+        guard let newConfig else { return }
         // Compute the set of instances that ended up with zero model
         // entries after the merge. The remote ProviderConfig snapshot
         // can be missing model rows when the peer hadn't refreshed yet
@@ -95,7 +97,7 @@ extension ProviderConfigStore {
         // refresh, skip the publish + disk + DB write entirely — the poll was
         // genuinely a no-op. Any real change (diff, prune, empty-picker
         // instance) still falls through to the full apply below.
-        if deduped == config, prunedEntryIds.isEmpty, instancesNeedingRefresh.isEmpty {
+        if deduped == config, deduped == lastSavedSnapshot, prunedEntryIds.isEmpty, instancesNeedingRefresh.isEmpty {
             return
         }
 
@@ -141,40 +143,21 @@ extension ProviderConfigStore {
                 AppLogger(category: "ProviderConfigStore").error("Failed to persist merged provider config: \(error)")
             }
         }
-        // Mirror the merged config into SQLite too — but suppress v3
-        // markDirty emission since this update originated INBOUND from
-        // sync (re-emitting it would round-trip the same payload back
-        // to cloud, exactly the v2 ping-pong we're trying to escape).
-        // The lastSavedSnapshot is also updated so the next mutate's
-        // diff is correctly anchored against the freshly-merged state.
-        lastSavedSnapshot = config
+        // A merge never echoes upserts. The transaction removes pruned rows
+        // together with their replacement. Only announce those deletions and
+        // start follow-up model fetches if that transaction actually committed.
         if let db {
-            let snapshot = config
-            let toDelete = prunedEntryIds
-            Task.detached {
-                // [T-icloud-agentloop-wipe] INBOUND path — turn on the
-                // local-only preserve guard. agentLoopModelEntryIds is
-                // per-device state that a peer's config knows nothing about, so
-                // an inbound snapshot legitimately carries `[]` for it; without
-                // this the replace below would erase the user's agent-loop
-                // selection on every merge (Psyche#98 defect 2). The
-                // user-initiated save() path deliberately does NOT set this —
-                // there, an empty list really does mean "clear it".
-                await db.bulkReplace(from: snapshot, preserveLocalOnlyStateIfEmpty: true)
-                // Physically remove the pruned duplicate entry rows so they
-                // don't reappear from the DB, and tombstone them so the
-                // deletion propagates instead of resurrecting from a peer.
-                for eid in toDelete { await db.deleteEntryRow(id: eid) }
+            snapshotWriter.enqueue(deduped, db: db, preserveLocalOnlyStateIfEmpty: true) { [weak self] _ in
+                await Self.markPrunedEntriesDirty(prunedEntryIds)
+                self?.refreshEmptyInstances(instancesNeedingRefresh)
             }
+        } else {
+            lastSavedSnapshot = deduped
+            refreshEmptyInstances(instancesNeedingRefresh)
         }
-        if !prunedEntryIds.isEmpty {
-            logger.info("[ModelList] applyMergedConfigFromSync: collapsed \(prunedEntryIds.count) cross-device duplicate entry/entries")
-            // Tombstone the pruned uuids so the fold propagates to peers.
-            for eid in prunedEntryIds {
-                Task { await ChatStore.shared.markDirty(recordType: "ProviderModelEntryV3", recordId: eid, operation: "delete") }
-            }
-        }
+    }
 
+    private func refreshEmptyInstances(_ instancesNeedingRefresh: [ProviderInstance]) {
         // Fire-and-forget model refreshes for instances left empty.
         // refreshModels handles errors internally and writes back via
         // replaceEntries — which will markDirty for the next sync round

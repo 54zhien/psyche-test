@@ -19,6 +19,11 @@ import os.log
 private let logger = AppLogger(category: "AIChatVM")
 
 extension AIChatViewModel {
+    private var activeTurnAssistantIndex: Int? {
+        guard let id = activeTurnAssistantMessageId else { return nil }
+        return messages.firstIndex { $0.id == id && $0.role == .assistant }
+    }
+
     func playCompletionHaptic() {
         // A turn started by submitProgrammaticPrompt
         // (CLI / Shortcut / job) has no user tap behind it — a buzz out of
@@ -28,7 +33,7 @@ extension AIChatViewModel {
         guard !programmaticSilentTurn, !turnWasStopped,
               let sessionId, Self.activeSessionId == sessionId else { return }
         // A partial reply carries its own error. A queued user message may follow it.
-        let failed = errorMessage != nil || messages.last(where: { $0.role == .assistant })?.error != nil
+        let failed = errorMessage != nil || activeTurnAssistantIndex.flatMap { messages[$0].error } != nil
         PsycheHaptics.play(failed ? .error : .reply)
     }
 
@@ -139,7 +144,7 @@ extension AIChatViewModel {
     /// SUPERSEDED: Stop's handover (resumeQueueAfterCancel, or the drained
     /// turn's own start) has run the cleanup for it and reset the flag, and
     /// another turn may be live now. `handleUserCancelledCleanup`'s
-    /// non-user branch drops `messages.last` when it is an empty assistant row
+    /// non-user branch drops the active assistant when it is empty
     /// — here that is the live turn's placeholder, taken out from under it.
     /// Its user branch would consume a LATER Stop's flag against the wrong
     /// row. So a superseded turn touches nothing. A cancellation the user did
@@ -179,28 +184,15 @@ extension AIChatViewModel {
     /// Case 2 (text/parameter streaming cancel): Preserve partial text, remove incomplete
     ///   tool blocks, commit to agentHistory, and inject a "Continue" user message.
     func handleUserCancelledCleanup() {
-        let blockCount = (messages.last?.role == .assistant) ? messages.last!.blocks.count : -1
-        let hasContent = (messages.last?.role == .assistant) ? messages.last!.blocks.contains(where: { !$0.content.isEmpty }) : false
-        let lastRole = messages.last.map { $0.role == .assistant ? "assistant" : "user" } ?? "nil"
-        let historyLastRole = agentHistory.last?.role.rawValue ?? "nil"
-        logger.info("⏹️ handleUserCancelledCleanup userDidCancel=\(self.userDidCancel) lastRole=\(lastRole) blocks=\(blockCount) hasContent=\(hasContent) canResume=\(self.canResume) historyLast=\(historyLastRole)")
+        let stoppedByUser = userDidCancel
+        userDidCancel = false
+        defer { activeTurnAssistantMessageId = nil }
+        // Before the slot is granted there may be no assistant for this turn.
+        // A queued user bubble can also follow the streaming row.
+        guard let candidateIdx = activeTurnAssistantIndex else { return }
+        let last = messages[candidateIdx]
         dumpCandidateState("cleanup-ENTER")
-        if userDidCancel {
-            userDidCancel = false
-            // [T-ios-retry-tool-blocks-invisible] The candidate (streaming)
-            // assistant message is NOT necessarily messages.last. If the user
-            // types + sends while tools are running, enqueuePrompt() appends a
-            // queued `.user` ChatMessage AFTER the candidate, so `messages.last`
-            // is that user row. The old `guard messages.last == .assistant`
-            // then bailed out entirely — the candidate's streamed text + tool
-            // blocks were never committed to agentHistory and committedBlockCount
-            // never advanced, so on Stop the just-generated answer vanished from
-            // the list (it only survived in the preview bar, which flatMaps
-            // vm.messages live). Resolve the candidate by the last *assistant*
-            // row and operate on its index, mirroring the collection view's
-            // `subscribeToLastMessage` (which already uses last(where: assistant)).
-            guard let candidateIdx = messages.lastIndex(where: { $0.role == .assistant }) else { return }
-            let last = messages[candidateIdx]
+        if stoppedByUser {
 
             // Case 1: Cancel during tool execution — the tool loop already committed
             // blocks and appended tool_result to agentHistory.
@@ -318,7 +310,8 @@ extension AIChatViewModel {
             if hasVisibleContent {
                 // Collect text from current iteration's blocks
                 var textParts: [AgentContentPart] = []
-                let safeStart = min(prevCommittedBlockCount, last.blocks.count)
+                // A resumed row may already contain the entire prior reply.
+                let safeStart = min(committedBlockCount, last.blocks.count)
                 for i in safeStart..<last.blocks.count {
                     let block = last.blocks[i]
                     if case .text = block.kind, !block.content.isEmpty {
@@ -375,9 +368,8 @@ extension AIChatViewModel {
             dumpCandidateState("cleanup-EXIT")
         } else {
             // Non-user cancellation (e.g. concurrency gate) — just remove empty message
-            if let last = messages.last, last.role == .assistant,
-               !last.blocks.contains(where: { !$0.content.isEmpty }) {
-                messages.removeLast()
+            if !last.blocks.contains(where: { !$0.content.isEmpty }) {
+                messages.remove(at: candidateIdx)
             }
         }
     }

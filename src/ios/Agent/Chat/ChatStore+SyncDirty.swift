@@ -39,6 +39,10 @@ extension ChatStore {
             id = recordId
         case "SessionFile", "SessionFileV2":
             guard let separator = recordId.firstIndex(of: ":") else { return .unavailable }
+            // Both senders recheck scope and clear .missing upserts by revision.
+            // This also covers old rows and writes that bypassed the scanner.
+            let relativePath = String(recordId[recordId.index(after: separator)...])
+            guard SessionFileSync.allows(relativePath: relativePath) else { return .missing }
             sql = "SELECT source FROM sessions WHERE id = ?"
             id = String(recordId[..<separator])
         default:
@@ -54,8 +58,9 @@ extension ChatStore {
         return source == "room" ? .roomExecution : .ordinary
     }
 
-    /// Mark a record as needing sync to iCloud. Only active in DEBUG builds.
-    func markDirty(recordType: String, recordId: String, operation: String = "upsert", priority: Int = 0) {
+    /// Mark a record as needing sync. Acknowledge only after every required row was written.
+    @discardableResult
+    func markDirty(recordType: String, recordId: String, operation: String = "upsert", priority: Int = 0) -> Bool {
         // DIAG: log every silent early-return so "I added a Skill but
         // no markDirty appears in logs" can be diagnosed without
         // re-instrumenting. Previously both guards returned silently,
@@ -63,7 +68,7 @@ extension ChatStore {
         // from "user toggled the category off in Settings".
         guard !syncZoneName.isEmpty else {
             iCloudLogger.info("[iCloudTrace] markDirty SKIP type=\(recordType) id=\(recordId.prefix(20)) op=\(operation) reason=zoneEmpty(syncNotInitialized)")
-            return
+            return false
         }
         // User-configurable upload policy: skip categories the user has
         // disabled in iCloud Sync settings (Chat Sessions / Skills /
@@ -71,7 +76,7 @@ extension ChatStore {
         // always allowed because peer discovery depends on it.
         guard UploadPolicy.allowsRecordType(recordType) else {
             iCloudLogger.info("[iCloudTrace] markDirty SKIP type=\(recordType) id=\(recordId.prefix(20)) op=\(operation) reason=uploadPolicyDisabled(user-toggled-off-in-Settings)")
-            return
+            return false
         }
         // [T-icloud-record-delete-resurrection] A local op=delete on these
         // types must leave a recent-delete tombstone so an inbound merge that
@@ -95,7 +100,7 @@ extension ChatStore {
         // only identifiers and may still be needed to remove an old upload.
         if operation != "delete" {
             switch ordinaryUploadScope(recordType: recordType, recordId: recordId) {
-            case .roomExecution, .missing, .unavailable: return
+            case .roomExecution, .missing, .unavailable: return false
             case .ordinary, .unrelated: break
             }
         }
@@ -172,6 +177,7 @@ extension ChatStore {
         // looks up by V2-suffixed type names, so dual-writing here lets
         // both engines coexist during the v2 rollout. v1 ignores rows it
         // doesn't recognize; v2 ignores the un-suffixed names.
+        var v2Written = v2Type == recordType
         if v2Type != recordType {
             var v2Stmt: OpaquePointer?
             if sqlite3_prepare_v2(db, sql, -1, &v2Stmt, nil) == SQLITE_OK {
@@ -181,7 +187,7 @@ extension ChatStore {
                 sqlite3_bind_text(v2Stmt, 4, (operation as NSString).utf8String, -1, nil)
                 sqlite3_bind_int(v2Stmt, 5, Int32(priority))
                 sqlite3_bind_double(v2Stmt, 6, now)
-                sqlite3_step(v2Stmt)
+                v2Written = sqlite3_step(v2Stmt) == SQLITE_DONE && sqlite3_changes(db) == 1
             }
             sqlite3_finalize(v2Stmt)
 
@@ -191,6 +197,10 @@ extension ChatStore {
             // from — if the row is gone, there's no parent for any new
             // child write to attach to anyway, so the SQL FK / lookups
             // upstream of markDirty would have already rejected it.
+        }
+        guard v2Written, !writeV1Row || (stepRC == SQLITE_DONE && changesAfter == 1) else {
+            iCloudLogger.error("[iCloud] markDirty failed type=\(recordType) id=\(recordId.prefix(8)) op=\(operation)")
+            return false
         }
         // Schedule a debounced send so local changes are uploaded promptly
         // without triggering a full sync on every individual write.
@@ -208,6 +218,7 @@ extension ChatStore {
                 }
             }
         }
+        return true
     }
 
     /// Map a v1 record type name to its v2 counterpart for dual-writing.
@@ -976,6 +987,63 @@ extension ChatStore {
         return count
     }
 
+    // MARK: - Session file conflicts
+
+    /// Limit the lookup to this session's composite-key range. SQLite NOCASE
+    /// handles only ASCII. Compare the relative paths in Swift and preserve
+    /// the original queued spelling when refreshing an in-flight revision.
+    private func pendingSessionFileID(sessionId: String, relativePath: String) throws -> String? {
+        let sql = """
+            SELECT record_id FROM sync_dirty_records
+            WHERE record_type IN ('SessionFile', 'SessionFileV2') AND operation = 'upsert'
+              AND record_id >= ?1 AND record_id < ?2
+            UNION ALL
+            SELECT record_id FROM sync_transfer_issues
+            WHERE record_type IN ('SessionFile', 'SessionFileV2') AND direction = 'upload'
+              AND operation = 'upsert' AND record_id >= ?1 AND record_id < ?2
+            """
+        let prefix = sessionId + ":"
+        let key = SessionFileSync.pathKey(relativePath)
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        // Semicolon is the next byte after the colon separating session and path.
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK,
+              sqlite3_bind_text(stmt, 1, prefix, -1, Self.sqliteTransient) == SQLITE_OK,
+              sqlite3_bind_text(stmt, 2, sessionId + ";", -1, Self.sqliteTransient) == SQLITE_OK
+        else { throw CocoaError(.fileReadUnknown) }
+        while true {
+            let result = sqlite3_step(stmt)
+            if result == SQLITE_DONE { return nil }
+            guard result == SQLITE_ROW, let raw = sqlite3_column_text(stmt, 0)
+            else { throw CocoaError(.fileReadUnknown) }
+            let id = String(cString: raw)
+            if SessionFileSync.pathKey(String(id.dropFirst(prefix.count))) == key { return id }
+        }
+    }
+
+    /// Check the tracker first, then check SQLite and commit without another
+    /// actor hop. Remote deletions have no timestamp. Neither operation may
+    /// use clock skew tolerance to override an unacknowledged local edit.
+    func modifySessionFileIfClean(sessionId: String, relativePath: String, at url: URL,
+                                  remoteUpdatedAt: Date?, perform: @Sendable () throws -> Void) async throws -> Bool {
+        if await SessionFileChangeTracker.shared.pendingOperation(
+            sessionId: sessionId, relativePath: relativePath) != nil {
+            return false
+        }
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular else { return false }
+        let pendingID = try pendingSessionFileID(sessionId: sessionId, relativePath: relativePath)
+        if pendingID != nil || pendingSyncSessionIds.contains(sessionId) {
+            markDirty(recordType: "SessionFile", recordId: pendingID ?? "\(sessionId):\(relativePath)")
+            iCloudLogger.info("[iCloud] kept session file with pending local changes: \(sessionId.prefix(8))")
+            return false
+        }
+        if let remoteUpdatedAt, let local = attributes[.modificationDate] as? Date,
+           local.timeIntervalSince(remoteUpdatedAt) > 5 { return false }
+        try perform()
+        return true
+    }
+
     // Directories to skip when scanning session files for iCloud sync.
     // These contain build artifacts, caches, and VCS internals that should not be synced.
     private static let syncSkipDirNames: Set<String> = [
@@ -991,8 +1059,7 @@ extension ChatStore {
     @discardableResult
     func scanAndMarkSessionFiles(sessionId: String, priority: Int = 0) -> Int {
         let fm = FileManager.default
-        let library = fm.urls(for: .libraryDirectory, in: .userDomainMask).first!
-        let sessionDir = library.appendingPathComponent("PsycheChat/psyche/\(sessionId)")
+        let sessionDir = psycheBaseURL.appendingPathComponent(sessionId, isDirectory: true)
         guard fm.fileExists(atPath: sessionDir.path) else { return 0 }
         // Standardize to resolve /private/var vs /var symlink differences
         let sessionDirStd = sessionDir.standardizedFileURL.path
@@ -1030,7 +1097,9 @@ extension ChatStore {
                 // recordId format: "sessionId:subdir/relativePath"
                 let fileStd = fileURL.standardizedFileURL.path
                 let prefix = sessionDirStd + "/"
-                let relativePath = fileStd.hasPrefix(prefix) ? String(fileStd.dropFirst(prefix.count)) : fileURL.lastPathComponent
+                guard fileStd.hasPrefix(prefix) else { continue }
+                let relativePath = String(fileStd.dropFirst(prefix.count))
+                guard SessionFileSync.allows(relativePath: relativePath) else { continue }
                 markDirty(recordType: "SessionFile", recordId: "\(sessionId):\(relativePath)", priority: priority)
                 count += 1
                 subdirCount += 1

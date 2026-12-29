@@ -199,6 +199,12 @@ private let logger = AppLogger(category: "ScheduledOffload")
             // so a bad session id fails at create time instead of on every fire,
             // and so the answer can say it plainly.
             var target = target
+            if case .rerun(let sid, let mid) = target {
+                guard let rowId = await ScheduledJobRunner.persistedRerunMessageId(sessionId: sid, messageId: mid) else {
+                    return error("--message must identify a saved user message in the target session")
+                }
+                target = .rerun(sessionId: sid, messageId: rowId)
+            }
             if case .followUp(let sid) = target, await ChatStore.shared.getSession(sid) == nil {
                 guard targetDefaulted else {
                     return error("--session \(sid) does not exist; follow-up needs an existing chat")

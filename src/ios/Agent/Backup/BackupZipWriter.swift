@@ -3,8 +3,6 @@ import CryptoKit
 import Foundation
 import zlib
 
-private let logger = AppLogger(category: "Backup")
-
 /// Sequential ZIP writer: appends entries to the package as they are produced.
 ///
 /// ## Why this exists
@@ -43,11 +41,13 @@ final class BackupZipWriter {
     enum WriteError: LocalizedError {
         case cannotCreate(String)
         case compressionFailed
+        case sourceChanged(String)
 
         var errorDescription: String? {
             switch self {
             case .cannotCreate(let p): return "Couldn't create the package at \(p)"
             case .compressionFailed: return "Compression failed while writing the package"
+            case .sourceChanged(let name): return "File changed while creating the backup: \(name). Please retry."
             }
         }
     }
@@ -71,6 +71,11 @@ final class BackupZipWriter {
     /// blobs within one run.
     private(set) var writtenNames: Set<String> = []
 
+    /// Only include complete entries. The manifest consumes these hashes before
+    /// its own bytes (and any MAC) are appended.
+    private(set) var integrity: [String: String] = [:]
+    /// A caller may catch a per-file error. Never finalize a partial member.
+    private var writeFailure: Error?
 
     // MARK: - Lifecycle
 
@@ -131,10 +136,13 @@ final class BackupZipWriter {
     /// still handle method 8, because packages written by older builds (and by
     /// the NSFileCoordinator path) contain deflated entries forever.
     @discardableResult
-    func addFile(at source: URL, name: String) throws -> Bool {
+    func addFile(at source: URL, name: String, expectedSHA256: String? = nil,
+                 expectedSize: UInt64? = nil) throws -> Bool {
         guard !writtenNames.contains(name) else { return false }
-        try addStored(source: source, name: name)
-        writtenNames.insert(name)
+        let size = try Self.fileSize(source)
+        let crc = try Self.crc32OfFile(at: source)
+        try addStored(source: source, name: name, size: size, crc: crc,
+                      expectedSHA256: expectedSHA256, expectedSize: expectedSize)
         return true
     }
 
@@ -186,8 +194,7 @@ final class BackupZipWriter {
                 // accumulate without draining.
                 autoreleasepool {
                     do {
-                        let size = (try? FileManager.default.attributesOfItem(
-                            atPath: item.source.path)[.size] as? UInt64) ?? 0
+                        let size = try Self.fileSize(item.source)
                         localCRC[item.name] = (try Self.crc32OfFile(at: item.source), size)
                     } catch {
                         if localError == nil { localError = error }
@@ -210,15 +217,7 @@ final class BackupZipWriter {
                 try addFile(at: item.source, name: item.name)
                 continue
             }
-            var intact = true
-            try writeEntry(name: item.name, method: 0, crc: d.crc,
-                           uncompressedSize: d.size, compressedSize: d.size) { h in
-                intact = try Self.copyContents(of: item.source, into: h, expected: d.size)
-            }
-            if !intact {
-                logger.warning("[Backup] '\(item.name)' shrank between hashing and packaging — entry padded to its declared size; it will fail CRC on restore")
-            }
-            writtenNames.insert(item.name)
+            try addStored(source: item.source, name: item.name, size: d.size, crc: d.crc)
         }
     }
 
@@ -246,12 +245,14 @@ final class BackupZipWriter {
                        compressedSize: UInt64(data.count)) { h in
             try h.write(contentsOf: data)
         }
+        integrity[name] = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         writtenNames.insert(name)
         return true
     }
 
     /// Finish the package: central directory + (ZIP64) end records.
     func close() throws {
+        if let writeFailure { throw writeFailure }
         let cdStart = offset
         var cd = Data()
         for r in records { cd.append(centralHeader(for: r)) }
@@ -297,86 +298,61 @@ final class BackupZipWriter {
 
     // MARK: - Entry writing
 
-    /// Stored: no temporary copy needed. Two passes over the source (CRC, then
-    /// copy) rather than one pass plus a compressed scratch file — cheaper in
-    /// both disk and, for already-compressed media, CPU.
-    private func addStored(source: URL, name: String) throws {
-        let size = (try? FileManager.default.attributesOfItem(
-            atPath: source.path)[.size] as? UInt64) ?? 0
-        let crc = try Self.crc32OfFile(at: source)
-        var intact = true
-        try writeEntry(name: name, method: 0, crc: crc,
-                       uncompressedSize: size, compressedSize: size) { h in
-            intact = try Self.copyContents(of: source, into: h, expected: size)
-        }
-        if !intact {
-            logger.warning("[Backup] '\(name)' shrank while being packaged — entry padded to its declared size; it will fail CRC on restore")
-        }
+    private static func fileSize(_ source: URL) throws -> UInt64 {
+        let attributes = try FileManager.default.attributesOfItem(atPath: source.path)
+        guard let size = attributes[.size] as? UInt64 else { throw CocoaError(.fileReadUnknown) }
+        return size
     }
 
-    /// Stream a member's bytes into the package, writing EXACTLY `expected`
-    /// bytes — truncating a file that grew, zero-padding one that shrank.
-    ///
-    /// Shared by the single-file and batch paths so both copy identically —
-    /// the batch path differs only in having hashed ahead of time.
-    ///
-    /// The padding is not defensive noise; it is
-    /// what keeps a corrupt archive impossible. A local header states the
-    /// entry's size before its payload is written, and `writeEntry` advances
-    /// the running `offset` by that stated size. If the file on disk changed
-    /// between being measured and being copied, a raw copy would write a
-    /// different number of bytes than the header promised, `offset` would
-    /// desync, and EVERY later entry's recorded local-header offset — the
-    /// thing the central directory is made of — would point into the middle
-    /// of the preceding member. One racing file would corrupt the whole
-    /// package from that point on, silently.
-    ///
-    /// This race is inherent to hashing and copying as separate passes, which
-    /// the single-file path has always done too; splitting them across phases
-    /// only widens the window. It is real here: the backup reads the user's
-    /// ORIGINAL files (`BackupBlobStore` streams straight from them, making no
-    /// copy), so an app writing to a file mid-export is an ordinary event, not
-    /// a pathological one.
-    ///
-    /// Bounding the copy confines the damage to the one entry, which then
-    /// fails its CRC on restore and is reported as a damaged member — a
-    /// legible, per-file failure instead of an archive that unzips into
-    /// garbage.
-    @discardableResult
-    private static func copyContents(of source: URL, into h: FileHandle,
-                                     expected: UInt64) throws -> Bool {
+    /// The local header needs a CRC up front. Verify that CRC and any
+    /// content-addressed name against the very chunks sent to the ZIP.
+    private func addStored(source: URL, name: String, size: UInt64, crc: UInt32,
+                           expectedSHA256: String? = nil, expectedSize: UInt64? = nil) throws {
+        try writeEntry(name: name, method: 0, crc: crc,
+                       uncompressedSize: size, compressedSize: size) { output in
+            if let expectedSize, size != expectedSize { throw WriteError.sourceChanged(name) }
+            let digest = try Self.copyContents(of: source, into: output, expected: size, crc: crc)
+            // A batch CRC can already describe a damaged staged blob. Both
+            // batch sizes and the direct path must enforce its content address.
+            let expected = try expectedSHA256 ?? BackupBlobStore.plaintextDigest(for: name)
+            if let expected, digest != expected { throw WriteError.sourceChanged(name) }
+            integrity[name] = digest
+        }
+        writtenNames.insert(name)
+    }
+
+    private static func copyContents(of source: URL, into output: FileHandle,
+                                     expected: UInt64, crc: UInt32) throws -> String {
         let input = try FileHandle(forReadingFrom: source)
         defer { try? input.close() }
         var remaining = expected
+        var actualCRC: uLong = 0
+        var hasher = SHA256()
         while remaining > 0 {
-            // [T-backup-scan-jetsam] Per-chunk pool: FileHandle.read hands
-            // back autoreleased NSData, so without draining, a "streaming"
-            // copy still accumulates the whole file.
-            let done: Bool = try autoreleasepool {
+            try Task.checkCancellation()
+            try autoreleasepool {
                 let want = Int(min(remaining, 4 * 1024 * 1024))
                 guard let chunk = try input.read(upToCount: want), !chunk.isEmpty else {
-                    return true
+                    throw WriteError.sourceChanged(source.lastPathComponent)
                 }
-                try h.write(contentsOf: chunk)
+                try output.write(contentsOf: chunk)
+                hasher.update(data: chunk)
+                actualCRC = zCRC32(actualCRC, chunk)
                 remaining -= UInt64(chunk.count)
-                return false
             }
-            if done { break }
         }
-        guard remaining > 0 else { return true }
-        // The file shrank. Pad so the payload still matches the header.
-        var pad = remaining
-        while pad > 0 {
-            let n = Int(min(pad, 4 * 1024 * 1024))
-            try autoreleasepool { try h.write(contentsOf: Data(count: n)) }
-            pad -= UInt64(n)
+        // Validate the final length even for an originally empty file or a
+        // truncation behind our read position. A longer input is never clipped.
+        guard try input.seekToEnd() == expected, UInt32(actualCRC) == crc else {
+            throw WriteError.sourceChanged(source.lastPathComponent)
         }
-        return false
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     private func writeEntry(name: String, method: UInt16, crc: UInt32,
                             uncompressedSize: UInt64, compressedSize: UInt64,
                             _ body: (FileHandle) throws -> Void) throws {
+        if let writeFailure { throw writeFailure }
         let localOffset = offset
         let nameBytes = Array(name.utf8)
         // A member only needs the ZIP64 extra field if one of ITS values
@@ -403,11 +379,14 @@ final class BackupZipWriter {
             append64(&h, uncompressedSize)
             append64(&h, compressedSize)
         }
-        try handle.write(contentsOf: h)
-        offset += UInt64(h.count)
-
-        try body(handle)
-        offset += compressedSize
+        do {
+            try handle.write(contentsOf: h)
+            try body(handle)
+        } catch {
+            writeFailure = error
+            throw error
+        }
+        offset += UInt64(h.count) + compressedSize
 
         records.append(Record(name: name, crc: crc,
                               compressedSize: compressedSize,

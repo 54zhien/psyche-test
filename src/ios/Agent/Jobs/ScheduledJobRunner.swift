@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import UserNotifications
 import UIKit
@@ -317,6 +318,78 @@ enum ScheduledJobRunner {
         return true
     }
 
+    // MARK: - Rerun targets
+
+    /// Accept a DB id even when the session is not cached. A CLI caller can
+    /// also supply the current bubble UUID, but never save it in a new job.
+    static func persistedRerunMessageId(sessionId: String, messageId: String) async -> String? {
+        var row = await ChatStore.shared.loadSingleMessage(id: messageId)
+        if row == nil, let vm = ViewModelCache.shared.get(for: sessionId),
+           vm.sessionId == sessionId, let target = rerunMessage(in: vm, targetId: messageId) {
+            row = await ChatStore.shared.loadSingleMessage(id: target.rowId)
+        }
+        guard let row, row.sessionId == sessionId, row.role == .user,
+              !row.parts.isEmpty, !row.isToolResultOnly, !row.isInternalBridge else { return nil }
+        return row.id
+    }
+
+    private static func rerunMessage(in vm: AIChatViewModel, targetId: String) -> (message: ChatMessage, rowId: String)? {
+        // A live queue drain may have linked the history anchor only. After
+        // reload the same row is represented directly in historySourceIds.
+        let anchor = vm.agentHistory.first { $0.dbMessageId == targetId && $0.role == .user }?.anchorId
+        var matches = vm.messages.filter { message in
+            message.role == .user && (message.historySourceIds.contains(targetId)
+                || (message.historySourceIds.isEmpty && anchor != nil && message.historyAnchorId == anchor))
+        }
+        let legacy = matches.isEmpty && anchor == nil
+        if legacy, let uuid = UUID(uuidString: targetId) {
+            matches = vm.messages.filter { $0.role == .user && $0.id == uuid }
+        }
+        guard matches.count == 1, let message = matches.first, !message.awaitingHistoryEntry,
+              let link = message.historyAnchorId,
+              let rowId = vm.agentHistory.first(where: { $0.anchorId == link && $0.role == .user })?.dbMessageId,
+              legacy || rowId == targetId,
+              message.historySourceIds.isEmpty || message.historySourceIds.contains(rowId) else { return nil }
+        return (message, rowId)
+    }
+
+    private static func canStartRerun(_ job: AgentJob) -> Bool {
+        !Task.isCancelled && job.fireInFlight && job.isEnabled && job.state == .pending
+            && !job.hasPendingFire && AgentJobRegistry.shared.job(id: job.id) === job
+    }
+
+    private static func prepareRerun(_ job: AgentJob, sessionId: String, messageId: String) async
+        -> (vm: AIChatViewModel, message: ChatMessage)? {
+        guard canStartRerun(job), let session = await ChatStore.shared.getSession(sessionId),
+              canStartRerun(job),
+              matchesBoundBot(job, session: session) else { return nil }
+        let (vm, fresh) = ViewModelCache.shared.getOrCreate(for: sessionId)
+        if case .failed = vm.kernelStatus { return nil }
+        guard !vm.isProcessing, !vm.isTruncatingForRetry else { return nil }
+        if vm.isLoadingSession {
+            for await loading in vm.$isLoadingSession.values {
+                if !loading { break }
+            }
+        } else if fresh || vm.messages.isEmpty {
+            await vm.loadSession()
+        }
+        // A cold boot can itself fail. Wait before claiming a dispatch or
+        // deleting any of the user's existing replies.
+        guard canStartRerun(job), vm.sessionId == sessionId else { return nil }
+        vm.ensureKernelBooted()
+        if vm.kernelStatus == .booting {
+            for await status in vm.$kernelStatus.values {
+                if status != .booting { break }
+            }
+        }
+        guard canStartRerun(job), vm.kernelStatus == .booted,
+              vm.sessionId == sessionId, !vm.isLoadingSession, !vm.isProcessing, !vm.isTruncatingForRetry,
+              let target = rerunMessage(in: vm, targetId: messageId) else { return nil }
+        // Upgrade a still-resolvable legacy job at the next archive write.
+        job.target = .rerun(sessionId: sessionId, messageId: target.rowId)
+        return (vm, target.message)
+    }
+
     // MARK: - Fire
 
     /// Land the prompt on the target. Returns the session the prompt went to.
@@ -338,7 +411,17 @@ enum ScheduledJobRunner {
             logger.info("[Sched] FIRE \(job.logLabel) skipped — previous delivery is still pending")
             return nil
         }
-        // Write the claim before any await or external side effect.
+        // An archived dispatch claim counts as an interrupted fire on launch.
+        // Hold the in-memory claim while resolving a rerun, then persist the
+        // dispatch claim before any retry can truncate the conversation.
+        var rerun: (vm: AIChatViewModel, message: ChatMessage)?
+        if case .rerun(let sid, let mid) = job.target {
+            rerun = await prepareRerun(job, sessionId: sid, messageId: mid)
+            guard rerun != nil else {
+                logger.warning("[Sched] rerun \(job.id.prefix(8)) not started — target unavailable or busy")
+                return nil
+            }
+        }
         job.dispatchStartedAt = Date()
         if job.origin != .tool, job.trigger != .immediate, !ScheduledJobPersistence.shared.saveNow() {
             job.dispatchStartedAt = nil
@@ -436,26 +519,18 @@ enum ScheduledJobRunner {
             return sid
 
         case .rerun(let sid, let messageId):
-            guard let targetSession = await ChatStore.shared.getSession(sid),
-                  matchesBoundBot(job, session: targetSession) else {
-                registry.recordFire(job.id, sessionId: nil, ok: false)
-                return nil
-            }
-            let (vm, fresh) = ViewModelCache.shared.getOrCreate(for: sid)
-            if fresh { await vm.loadSession() }
-            guard !vm.isProcessing, let mid = UUID(uuidString: messageId),
-                  vm.messages.contains(where: { $0.id == mid && $0.role == .user }),
-                  job.isEnabled, job.state == .pending,
-                  let index = registry.queueScheduledFire(job.id, sessionId: sid)
-            else {
-                registry.recordFire(job.id, sessionId: sid, ok: false)
-                return nil
-            }
-            vm.trackScheduledSubmission(jobId: job.id, index: index, sessionId: sid)
-            guard await vm.retryFromMessage(mid) else {
-                vm.finishScheduledExecution(phase: .failed)
-                return nil
-            }
+            guard let (vm, message) = rerun, canStartRerun(job) else { return nil }
+            let cancellation = CancellationFlag()
+            job.rerunCancellation = cancellation
+            defer { job.rerunCancellation = nil }
+            guard await vm.retryFromMessage(message.id, canCommit: {
+                !Task.isCancelled && !cancellation.isCancelled
+            }, beforeLaunch: {
+                guard canStartRerun(job), !cancellation.isCancelled, vm.kernelStatus == .booted,
+                      let index = registry.queueScheduledFire(job.id, sessionId: sid) else { return false }
+                vm.trackScheduledSubmission(jobId: job.id, index: index, sessionId: sid)
+                return true
+            }) else { return nil }
             logger.info("[Sched] FIRE \(job.logLabel) → rerun \(sid.prefix(8))/\(messageId.prefix(8))")
             return sid
 
@@ -559,7 +634,13 @@ enum ScheduledJobRunner {
 
     private static func finishIfExhausted(_ job: AgentJob) {
         if job.isEnabled, job.state == .pending, !job.hasPendingFire {
-            let failed = job.fireLog.last?.ok == false
+            // A one-shot rerun that could not start has no fire-log entry.
+            let failed: Bool
+            if case .rerun = job.target, job.firedCount == 0 {
+                failed = true
+            } else {
+                failed = job.fireLog.last?.ok == false
+            }
             AgentJobRegistry.shared.finish(job.id, state: failed ? .failed : .done,
                                            result: nil, keepIfChildRunning: true)
         }

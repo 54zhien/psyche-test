@@ -83,6 +83,7 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
         // Defensive cleanup: stop any leftover server from a previous failed attempt
         callbackServer?.stop()
         callbackServer = nil
+        let login = OAuthCredentialState.shared.beginLogin(instanceId: instanceId)
         isAuthenticating = true
         defer {
             isAuthenticating = false
@@ -131,16 +132,16 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
 
         // 6. Exchange code for token (with PKCE verifier)
         let token = try await exchangeCode(result.code, codeVerifier: pkce.verifier)
-        ProviderKeychainHelper.saveOAuthToken(token, instanceId: instanceId)
+        let identity = try ProviderKeychainHelper.saveOAuthToken(token, for: login, resetMetadata: true)
 
-        // 7. Fetch user email
-        if let email = try? await fetchUserEmail(token: token.accessToken) {
-            ProviderKeychainHelper.saveOAuthString(email, instanceId: instanceId, account: "oauth-email")
-        }
+        // 7. Fetch user email. Validate even when discovery returned no value.
+        let email = try? await fetchUserEmail(token: token.accessToken)
+        try ProviderKeychainHelper.saveOAuthMetadata(for: identity, email: email)
 
         // 8. Discover GCP project for Cloud Code Assist
-        if let projectID = try? await discoverCloudCodeProject(token: token.accessToken) {
-            ProviderKeychainHelper.saveOAuthString(projectID, instanceId: instanceId, account: "oauth-gcp-project")
+        let projectID = try? await discoverCloudCodeProject(token: token.accessToken)
+        try ProviderKeychainHelper.saveOAuthMetadata(for: identity, project: projectID)
+        if let projectID {
             logger.info("Discovered GCP project: \(projectID)")
         } else {
             logger.warning("No GCP project found — Cloud Code Assist unavailable")
@@ -151,24 +152,36 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
 
     func logout(instanceId: String) {
         logger.info("Gemini logout — clearing token (instance: \(instanceId))")
-        ProviderKeychainHelper.deleteOAuthToken(instanceId: instanceId)
-        ProviderKeychainHelper.deleteOAuthString(instanceId: instanceId, account: "oauth-email")
-        ProviderKeychainHelper.deleteOAuthString(instanceId: instanceId, account: "oauth-gcp-project")
+        ProviderKeychainHelper.deleteOAuthToken(instanceId: instanceId, clearMetadata: true)
     }
 
     func validAccessToken(instanceId: String) async throws -> String {
         guard isOAuthConfigured else {
             throw LLMError.providerError(message: AppLocalized("OAuth is not configured for this provider. Your saved settings are unchanged."))
         }
-        guard var storage = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: GeminiTokenStorage.self) else {
+        guard let context = OAuthRefreshContext<GeminiTokenStorage>.load(instanceId: instanceId) else {
             throw LLMError.invalidAPIKey(detail: "Gemini: no OAuth token found for instance \(instanceId)")
         }
 
-        let needsRefresh = storage.refreshToken != nil
-            && (storage.expireDate.map({ $0.timeIntervalSinceNow <= 0 }) ?? false)
-
-        if needsRefresh {
-            storage = try await refreshTokenGuarded(instanceId: instanceId, existingStorage: storage)
+        var storage = context.token
+        if let refreshToken = storage.refreshToken,
+           let expiry = storage.expireDate, expiry.timeIntervalSinceNow <= 0 {
+            storage = try await refreshSingleFlight.run(context) { [weak self] in
+                guard let self else { throw LLMError.cancelled }
+                logger.info("Refreshing Gemini token on-demand (instance: \(instanceId))...")
+                return try await self.performRefresh(refreshToken: refreshToken)
+            } recover: { error in
+                try OAuthRefreshCoordinator.resolveAfterRefreshFailure(
+                    providerName: "Gemini",
+                    staleRefreshToken: refreshToken,
+                    existingStorage: context.token,
+                    error: error,
+                    isFatal: { [weak self] in self?.isRefreshTokenInvalid($0) ?? false },
+                    loadCurrent: { context.token },
+                    markNeedsReauth: { ProviderKeychainHelper.markOAuthNeedsReauth(instanceId: instanceId) },
+                    log: { logger.info($0) }
+                )
+            }
         }
 
         guard let token = Optional(storage.accessToken), !token.isEmpty else {
@@ -186,41 +199,21 @@ final class GeminiOAuthManager: NSObject, ObservableObject {
         )
     }
 
-    /// [T-oauth-refresh-race] Refresh under instance-level single-flight, with a
-    /// compare-before-delete backstop on failure so a stale concurrent refresh
-    /// never wipes a token another caller just rotated. Mirrors ClaudeOAuthManager.
-    private func refreshTokenGuarded(instanceId: String, existingStorage: GeminiTokenStorage) async throws -> GeminiTokenStorage {
-        let staleRefreshToken = existingStorage.refreshToken!
-        do {
-            return try await refreshSingleFlight.run(instanceId: instanceId) { [weak self] in
-                guard let self else { throw LLMError.providerError(message: "OAuth manager deallocated") }
-                logger.info("Refreshing Gemini token on-demand (instance: \(instanceId))...")
-                let refreshed = try await self.performRefresh(refreshToken: staleRefreshToken)
-                ProviderKeychainHelper.saveOAuthToken(refreshed, instanceId: instanceId)
-                return refreshed
-            }
-        } catch {
-            return try OAuthRefreshCoordinator.resolveAfterRefreshFailure(
-                providerName: "Gemini",
-                staleRefreshToken: staleRefreshToken,
-                existingStorage: existingStorage,
-                error: error,
-                isFatal: { [weak self] in self?.isRefreshTokenInvalid($0) ?? false },
-                loadCurrent: { ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: GeminiTokenStorage.self) },
-                markNeedsReauth: { ProviderKeychainHelper.markOAuthNeedsReauth(instanceId: instanceId) },
-                log: { logger.info($0) }
-            )
-        }
-    }
-
     /// Discover GCP project if authenticated but missing project ID.
     func discoverProjectIfNeeded(instanceId: String) async {
         guard isOAuthConfigured else { return }
         guard gcpProjectID(instanceId: instanceId) == nil else { return }
-        guard let storage = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: GeminiTokenStorage.self) else { return }
+        guard let context = OAuthRefreshContext<GeminiTokenStorage>.load(instanceId: instanceId) else { return }
         logger.info("Auto-discovering GCP project (instance: \(instanceId))...")
-        if let projectID = try? await discoverCloudCodeProject(token: storage.accessToken) {
-            ProviderKeychainHelper.saveOAuthString(projectID, instanceId: instanceId, account: "oauth-gcp-project")
+        if let projectID = try? await discoverCloudCodeProject(token: context.token.accessToken) {
+            do {
+                try ProviderKeychainHelper.saveOAuthMetadata(for: context.identity, project: projectID)
+            } catch is CancellationError {
+                return
+            } catch {
+                logger.error("Failed to save discovered project: \(error)")
+                return
+            }
             logger.info("Auto-discovered GCP project: \(projectID)")
         } else {
             logger.warning("Auto-discovery failed — Cloud Code Assist unavailable")

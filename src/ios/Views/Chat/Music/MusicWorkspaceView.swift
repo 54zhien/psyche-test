@@ -462,6 +462,7 @@ private struct MusicSongBrowser: View {
     @State private var catalogSearch: Song?
     @State private var revision = UUID()
     @State private var filtering = false
+    @State private var preserveTicketReport = false
     #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
     @State private var removal: MusicSection?
     #endif
@@ -520,28 +521,19 @@ private struct MusicSongBrowser: View {
             }.padding(16)
         }
         .scrollDismissesKeyboard(.interactively)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button { load() } label: { Image(systemName: "arrow.clockwise") }
-                    .accessibilityLabel(AppLocalized("Refresh")).disabled(state.busy)
-            }
+        .refreshable {
+            guard !state.busy, !ticket.committing else { return }
+            preserveTicketReport = false
+            load()
         }
         .safeAreaInset(edge: .bottom) {
             if !selected.isEmpty && !filtering {
-                VStack(spacing: 0) {
-                    #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
-                    Menu {
-                        Button(MusicSection.keepPlaylists.title) { removal = .keepPlaylists }
-                        Button(MusicSection.rebuildPlaylists.title, role: .destructive) { removal = .rebuildPlaylists }
-                        Button(MusicSection.deviceSongs.title, role: .destructive) { removal = .deviceSongs }
-                    } label: {
-                        Label(AppLocalized("Review removal"), systemImage: "minus.circle")
-                            .frame(minHeight: 44)
-                    }.disabled(state.busy)
-                    #endif
-                    LibraryAction(title: String(format: AppLocalized("Add %ld to playlist"), selected.count),
-                                  symbol: "text.badge.plus", enabled: !state.busy) { adding = true }
-                }
+                #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
+                selectionBar
+                #else
+                LibraryAction(title: String(format: AppLocalized("Add %ld to playlist"), selected.count),
+                              symbol: "text.badge.plus", enabled: !state.busy) { adding = true }
+                #endif
             }
         }
         .sheet(isPresented: $adding) { MusicPlaylistTargetView(ticket: ticket, songs: selection) }
@@ -557,14 +549,20 @@ private struct MusicSongBrowser: View {
         }
         #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
         .sheet(isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
-               onDismiss: { if !ticket.committing { load() } }) {
+               onDismiss: {
+                   guard !ticket.committing else { return }
+                   preserveTicketReport = true
+                   load()
+               }) {
             if let removal {
+                let selection = self.selection
                 NavigationStack {
                     LocalMusicReviewView(ticket: ticket, section: removal, query: "",
-                                         candidates: Set(selection.map(LocalMusicCandidate.init)))
+                                         candidates: Set(selection.map(LocalMusicCandidate.init)),
+                                         requestedCount: selection.count)
                         .toolbar {
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button(AppLocalized("Done")) { self.removal = nil }.disabled(ticket.committing)
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button(AppLocalized("Close")) { self.removal = nil }.disabled(ticket.committing)
                             }
                         }
                 }.psycheEditorPresentation().interactiveDismissDisabled(ticket.committing)
@@ -573,9 +571,44 @@ private struct MusicSongBrowser: View {
         #endif
         .musicReviewPage(category?.name ?? page.title, state: state, ticket: ticket)
         .onAppear { if index == nil && !state.busy { load() } }
-        .onChange(of: query) { _ in selected = []; expanded = []; revision = UUID() }
+        .onChange(of: query) { _ in
+            preserveTicketReport = false
+            selected = []
+            expanded = []
+            revision = UUID()
+        }
         .task(id: revision) { await filter() }
     }
+
+    #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
+    private var selectionBar: some View {
+        HStack(spacing: 10) {
+            Button { adding = true } label: {
+                Label(String(format: AppLocalized("Add to playlist (%ld)"), selected.count), systemImage: "text.badge.plus")
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .floatingGlassControl(in: Capsule(), style: .selected)
+            }
+            Menu {
+                Button(MusicSection.deviceSongs.title, role: .destructive) { removal = .deviceSongs }
+                Button(MusicSection.keepPlaylists.title) { removal = .keepPlaylists }
+                Button(MusicSection.rebuildPlaylists.title, role: .destructive) { removal = .rebuildPlaylists }
+            } label: {
+                Label(AppLocalized("Remove…"), systemImage: "trash")
+                    .foregroundStyle(PsycheColors.destructiveLabel)
+                    .padding(.horizontal, 18)
+                    .frame(minHeight: 46)
+                    .background(PsycheColors.destructiveLabel.opacity(0.1), in: Capsule())
+                    .contentShape(Capsule())
+            }
+        }
+        .font(.subheadline.weight(.semibold))
+        .buttonStyle(.plain)
+        .disabled(state.busy || ticket.committing)
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .background(.thinMaterial)
+    }
+    #endif
 
     private func groupHeader(_ group: MusicSongGroup) -> some View {
         let open = expanded.contains(group.id)
@@ -611,32 +644,39 @@ private struct MusicSongBrowser: View {
     }
 
     private func songRow(_ song: Song) -> some View {
-        HStack(spacing: 6) {
+        let isSelected = selected.contains(song.id)
+        return HStack(spacing: 0) {
             Button {
                 if !selected.insert(song.id).inserted { selected.remove(song.id) }
             } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    MusicNavigationRow(title: song.title, icon: "music.note",
-                                       detail: [song.artistName, song.albumTitle].compactMap { $0 }.joined(separator: " · "),
-                                       artwork: song.artwork, selection: selected.contains(song.id))
-                    HStack {
-                        if let value = song.duration, let seconds = Int(exactly: value.rounded()) {
-                            Text(String(format: "%d:%02d", seconds / 60, seconds % 60))
+                HStack(spacing: 10) {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.title2)
+                        .foregroundStyle(isSelected ? PsycheColors.messageHighlight : Color(uiColor: .tertiaryLabel))
+                        .accessibilityHidden(true)
+                    Group {
+                        if let artwork = song.artwork {
+                            ArtworkImage(artwork, width: 52, height: 52)
+                        } else {
+                            Image(systemName: "music.note").foregroundStyle(.secondary)
+                                .frame(width: 52, height: 52).background(PsycheSettingsPalette.recess)
                         }
-                        if let count = song.playCount {
-                            Text(String(format: AppLocalized("%ld plays"), count))
-                        }
-                        if page == .recent, let date = song.libraryAddedDate { Text(date, style: .date) }
-                        if page == .recentlyPlayed, let date = song.lastPlayedDate { Text(date, style: .relative) }
-                    }.font(.caption).foregroundStyle(.secondary).monospacedDigit().padding(.leading, 56)
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .accessibilityHidden(true)
+                    songDetails(song)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
             Button {
                 state.run(ticket) { try await MusicLibraryService.play([song]) }
             } label: {
-                Image(systemName: "play.fill").frame(width: 44, height: 44)
-                    .floatingGlassControl(in: Circle())
-            }.accessibilityLabel(AppLocalized("Play")).disabled(state.busy || song.playParameters == nil)
+                Image(systemName: "play.fill").font(.subheadline)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel(AppLocalized("Play")).disabled(state.busy || song.playParameters == nil)
             Menu {
                 if song.playParameters != nil {
                     Button { enqueue(song, next: true) } label: {
@@ -654,9 +694,25 @@ private struct MusicSongBrowser: View {
                     Label(MusicSection.catalog.title, systemImage: "magnifyingglass")
                 }
             } label: {
-                Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Circle())
-            }.disabled(state.busy).accessibilityLabel(AppLocalized("Song options"))
+                Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).disabled(state.busy).accessibilityLabel(AppLocalized("Song options"))
         }.padding(.vertical, 2)
+    }
+
+    private func songDetails(_ song: Song) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(song.title).font(.body.weight(.medium))
+            Text([song.artistName, song.albumTitle].compactMap { $0 }.joined(separator: " · "))
+                .font(.subheadline).foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                if let value = song.duration, let seconds = Int(exactly: value.rounded()) {
+                    Text(String(format: "%d:%02d", seconds / 60, seconds % 60))
+                }
+                if let count = song.playCount { Text(String(format: AppLocalized("%ld plays"), count)) }
+                if page == .recent, let date = song.libraryAddedDate { Text(date, style: .date) }
+                if page == .recentlyPlayed, let date = song.lastPlayedDate { Text(date, style: .relative) }
+            }.font(.caption).foregroundStyle(.tertiary).monospacedDigit()
+        }.lineLimit(1)
     }
 
     private func enqueue(_ song: Song, next: Bool) {
@@ -694,6 +750,7 @@ private struct MusicSongBrowser: View {
             guard revision == current else { return }
             groups = value
             if page == .duplicates || page == .versions { expanded = Set(value.prefix(4).map(\.id)) }
+            guard !preserveTicketReport else { return }
             let total = value.reduce(0) { $0 + $1.songs.count }
             if page == .reviewInMusic {
                 ticket.musicSummary("Found \(total) matches for manual review. No deletion performed or verified.")

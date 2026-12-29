@@ -41,11 +41,23 @@ enum BackupRestoreJournal {
         supportDir.appendingPathComponent("rollback-\(runId)", isDirectory: true)
     }
 
-    /// Every rollback staging directory currently on disk.
-    static func allStagingRoots() -> [URL] {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: supportDir.path)) ?? []
-        return names.filter { $0.hasPrefix("rollback") }
-            .map { supportDir.appendingPathComponent($0, isDirectory: true) }
+    private static let pendingName = ".staging"
+    private static let committedPrefix = "snapshot-"
+    static let providerSnapshotName = "providers-provider-config.json"
+
+    /// Each category is prepared before importCategory can touch its live
+    /// data. Publish the payload and target together by a same-parent rename.
+    /// A crash even after writing .live-path but before the move is harmless.
+    static func commitSnapshot(of live: URL, named name: String, in root: URL) throws -> URL {
+        let fm = FileManager.default
+        let pending = root.appendingPathComponent(pendingName, isDirectory: true)
+        let committed = root.appendingPathComponent(committedPrefix + name, isDirectory: true)
+        try fm.createDirectory(at: pending, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: pending) }
+        try fm.copyItem(at: live, to: pending.appendingPathComponent("payload"))
+        try Data(live.path.utf8).write(to: pending.appendingPathComponent(".live-path"), options: .atomic)
+        try fm.moveItem(at: pending, to: committed)
+        return committed.appendingPathComponent("payload")
     }
 
     struct Marker: Codable {
@@ -77,8 +89,30 @@ enum BackupRestoreJournal {
     ///
     /// Scoped to `runId` so a concurrent restore's staging survives (I3).
     static func finish(runId: String) {
-        try? FileManager.default.removeItem(at: stagingRoot(runId: runId))
-        try? FileManager.default.removeItem(at: markerURL)
+        finish(roots: [stagingRoot(runId: runId)])
+    }
+
+    /// Unlinking the marker commits completion. Until that succeeds every
+    /// published snapshot must remain available for another launch.
+    private static func finish(roots: [URL]) {
+        do {
+            try FileManager.default.removeItem(at: markerURL)
+        } catch {
+            logger.error("[Restore] kept snapshots after marker removal failed: \(error.localizedDescription)")
+            return
+        }
+        discardCompletedRoots(roots)
+    }
+
+    private static func discardCompletedRoots(_ roots: [URL]) {
+        let fm = FileManager.default
+        for root in roots {
+            do {
+                try fm.removeItem(at: root)
+            } catch {
+                logger.warning("[Restore] will retry snapshot cleanup at launch: \(error.localizedDescription)")
+            }
+        }
     }
 
     /// A restore that never completed, if any.
@@ -99,26 +133,22 @@ enum BackupRestoreJournal {
     /// corruption, and re-running the same restore converges.
     @discardableResult
     static func reconcileAtLaunch() -> Marker? {
+        let fm = FileManager.default
+        // Confirm absence by listing the journal. A failed read or decode of
+        // an existing marker must never discard the only rollback copy.
+        guard let contents = try? fm.contentsOfDirectory(atPath: supportDir.path) else { return nil }
+        let roots = contents.filter { $0 == "rollback" || $0.hasPrefix("rollback-") }
+            .map { supportDir.appendingPathComponent($0, isDirectory: true) }
+        guard contents.contains(markerURL.lastPathComponent) else {
+            discardCompletedRoots(roots)
+            return nil
+        }
         guard let marker = interrupted() else {
-            // No marker, but staging can still be here: a restore that died
-            // before writing the marker, or after clearing it, leaves rollback
-            // directories nothing will ever look at again. They hold full
-            // copies of the categories being replaced, so for shared files or
-            // chats that is the entire directory — silently, for good.
-            //
-            // Safe to delete precisely BECAUSE there is no marker: the marker
-            // is what says a restore is mid-flight and its snapshots are still
-            // needed. Without one there is nothing to roll back to.
-            // An unreadable marker must not cause the only recovery copies
-            // to be deleted. Leave orphaned staging for manual recovery.
-            if !allStagingRoots().isEmpty {
-                logger.warning("[Restore] retained rollback staging without a readable marker")
-            }
+            logger.warning("[Restore] retained rollback staging with an unreadable marker")
             return nil
         }
         logger.error("[Restore] previous restore did NOT complete: backupId=\(marker.backupId) startedAt=\(marker.startedAt) categories=\(marker.categories.joined(separator: ","))")
 
-        let fm = FileManager.default
         var restored = 0
         var complete = true
         let directoryTargets: [String: URL] = {
@@ -132,7 +162,7 @@ enum BackupRestoreJournal {
                 ("\($0.0.rawValue)-\($0.1.lastPathComponent)", $0.1)
             })
         }()
-        for root in allStagingRoots() {
+        for root in roots {
             guard let names = try? fm.contentsOfDirectory(atPath: root.path) else {
                 complete = false
                 continue
@@ -140,24 +170,52 @@ enum BackupRestoreJournal {
             for name in names {
                 let saved = root.appendingPathComponent(name)
                 do {
-                    if name == "providers-provider-config.json" + fileSnapshotSidecarSuffix {
+                    if name == pendingName {
+                        // Never replay a partial copy, even if its metadata exists.
+                        try fm.removeItem(at: saved)
+                        continue
+                    }
+                    if name.hasPrefix(committedPrefix) {
+                        let target = String(name.dropFirst(committedPrefix.count))
+                        let path = try String(contentsOf: saved.appendingPathComponent(".live-path"), encoding: .utf8)
+                        let payload = saved.appendingPathComponent("payload")
+                        if target == providerSnapshotName {
+                            let live = ProviderConfigStore.configFileURLForBackup
+                            guard path == live.path else { throw CocoaError(.fileReadCorruptFile) }
+                            try restoreSnapshotFile(payload, to: live)
+                        } else {
+                            guard let live = directoryTargets[target], path == live.path,
+                                  try payload.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+                            else { throw CocoaError(.fileReadCorruptFile) }
+                            try restoreMissingFiles(directory: payload, onto: live)
+                        }
+                        restored += 1
+                    } else if name == providerSnapshotName + fileSnapshotSidecarSuffix {
+                        // Legacy snapshots predate the atomic directory envelope.
                         let live = ProviderConfigStore.configFileURLForBackup
                         let path = try String(contentsOf: saved, encoding: .utf8)
                         guard path == live.path else { throw CocoaError(.fileReadCorruptFile) }
-                        try restoreSnapshotFile(root.appendingPathComponent("providers-provider-config.json"), to: live)
+                        try restoreSnapshotFile(root.appendingPathComponent(providerSnapshotName), to: live)
                         restored += 1
                     } else if name.hasSuffix(fileSnapshotSidecarSuffix) {
                         throw CocoaError(.fileReadCorruptFile)
-                    } else if name == "providers-provider-config.json" {
+                    } else if name == providerSnapshotName {
                         // The sidecar handles this file.
                         continue
                     } else {
                         guard let live = directoryTargets[name] else {
                             throw CocoaError(.fileReadCorruptFile)
                         }
+                        // The legacy copier wrote this file last, before import.
+                        // Confirm absence by listing the directory: an unreadable
+                        // marker or a damaged committed snapshot must fail closed.
+                        guard try fm.contentsOfDirectory(atPath: saved.path).contains(".live-path") else {
+                            logger.info("[Restore] discarded unfinished legacy copy \(name)")
+                            continue
+                        }
                         let path = try String(contentsOf: saved.appendingPathComponent(".live-path"), encoding: .utf8)
                         guard path == live.path else { throw CocoaError(.fileReadCorruptFile) }
-                        try restoreMissingFiles(directory: saved, onto: live)
+                        try restoreMissingFiles(directory: saved, onto: live, legacyMetadata: true)
                         restored += 1
                     }
                 } catch {
@@ -166,10 +224,7 @@ enum BackupRestoreJournal {
                 }
             }
         }
-        if complete {
-            for root in allStagingRoots() { try? fm.removeItem(at: root) }
-            try? fm.removeItem(at: markerURL)
-        }
+        if complete { finish(roots: roots) }
         logger.info("[Restore] launch reconcile: restored \(restored) snapshot(s), complete=\(complete)")
         return marker
     }
@@ -193,11 +248,15 @@ enum BackupRestoreJournal {
 
     /// Restore only missing files. A user or a background task may have
     /// changed the live tree since the snapshot was taken.
-    static func restoreMissingFiles(directory saved: URL, onto live: URL) throws {
+    static func restoreMissingFiles(directory saved: URL, onto live: URL,
+                                    legacyMetadata: Bool = false) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: live, withIntermediateDirectories: true)
+        var walkError: Error?
         guard let entries = fm.enumerator(at: saved,
-                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return }
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                errorHandler: { _, error in walkError = error; return false })
+        else { throw CocoaError(.fileReadUnknown) }
         let prefix = saved.standardizedFileURL.path + "/"
         for case let entry as URL in entries {
             let values = try entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
@@ -207,7 +266,7 @@ enum BackupRestoreJournal {
             }
             guard entry.standardizedFileURL.path.hasPrefix(prefix) else { continue }
             let relative = String(entry.standardizedFileURL.path.dropFirst(prefix.count))
-            guard relative != ".live-path" else { continue }
+            if legacyMetadata && relative == ".live-path" { continue }
             let destination = live.appendingPathComponent(relative)
             let rootPath = live.resolvingSymlinksInPath().standardizedFileURL.path
             let destinationPath = destination.resolvingSymlinksInPath().standardizedFileURL.path
@@ -219,6 +278,7 @@ enum BackupRestoreJournal {
                 try fm.copyItem(at: entry, to: destination)
             }
         }
+        if let walkError { throw walkError }
     }
 
     /// Replace `live` with `saved` without a window where neither exists.

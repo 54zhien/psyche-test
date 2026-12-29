@@ -2,6 +2,22 @@ import Foundation
 
 private let logger = AppLogger(category: "Backup")
 
+/// Login material stays on this device, even in encrypted backups. The bot
+/// exporter walks from the individual bot root, before adding the package prefix.
+enum BrowserArtifactPolicy {
+    static func isPrivate(relativePath: String, category: BackupCategory) -> Bool {
+        let parts = relativePath.split(separator: "/")
+        if category == .bots, parts.first?.lowercased() == "browser" { return true }
+        if parts.count >= 3, parts[0].lowercased() == "bots",
+           parts[2].lowercased() == "browser" { return true }
+        return parts.contains { part in
+            let name = part.lowercased()
+            return name == "browsercookiebackup" || name == "browsercookiebackup.json" ||
+                (name.hasPrefix("env_cookies_") && name.hasSuffix(".sh"))
+        }
+    }
+}
+
 /// Walks a directory tree into the package: content into the blob store,
 /// structure into `files.index.jsonl`.
 ///
@@ -55,21 +71,6 @@ struct BackupFileTreeExporter {
         if rel.hasSuffix("." + BackupFormat.fileExtension) { return true }
         let first = rel.split(separator: "/").first.map(String.init)
         return first == BackupDelivery.backupsDirectoryName
-    }
-
-    /// Browser-generated cookie exports and browser state contain login
-    /// material. They are outside the explicitly supported credential backup
-    /// scope, even when the user encrypts a package.
-    private func isPrivateBrowserArtifact(relativePath rel: String, category: BackupCategory) -> Bool {
-        let parts = rel.split(separator: "/").map(String.init)
-        if category == .bots, parts.count >= 2, parts[1].lowercased() == "browser" {
-            return true
-        }
-        return parts.contains { part in
-            let name = part.lowercased()
-            return name == "browsercookiebackup" ||
-                (name.hasPrefix("env_cookies_") && name.hasSuffix(".sh"))
-        }
     }
 
     /// [review S9] Outcome of trying to materialise an iCloud/FileProvider
@@ -194,7 +195,7 @@ struct BackupFileTreeExporter {
             // inside packages without bound. Keeping the guard means a future
             // change that puts something back under a scanned root cannot
             // silently reintroduce that.
-            if isPrivateBrowserArtifact(relativePath: rel, category: category) {
+            if BrowserArtifactPolicy.isPrivate(relativePath: rel, category: category) {
                 if values?.isDirectory == true { enumerator.skipDescendants() }
                 result.filesSkipped += 1
                 continue

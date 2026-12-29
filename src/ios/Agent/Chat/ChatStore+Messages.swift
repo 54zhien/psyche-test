@@ -32,12 +32,13 @@ extension ChatStore {
     @discardableResult
     func appendMessages(_ messages: [RawMessage], replacingTail: [String] = []) -> Bool {
         guard !messages.isEmpty else { return true }
-        // Drop assistant messages that carry no content the model could echo back —
-        // a stream that aborts before producing any text or tool_use leaves an
-        // assistant row with empty parts. On the next turn DeepSeek/OpenAI-compat
-        // servers reject that history with `400 content or tool_calls must be set`.
+        // A pre-token failure needs a durable row for the UI. The request
+        // builder omits these carriers, including after the error is cleared.
         let messages = messages.filter { msg in
             guard msg.role == .assistant else { return true }
+            if msg.parts.isEmpty {
+                return msg.errorInfo?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            }
             return msg.parts.contains { part in
                 switch part {
                 case .text(let s): return !s.isEmpty
@@ -180,8 +181,9 @@ extension ChatStore {
 
     /// Validate the selected user row and the entire suffix under the same lock.
     func truncateForRetry(sessionId: String, expectedTail: [String],
-                          replacement: (original: [ContentPart], updated: [ContentPart])? = nil) -> Bool {
-        guard let target = expectedTail.first, let db,
+                          replacement: (original: [ContentPart], updated: [ContentPart])? = nil,
+                          canCommit: (@Sendable () -> Bool)? = nil) -> Bool {
+        guard canCommit?() != false, let target = expectedTail.first, let db,
               sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else { return false }
         var committed = false
         defer { if !committed { sqlite3_exec(db, "ROLLBACK", nil, nil, nil) } }
@@ -211,8 +213,9 @@ extension ChatStore {
             guard sqlite3_step(update) == SQLITE_DONE, sqlite3_changes(db) == 1 else { return false }
             markDirty(recordType: "Message", recordId: target)
         }
-        guard removeVerifiedTail(sessionId: sessionId, ids: expectedTail, keepFirst: true),
+        guard removeVerifiedTail(sessionId: sessionId, ids: expectedTail, keeping: 1),
               touchSession(sessionId),
+              canCommit?() != false,
               sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else { return false }
         committed = true
         pendingSyncSessionIds.insert(sessionId)
@@ -220,9 +223,81 @@ extension ChatStore {
         return true
     }
 
+    /// Split one stored assistant/result pair in place. The in-memory parts
+    /// may be offloaded and don't contain snapshot/status or thought signatures.
+    func truncateForToolRetry(sessionId: String, cut: ToolRerunCut)
+        -> (count: Int, maxSortOrder: Int, savedParts: [String: [ContentPart]])? {
+        guard let id = cut.expectedTail.first, let db,
+              sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else { return nil }
+        var committed = false
+        defer { if !committed { sqlite3_exec(db, "ROLLBACK", nil, nil, nil) } }
+
+        var savedParts: [String: [ContentPart]] = [:]
+        func rewrite(_ rowID: String, parts: [ContentPart]) -> Bool {
+            let sql = """
+                UPDATE messages SET parts_json = ?, updated_at = ?, part_flags = ?, error_info = NULL
+                WHERE id = ? AND session_id = ?
+                """
+            var stmt: OpaquePointer?
+            defer { sqlite3_finalize(stmt) }
+            guard !parts.isEmpty, let data = try? JSONEncoder().encode(parts),
+                  sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK,
+                  Self.bindJSON(data, to: stmt, at: 1) == SQLITE_OK else { return false }
+            sqlite3_bind_double(stmt, 2, Date().timeIntervalSince1970)
+            sqlite3_bind_int64(stmt, 3, Int64(Self.partFlags(for: parts)))
+            bindText(stmt, index: 4, value: rowID)
+            bindText(stmt, index: 5, value: sessionId)
+            guard sqlite3_step(stmt) == SQLITE_DONE, sqlite3_changes(db) == 1 else { return false }
+            savedParts[rowID] = parts
+            markDirty(recordType: "Message", recordId: rowID)
+            return true
+        }
+
+        // Validate the entire retained bubble before the first UPDATE. Only
+        // the target pair is rewritten. Earlier rounds are read-only here.
+        var assistantRow: RawMessage?
+        var resultRow: RawMessage?
+        let resultID = cut.expectedTail.dropFirst().first
+        for (rowID, parts) in cut.expectedParts {
+            guard let row = loadSingleMessage(id: rowID), row.sessionId == sessionId,
+                  row.parts == parts else { return nil }
+            if rowID == id { assistantRow = row }
+            if rowID == resultID { resultRow = row }
+        }
+        guard let assistant = assistantRow, assistant.role == .assistant,
+              let split = assistant.parts.firstIndex(where: StoredToolPart.use(cut.targetID).matches)
+        else { return nil }
+        let prefix = Array(assistant.parts[..<split])
+        let storedUses = prefix.compactMap { part -> String? in
+            guard case .toolUse(let use) = part else { return nil }
+            return use.toolUseId
+        }
+        guard storedUses == cut.useIDs, prefix.isEmpty == cut.kept.isEmpty,
+              prefix.isEmpty || rewrite(id, parts: prefix) else { return nil }
+
+        if !cut.resultIDs.isEmpty {
+            guard let results = resultRow, results.role == .user else { return nil }
+            var remaining = cut.resultIDs
+            let parts = results.parts.filter { part in
+                guard case .toolResult(let result) = part else { return false }
+                return remaining.remove(result.toolUseId) != nil
+            }
+            guard remaining.isEmpty, rewrite(results.id, parts: parts) else { return nil }
+        }
+        guard removeVerifiedTail(sessionId: sessionId, ids: cut.expectedTail, keeping: cut.kept.count),
+              touchSession(sessionId) else { return nil }
+        markDirty(recordType: "Session", recordId: sessionId)
+        guard sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else { return nil }
+        committed = true
+        pendingSyncSessionIds.insert(sessionId)
+        invalidateSessionListCache(sessionId: sessionId)
+        let stats = sessionWriteStats(sessionId: sessionId)
+        return (stats.count, stats.maxSortOrder, savedParts)
+    }
+
     /// Never truncate by a stale UI offset. Compare every persisted identity
     /// under the same write transaction as the replacement message.
-    private func removeVerifiedTail(sessionId: String, ids: [String], keepFirst: Bool = false) -> Bool {
+    private func removeVerifiedTail(sessionId: String, ids: [String], keeping: Int = 0) -> Bool {
         let query = """
             SELECT id FROM messages WHERE session_id = ?
             ORDER BY sort_order DESC, created_at DESC, id DESC LIMIT ?
@@ -240,7 +315,7 @@ extension ChatStore {
         let sql = "DELETE FROM messages WHERE session_id = ? AND id = ?"
         guard sqlite3_prepare_v2(db, sql, -1, &delete, nil) == SQLITE_OK else { return false }
         defer { sqlite3_finalize(delete) }
-        for id in ids.dropFirst(keepFirst ? 1 : 0) {
+        for id in ids.dropFirst(keeping) {
             sqlite3_reset(delete)
             bindText(delete, index: 1, value: sessionId)
             bindText(delete, index: 2, value: id)
@@ -349,11 +424,12 @@ extension ChatStore {
         return results
     }
 
-    /// The API cache only needs the latest non-bridge answer. Step backwards
-    /// on the role index, skipping protocol messages without loading history.
-    func latestBotReply(sessionId: String) -> String? {
+    /// The tail must itself be a final answer. For recovery, walk backwards
+    /// through tool exchanges in the same SQLite snapshot to the issuing API
+    /// prompt. Never skip a later user turn, an error or an ambiguous sort tie.
+    func latestBotReply(sessionId: String, deliveryId: String? = nil, after interruption: Date? = nil) -> String? {
         let sql = """
-            SELECT parts_json FROM messages WHERE session_id = ? AND role = 'assistant'
+            SELECT role, parts_json, sort_order, error_info, created_at FROM messages WHERE session_id = ?
             ORDER BY sort_order DESC, created_at DESC, id DESC
             """
         var stmt: OpaquePointer?
@@ -361,15 +437,52 @@ extension ChatStore {
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
         bindText(stmt, index: 1, value: sessionId)
         let decoder = JSONDecoder()
+        guard sqlite3_step(stmt) == SQLITE_ROW, Self.colText(stmt, 0) == "assistant",
+              sqlite3_column_type(stmt, 3) == SQLITE_NULL,
+              let parts = Self.decodeJSONColumn([ContentPart].self, from: stmt, at: 1, using: decoder) else { return nil }
+        // Compare the actual tail, never search back past a newer bad row.
+        if let interruption, sqlite3_column_double(stmt, 4) <= interruption.timeIntervalSince1970 { return nil }
+        var reply = ""
+        for part in parts {
+            guard case .text(let text) = part,
+                  !RawMessage.isInternalBridgeText(text), !RawMessage.isBotHandoffAckText(text),
+                  !text.contains("<system-reminder>The user stopped this response.") else { return nil }
+            reply += text
+        }
+        guard !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard let deliveryId else { return reply } // Untracked UI session.
+        guard !deliveryId.isEmpty else { return nil }
+
+        var order = sqlite3_column_int64(stmt, 2)
+        var awaitingToolUse = false
         while sqlite3_step(stmt) == SQLITE_ROW {
-            guard let parts = Self.decodeJSONColumn([ContentPart].self, from: stmt, at: 0, using: decoder) else { return nil }
-            if parts.count == 1, case .text(let text) = parts[0],
-               RawMessage.isInternalBridgeText(text) || RawMessage.isBotHandoffAckText(text) { continue }
-            let text = parts.compactMap { part -> String? in
-                if case .text(let value) = part { return value }
-                return nil
-            }.joined()
-            return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+            let previous = sqlite3_column_int64(stmt, 2)
+            guard previous < order, sqlite3_column_type(stmt, 3) == SQLITE_NULL,
+                  let row = Self.decodeJSONColumn([ContentPart].self, from: stmt, at: 1, using: decoder),
+                  !row.isEmpty else { return nil }
+            order = previous
+            if awaitingToolUse {
+                guard Self.colText(stmt, 0) == "assistant",
+                      row.contains(where: { if case .toolUse = $0 { return true }; return false }) else { return nil }
+                awaitingToolUse = false
+                continue
+            }
+            guard Self.colText(stmt, 0) == "user" else { return nil }
+            if row.allSatisfy({ if case .toolResult = $0 { return true }; return false }) {
+                awaitingToolUse = true
+                continue
+            }
+            // Only match the router-generated header. A queue batch carrying
+            // multiple API prompts cannot prove a single delivery's answer.
+            let headers = row.compactMap { part -> Substring? in
+                guard case .text(let text) = part, text.hasSuffix(BotAPIPrompt.closeTag),
+                      let tag = text.range(of: "\n\(BotAPIPrompt.openTag)\n") else { return nil }
+                return text[..<tag.lowerBound].split(separator: "\n").last
+            }
+            guard headers.count == 1, headers[0].hasPrefix("Message (\(deliveryId), received ") else { return nil }
+            let next = sqlite3_step(stmt)
+            guard next == SQLITE_DONE || (next == SQLITE_ROW && sqlite3_column_int64(stmt, 2) < order) else { return nil }
+            return reply
         }
         return nil
     }
@@ -791,13 +904,7 @@ extension ChatStore {
         sqlite3_finalize(stmt)
     }
 
-    /// [T-ios-rerun-from-tool-block-position] Rewrite a single message row's
-    /// parts in place. Used by retryFromToolBlock's sub-message cut: when the
-    /// re-run anchor is a tool_use that is NOT the first block of its assistant
-    /// turn, we keep the earlier blocks and must persist the trimmed parts back
-    /// to that exact row (deleteMessagesAfter only drops whole rows after the
-    /// boundary; it does not rewrite a kept row). Mirrors appendMessage's
-    /// parts_json encoding.
+    /// Rewrite a single row outside of a tail replacement.
     func updateMessageParts(messageId: String, parts: [ContentPart]) {
         // PER-SESSION: the row's session is resolved here once and reused by
         // the preview recompute at the end. This runs on every assistant-turn

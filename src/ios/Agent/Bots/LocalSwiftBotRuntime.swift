@@ -170,42 +170,18 @@ final class LocalSwiftBotRuntime: BotRuntime {
         }
         continuation.yield(.started(turnId: turnId))
 
-        // `.queued` means the session was already busy with an EARLIER turn;
-        // the first `isProcessing == false` would settle on that turn, not
-        // ours. This helper waits for both the queue hand-off and the idle
-        // state (Combine over $isProcessing + $promptQueue), which is the
-        // completion rule this stream promises.
-        let queuedPromptId = vm.lastQueuedProgrammaticPromptId(for: outcome)
-        let finished = await vm.awaitProgrammaticTurn(queuedPromptId: queuedPromptId)
-
-        guard finished, !Task.isCancelled else {
-            continuation.yield(.cancelled)
+        // Pin the exact user bubble synchronously. Its history anchor is set
+        // only when the send or queue drain actually admits this prompt.
+        let queuedID = vm.lastQueuedProgrammaticPromptId(for: outcome)
+        guard let prompt = vm.messages.last, prompt.role == .user,
+              prompt.queuedPromptId == queuedID, outcome != .queued || queuedID != nil,
+              prompt.content == request.prompt.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            continuation.yield(.failed("Could not identify the Bot prompt."))
             continuation.finish()
             return
         }
-
-        // The assistant turn this submit produced is the last assistant message
-        // appended after the baseline. Its visible answer is the concatenation
-        // of `.text` blocks (tool / thinking blocks are not part of the reply).
-        // Internal role-alternation bridges are assistant-role rows too, and
-        // their text is prompt plumbing — never hand it back as the answer
-        // (same guard as SendPromptIntent.extractResponseText).
-        let lastAssistant = vm.messages
-            .dropFirst(baselineCount)
-            .last(where: { $0.role == .assistant && !$0.isInternalBridge })
-        let finalText = (lastAssistant?.blocks ?? [])
-            .filter { $0.kind == .text }
-            .map(\.content)
-            .joined()
-
-        let errorText = (lastAssistant?.error ?? vm.errorMessage ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !errorText.isEmpty && (lastAssistant?.error != nil ||
-            finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
-            continuation.yield(.failed(errorText))
-        } else {
-            continuation.yield(.completed(finalText: finalText))
-        }
+        let result = await vm.awaitBotPrompt(prompt)
+        continuation.yield(result)
         continuation.finish()
     }
 
@@ -261,7 +237,8 @@ extension AIChatViewModel {
             outcome = .failed(error)
         } else if !interrupted, let assistant {
             let text = assistant.blocks.filter { $0.kind == .text }.map(\.content).joined()
-            outcome = .completed(finalText: text)
+            outcome = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? .failed("Bot turn ended without a response.") : .completed(finalText: text)
         } else {
             outcome = .failed("Bot turn ended without a response.")
         }

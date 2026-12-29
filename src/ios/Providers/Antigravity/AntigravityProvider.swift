@@ -166,18 +166,12 @@ final class AntigravityProvider: LLMProvider {
                 do {
                     for try await line in bytes.lines {
                         guard !Task.isCancelled else { break }
-                        guard line.hasPrefix("data: ") else { continue }
-
-                        let jsonStr = String(line.dropFirst(6))
-                        guard let jsonData = jsonStr.data(using: .utf8),
-                              let json = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else { continue }
-
-                        let events = self.parseStreamChunk(json)
+                        guard let json = try GeminiProvider.streamPayload(line) else { continue }
+                        let events = GeminiProvider.parseStreamChunk(self.unwrapResponse(json))
                         for event in events {
                             continuation.yield(event)
                         }
                     }
-                    continuation.yield(.done)
                     continuation.finish()
                 } catch {
                     if !Task.isCancelled {
@@ -422,52 +416,6 @@ final class AntigravityProvider: LLMProvider {
         let effective = unwrapResponse(json)
         guard let usage = effective["usageMetadata"] as? [String: Any] else { return nil }
         return GeminiProvider.parseUsageMetadata(usage)
-    }
-
-    private func parseStreamChunk(_ json: [String: Any]) -> [GeminiStreamEvent] {
-        var events: [GeminiStreamEvent] = []
-        let effective = unwrapResponse(json)
-        // [T-agent-model-identity] The served model, as the API names it.
-        if let mv = effective["modelVersion"] as? String, !mv.isEmpty {
-            events.append(.responseModel(mv))
-        }
-
-        guard let candidates = effective["candidates"] as? [[String: Any]],
-              let first = candidates.first,
-              let content = first["content"] as? [String: Any],
-              let parts = content["parts"] as? [[String: Any]] else {
-            if let usage = extractUsage(json) {
-                events.append(.usage(usage))
-            }
-            return events
-        }
-
-        for part in parts {
-            if let text = part["text"] as? String, !text.isEmpty {
-                let isThought = part["thought"] as? Bool ?? false
-                events.append(isThought ? .thinkingDelta(text) : .textDelta(text))
-            }
-            if let fc = part["functionCall"] as? [String: Any],
-               let name = fc["name"] as? String {
-                let args = fc["args"] as? [String: Any] ?? [:]
-                let thoughtSig = part["thoughtSignature"] as? String
-                events.append(.functionCall(name: name, args: args, thoughtSignature: thoughtSig))
-            }
-        }
-
-        if let finishReason = first["finishReason"] as? String {
-            if finishReason == "STOP" {
-                events.append(.finishReason("end_turn"))
-            } else if finishReason == "MAX_TOKENS" {
-                events.append(.finishReason("max_tokens"))
-            }
-        }
-
-        if let usage = extractUsage(json) {
-            events.append(.usage(usage))
-        }
-
-        return events
     }
 
     private func parseGenerateResponse(_ json: [String: Any]) -> GeminiGenerateResponse {

@@ -210,20 +210,14 @@ actor BackupExporter {
         //     docs/internal/backup-streaming-package-design.md;
         //   - a resume adopts staging written by the previous attempt, which
         //     may predate this build.
-        // Both keep the old path, which is unchanged and still correct.
         let streaming = !hasPassphrase && resumed == nil
-        // Same name shape as the non-streaming
-        // path below. This filename is what `RcloneChunkedUpload` uploads
-        // under (it takes `packageURL.lastPathComponent`), so it is the name
+        // This filename is what RcloneChunkedUpload uploads under and what
         // the user sees on their NAS — and the streaming path used to produce
         // a bare `backup-f9c34c.psychebak` with no date, leaving a folder of
         // packages that cannot be told apart. See `packageFileName` for the
         // current shape and why it leads with the device.
         //
-        // Read once here and passed to both naming call sites: `UIDevice` is
-        // main-actor bound while this is an actor, and the two sites must
-        // agree on the name they produce.
-        //
+        // UIDevice is main-actor bound.
         // `displayName`, not `UIDevice.current.name`: since iOS 16 the latter
         // is just the model ("iPhone") without the user-assigned-device-name
         // entitlement, so it cannot tell two iPhones apart — which is the one
@@ -235,18 +229,16 @@ actor BackupExporter {
             .appendingPathComponent(Self.packageFileName(
                 backupId: backupId, at: options.snapshotAt, deviceName: deviceName,
                 encrypted: hasPassphrase))
-        var writer: BackupZipWriter?
-        if streaming {
-            writer = try BackupZipWriter(url: packageURLInProgress)
-            blobStore.packageSink = writer
-        }
+        let writer = try BackupZipWriter(url: packageURLInProgress)
+        defer { if !completed { try? fm.removeItem(at: packageURLInProgress) } }
+        if streaming { blobStore.packageSink = writer }
 
         let fileIndexURL = staging.appendingPathComponent("files.index.jsonl")
         if resumed != nil {
             // Recover what the interrupted attempt already stored, so those
             // blobs are neither re-hashed nor re-copied — and so the final
             // blobs.index still describes every blob in the package.
-            blobStore.rehydrate(fromFileIndexAt: fileIndexURL)
+            try blobStore.rehydrate(fromFileIndexAt: fileIndexURL)
         }
         let fileIndex = BackupFileIndexWriter(url: fileIndexURL)
         let trees = BackupFileTreeExporter(blobStore: blobStore, fileIndex: fileIndex,
@@ -282,7 +274,9 @@ actor BackupExporter {
             // half-written one it has to discard.
             try Task.checkCancellation()
             if !announces { say(label) }
-            guard let stat = try await body() else { return }
+            let stat = try await body()
+            if let failure = blobStore.exportFailure { throw failure }
+            guard let stat else { return }
             stats[category.rawValue] = stat
             BackupExportJournal.markDone(category, stat: stat, in: staging)
         }
@@ -363,6 +357,7 @@ actor BackupExporter {
         // verify a package's completeness without holding the passphrase.
         var encryption: BackupManifest.Encryption?
         var keys: BackupCrypto.Keys?
+        var encryptedBlobDigests: [String: String]?
         if let passphrase = options.passphrase, !passphrase.isEmpty {
             say("Encrypting…")
             let salt = BackupCrypto.makeSalt()
@@ -373,7 +368,7 @@ actor BackupExporter {
             if scope.providers || scope.environment || scope.mcp {
                 try await writeEncryptedSecrets(staging: staging, scope: scope, keys: derived)
             }
-            try encryptStagedMembers(in: staging, keys: derived)
+            encryptedBlobDigests = try encryptStagedMembers(in: staging, keys: derived)
             encryption = BackupManifest.Encryption(
                 scheme: BackupCrypto.scheme, kdf: kdf, verifier: derived.verifier)
             keys = derived
@@ -382,16 +377,24 @@ actor BackupExporter {
             for key in stats.keys { stats[key]?.encrypted = true }
         }
 
+        // Hash what the writer actually emitted, including the ciphertext
+        // of encrypted entries. Only the manifest and its companions remain.
+        try Task.checkCancellation()
+        say("Packaging…")
+        try appendStagedMembers(from: staging, to: writer)
+        try blobStore.verifyPackagedBlobs(in: writer, encryptedDigests: encryptedBlobDigests)
         say("Writing manifest…")
-        var manifest = try await buildManifest(
+        var manifest = await buildManifest(
             backupId: backupId, categories: stats, blobStore: blobStore,
-            staging: staging, encryption: encryption,
+            integrity: writer.integrity, encryption: encryption,
             snapshotAt: options.snapshotAt)
         if let keys {
             manifest.manifestMac = try BackupCrypto.manifestMAC(manifest, key: keys.macKey)
         }
         let manifestURL = staging.appendingPathComponent("manifest.json")
         try BackupJSONFile.write(manifest, to: manifestURL)
+        let raw = try Data(contentsOf: manifestURL)
+        try writer.addData(raw, name: "manifest.json")
         if let keys {
             // Sidecar MAC over the file's exact bytes. The embedded
             // manifest_mac above authenticates a RE-ENCODING of the decoded
@@ -399,35 +402,18 @@ actor BackupExporter {
             // manifest field (unknown key dropped on decode → different bytes
             // → false "tampered"). Readers prefer this member; the embedded
             // one stays for packages/readers that predate it.
-            let raw = try Data(contentsOf: manifestURL)
-            try BackupCrypto.manifestMAC(rawBytes: raw, key: keys.macKey)
-                .write(to: staging.appendingPathComponent("manifest.mac"),
-                       atomically: true, encoding: .utf8)
+            let mac = BackupCrypto.manifestMAC(rawBytes: raw, key: keys.macKey)
+            try writer.addData(Data(mac.utf8), name: "manifest.mac")
         }
         // Byte-identical second copy. The manifest can only be written after
         // every blob (its integrity map hashes them), so it lands near the end
         // of the archive — the region a truncation destroys first. A duplicate
         // costs a few KB and gives a forward scan a second chance at the one
         // file that says what the package contained.
-        try? BackupJSONFile.write(
-            manifest, to: staging.appendingPathComponent(BackupRescueIndex.manifestCopyFilename))
-
+        try writer.addData(raw, name: BackupRescueIndex.manifestCopyFilename)
         try Task.checkCancellation()
-        say("Packaging…")
-        let packageURL: URL
-        if let writer {
-            // The blobs are already in the package. Only the staged members —
-            // the records, indexes and manifest, all small — remain to be
-            // appended, so this is fast and needs no second copy of the bulk
-            // data.
-            try appendStagedMembers(from: staging, to: writer)
-            try writer.close()
-            packageURL = writer.url
-        } else {
-            packageURL = try await archive(staging: staging, backupId: backupId,
-                                           at: options.snapshotAt, deviceName: deviceName,
-                                           encrypted: hasPassphrase)
-        }
+        try writer.close()
+        let packageURL = writer.url
 
         completed = true
         let total = (try? fm.attributesOfItem(atPath: packageURL.path)[.size] as? Int64) ?? 0
@@ -1225,7 +1211,8 @@ actor BackupExporter {
     /// `secrets.json` gets `K_secrets` rather than `K_data`; the separate subkey
     /// is what makes "strip the credentials" a file deletion instead of a
     /// re-encrypt of everything else (§5.4).
-    private func encryptStagedMembers(in staging: URL, keys: BackupCrypto.Keys) throws {
+    private func encryptStagedMembers(in staging: URL, keys: BackupCrypto.Keys) throws -> [String: String] {
+        var encryptedBlobDigests: [String: String] = [:]
         var members: [URL] = []
         if let e = fm.enumerator(at: staging, includingPropertiesForKeys: [.isRegularFileKey]) {
             for case let url as URL in e {
@@ -1264,10 +1251,17 @@ actor BackupExporter {
             // The AAD is the member's path INCLUDING the .enc suffix, i.e. the
             // name it actually ships under, so the importer can bind to exactly
             // what it reads off disk.
-            try BackupCrypto.encryptFile(at: url, to: dest, key: key, path: rel + ".enc")
+            let path = rel + ".enc"
+            if let digest = try BackupBlobStore.plaintextDigest(for: rel) {
+                encryptedBlobDigests[path] = try BackupBlobStore.encryptBlob(
+                    at: url, to: dest, key: key, path: path, expectedSHA256: digest)
+            } else {
+                try BackupCrypto.encryptFile(at: url, to: dest, key: key, path: path)
+            }
             try fm.removeItem(at: url)
         }
         logger.info("[Backup] encrypted \(members.count) member(s)")
+        return encryptedBlobDigests
     }
 
     private func writeBlobIndex(_ entries: [BackupBlobIndexEntry], to staging: URL) throws {
@@ -1282,68 +1276,16 @@ actor BackupExporter {
         try out.write(to: url, options: .atomic)
     }
 
-    /// Regular files staged for packaging, as plain URLs.
-    ///
-    /// Synchronous on purpose: `FileManager.DirectoryEnumerator`'s
-    /// `makeIterator()` is unavailable from async contexts (Swift 6), and the
-    /// walk is cheap enough to keep off the actor's suspension points.
-    private static func stagedFiles(under staging: URL, fm: FileManager) -> [URL] {
-        guard let e = fm.enumerator(at: staging,
-                                    includingPropertiesForKeys: [.isRegularFileKey]) else { return [] }
-        var out: [URL] = []
-        for case let url as URL in e {
-            if (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
-                out.append(url)
-            }
-        }
-        return out
-    }
-
     private func buildManifest(backupId: String,
                                categories: [String: BackupManifest.CategoryStat],
                                blobStore: BackupBlobStore,
-                               staging: URL,
+                               integrity: [String: String],
                                encryption: BackupManifest.Encryption?,
-                               snapshotAt: Date) async throws -> BackupManifest {
+                               snapshotAt: Date) async -> BackupManifest {
         let bundle = Bundle.main
         // Same source as the filename, so the manifest agrees with the name on
         // the package rather than recording a bare "iPhone" beside it.
         let deviceName = await MainActor.run { DeviceIdentity.displayName }
-
-        // Integrity covers every packaged file. Stage 1 is unencrypted, so
-        // these are plaintext hashes; §5.3 makes them ciphertext hashes once
-        // encryption lands, which is why they're computed here over whatever
-        // bytes actually ship rather than over the source data.
-        var integrity: [String: String] = [:]
-        // Standardize BOTH sides before the prefix strip. Application
-        // Support resolves through /private/var/… while `staging.path` is
-        // the unresolved /var/… form, so a raw character-count drop cut 8
-        // characters too few and produced integrity keys like
-        // "71B13F/blobs/…". The package then failed its OWN verification on
-        // restore with hundreds of bogus "integrity check failed" entries.
-        // Caught on device; a relative-path computation is immune to it.
-        let base = staging.standardizedFileURL.resolvingSymlinksInPath().path
-        // `makeIterator()` on FileManager's enumerator is
-        // unavailable from async contexts, so the walk happens in a sync helper
-        // and hands back plain URLs.
-        for url in Self.stagedFiles(under: staging, fm: fm) {
-            let full = url.standardizedFileURL.resolvingSymlinksInPath().path
-            let rel = full.hasPrefix(base + "/")
-                ? String(full.dropFirst(base.count + 1))
-                : url.lastPathComponent
-            guard rel != "manifest.json" else { continue }  // can't hash itself
-            integrity[rel] = try BackupBlobStore.sha256OfFile(at: url)
-        }
-
-        // Streamed blobs never touched staging, so the walk above cannot see
-        // them — without this the package would omit them from its own
-        // integrity map and fail verification on restore. Their entry name IS
-        // their digest, so no re-hashing is needed.
-        if blobStore.packageSink != nil {
-            for entry in blobStore.blobIndex {
-                integrity[BackupBlobStore.packagePath(for: entry.sha256)] = entry.sha256
-            }
-        }
 
         return BackupManifest(
             createdAt: Date(),
@@ -1363,82 +1305,35 @@ actor BackupExporter {
             snapshotAt: snapshotAt)
     }
 
-    /// Zip the staging tree via NSFileCoordinator — no ZIP library is linked,
-    /// and this handles arbitrarily large trees without loading them into
-    /// memory (the same primitive the existing session export uses).
-    /// Append everything left in the staging tree to an in-progress package.
-    ///
-    /// With streaming on, staging holds only the small members — `data/*.jsonl`,
-    /// the indexes, the manifest — because blobs went straight into the
-    /// package. Entry names are the paths relative to the staging root, which
-    /// is exactly what `NSFileCoordinator` produced, so the resulting layout is
-    /// identical and the reader needs no changes.
+    /// Append all payloads before signing the manifest. On resume, ignore
+    /// previous manifest files, which will be regenerated from this writer.
     private func appendStagedMembers(from staging: URL, to writer: BackupZipWriter) throws {
-        let root = staging.standardizedFileURL.path
-        guard let e = fm.enumerator(at: staging, includingPropertiesForKeys: [.isRegularFileKey])
-        else { return }
-        // Sorted so a package is reproducible for a given input, and so the
-        // resume scan sees a stable order.
+        let root = staging.standardizedFileURL.resolvingSymlinksInPath().path + "/"
+        var walkError: Error?
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey]
+        guard let entries = fm.enumerator(at: staging, includingPropertiesForKeys: keys,
+                                          errorHandler: { _, error in walkError = error; return false })
+        else { throw CocoaError(.fileReadUnknown) }
         var members: [(URL, String)] = []
-        for case let url as URL in e {
-            guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
-            else { continue }
-            var rel = url.standardizedFileURL.path
-            guard rel.hasPrefix(root) else { continue }
-            rel.removeFirst(root.count)
-            if rel.hasPrefix("/") { rel.removeFirst() }
-            guard !rel.isEmpty else { continue }
+        for case let url as URL in entries {
+            let values = try url.resourceValues(forKeys: Set(keys))
+            let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+            guard values.isSymbolicLink != true, path.hasPrefix(root) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            if values.isDirectory == true { continue }
+            guard values.isRegularFile == true else { throw CocoaError(.fileReadCorruptFile) }
+            let rel = String(path.dropFirst(root.count))
+            if rel == "manifest.json" || rel == "manifest.mac" ||
+                rel == BackupRescueIndex.manifestCopyFilename { continue }
             members.append((url, rel))
         }
+        if let walkError { throw walkError }
         // One batch call rather than a loop:
         // hashing runs across cores, writing stays in this sorted order, and
         // the resulting package is byte-identical either way.
         try writer.addFiles(members.sorted(by: { $0.1 < $1.1 })
                                    .map { (source: $0.0, name: $0.1) })
-    }
-
-    private func archive(staging: URL, backupId: String,
-                         at date: Date, deviceName: String,
-                         encrypted: Bool) async throws -> URL {
-        // A date-resolution stamp alone collides whenever two exports run on
-        // the same day (trivially reachable when testing, or when a user
-        // retries with a different category selection) — the second silently
-        // replaced the first. The id suffix is unique per run, so distinct
-        // exports are always distinct files.
-        let out = fm.temporaryDirectory
-            .appendingPathComponent(Self.packageFileName(
-                backupId: backupId, at: date, deviceName: deviceName,
-                encrypted: encrypted))
-        try? fm.removeItem(at: out)
-
-        // [T-backup-zip-stored-only] Pack with our own writer instead of
-        // NSFileCoordinator(.forUploading).
-        //
-        // This branch runs for encrypted and resumed exports, where the whole
-        // tree is already staged on disk. NSFileCoordinator was the original
-        // packer here, and it has three problems this replaces:
-        //
-        //   1. It deflates, and the caller cannot say otherwise — it is a
-        //      system black box. That is the compression this change exists to
-        //      remove, and it applied to exactly the packages least able to
-        //      afford it (an encrypted backup is already high-entropy, so
-        //      deflating it burns CPU on both ends for nearly nothing).
-        //   2. It builds the ZIP in its own temp location and hands it back to
-        //      be COPIED out, so a third full copy of the data exists at once —
-        //      the free-space problem the type comment on BackupZipWriter
-        //      describes.
-        //   3. It wraps everything in an outer `psychebak-<uuid>/` directory,
-        //      so readers need a special case to look inside it.
-        //
-        // Writing it ourselves fixes all three: STORED, one copy, and entry
-        // names relative to the staging root — the SAME flat layout the
-        // streaming path already produces. Both layouts stay readable on the
-        // Android side (`BackupZip.packageRoot` handles either), but from here
-        // on iOS only emits the flat one.
-        let writer = try BackupZipWriter(url: out)
-        try appendStagedMembers(from: staging, to: writer)
-        try writer.close()
-        return out
     }
 
     /// The one place a package filename is

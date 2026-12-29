@@ -85,6 +85,11 @@ final class AntigravityOAuthManager: NSObject, ObservableObject {
         ProviderKeychainHelper.loadOAuthString(instanceId: instanceId, account: "oauth-base-url")
     }
 
+    func needsProjectDiscovery(instanceId: String) -> Bool {
+        (projectID(instanceId: instanceId) ?? "").isEmpty ||
+            (resolvedBaseURL(instanceId: instanceId) ?? "").isEmpty
+    }
+
     func login(instanceId: String) async throws {
         try Task.checkCancellation()
         guard !isAuthenticating else {
@@ -96,6 +101,7 @@ final class AntigravityOAuthManager: NSObject, ObservableObject {
         logger.info("=== Antigravity OAuth login started (instance: \(instanceId)) ===")
         callbackServer?.stop()
         callbackServer = nil
+        let login = OAuthCredentialState.shared.beginLogin(instanceId: instanceId)
         isAuthenticating = true
         defer {
             isAuthenticating = false
@@ -144,17 +150,16 @@ final class AntigravityOAuthManager: NSObject, ObservableObject {
 
         // 6. Exchange code for token (with PKCE verifier)
         let token = try await exchangeCode(result.code, codeVerifier: pkce.verifier)
-        ProviderKeychainHelper.saveOAuthToken(token, instanceId: instanceId)
+        let identity = try ProviderKeychainHelper.saveOAuthToken(token, for: login, resetMetadata: true)
 
-        // 7. Fetch user email
-        if let email = try? await fetchUserEmail(token: token.accessToken) {
-            ProviderKeychainHelper.saveOAuthString(email, instanceId: instanceId, account: "oauth-email")
-        }
+        // 7. Fetch user email. Validate even when discovery returned no value.
+        let email = try? await fetchUserEmail(token: token.accessToken)
+        try ProviderKeychainHelper.saveOAuthMetadata(for: identity, email: email)
 
         // 8. Discover project via Cloud Code Assist
-        if let (project, baseURL) = try? await discoverCloudCodeProject(token: token.accessToken) {
-            ProviderKeychainHelper.saveOAuthString(project, instanceId: instanceId, account: "oauth-gcp-project")
-            ProviderKeychainHelper.saveOAuthString(baseURL, instanceId: instanceId, account: "oauth-base-url")
+        let discovered = try? await discoverCloudCodeProject(token: token.accessToken)
+        try ProviderKeychainHelper.saveOAuthMetadata(for: identity, project: discovered?.0, baseURL: discovered?.1)
+        if let (project, baseURL) = discovered {
             logger.info("Discovered project: \(project) via \(baseURL)")
         } else {
             logger.warning("No project found — Antigravity inference unavailable")
@@ -165,24 +170,38 @@ final class AntigravityOAuthManager: NSObject, ObservableObject {
 
     func logout(instanceId: String) {
         logger.info("Antigravity logout — clearing token (instance: \(instanceId))")
-        ProviderKeychainHelper.deleteOAuthToken(instanceId: instanceId)
-        ProviderKeychainHelper.deleteOAuthString(instanceId: instanceId, account: "oauth-email")
-        ProviderKeychainHelper.deleteOAuthString(instanceId: instanceId, account: "oauth-gcp-project")
+        if !ProviderKeychainHelper.deleteOAuthToken(instanceId: instanceId, clearMetadata: true) {
+            logger.error("Antigravity logout could not clear all Keychain items (instance: \(instanceId))")
+        }
     }
 
     func validAccessToken(instanceId: String) async throws -> String {
         guard isOAuthConfigured else {
             throw LLMError.providerError(message: AppLocalized("OAuth is not configured for this provider. Your saved settings are unchanged."))
         }
-        guard var storage = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: AntigravityTokenStorage.self) else {
+        guard let context = OAuthRefreshContext<AntigravityTokenStorage>.load(instanceId: instanceId) else {
             throw LLMError.invalidAPIKey(detail: "Antigravity: no OAuth token found for instance \(instanceId)")
         }
 
-        let needsRefresh = storage.refreshToken != nil
-            && (storage.expireDate.map({ $0.timeIntervalSinceNow <= 0 }) ?? false)
-
-        if needsRefresh {
-            storage = try await refreshTokenGuarded(instanceId: instanceId, existingStorage: storage)
+        var storage = context.token
+        if let refreshToken = storage.refreshToken,
+           let expiry = storage.expireDate, expiry.timeIntervalSinceNow <= 0 {
+            storage = try await refreshSingleFlight.run(context) { [weak self] in
+                guard let self else { throw LLMError.cancelled }
+                logger.info("Refreshing Antigravity token on-demand (instance: \(instanceId))...")
+                return try await self.performRefresh(refreshToken: refreshToken)
+            } recover: { error in
+                try OAuthRefreshCoordinator.resolveAfterRefreshFailure(
+                    providerName: "Antigravity",
+                    staleRefreshToken: refreshToken,
+                    existingStorage: context.token,
+                    error: error,
+                    isFatal: { [weak self] in self?.isRefreshTokenInvalid($0) ?? false },
+                    loadCurrent: { context.token },
+                    markNeedsReauth: { ProviderKeychainHelper.markOAuthNeedsReauth(instanceId: instanceId) },
+                    log: { logger.info($0) }
+                )
+            }
         }
 
         guard let token = Optional(storage.accessToken), !token.isEmpty else {
@@ -200,41 +219,20 @@ final class AntigravityOAuthManager: NSObject, ObservableObject {
         )
     }
 
-    /// [T-oauth-refresh-race] Refresh under instance-level single-flight, with a
-    /// compare-before-delete backstop on failure so a stale concurrent refresh
-    /// never wipes a token another caller just rotated. Mirrors ClaudeOAuthManager.
-    private func refreshTokenGuarded(instanceId: String, existingStorage: AntigravityTokenStorage) async throws -> AntigravityTokenStorage {
-        let staleRefreshToken = existingStorage.refreshToken!
-        do {
-            return try await refreshSingleFlight.run(instanceId: instanceId) { [weak self] in
-                guard let self else { throw LLMError.providerError(message: "OAuth manager deallocated") }
-                logger.info("Refreshing Antigravity token on-demand (instance: \(instanceId))...")
-                let refreshed = try await self.performRefresh(refreshToken: staleRefreshToken)
-                ProviderKeychainHelper.saveOAuthToken(refreshed, instanceId: instanceId)
-                return refreshed
-            }
-        } catch {
-            return try OAuthRefreshCoordinator.resolveAfterRefreshFailure(
-                providerName: "Antigravity",
-                staleRefreshToken: staleRefreshToken,
-                existingStorage: existingStorage,
-                error: error,
-                isFatal: { [weak self] in self?.isRefreshTokenInvalid($0) ?? false },
-                loadCurrent: { ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: AntigravityTokenStorage.self) },
-                markNeedsReauth: { ProviderKeychainHelper.markOAuthNeedsReauth(instanceId: instanceId) },
-                log: { logger.info($0) }
-            )
-        }
-    }
-
     func discoverProjectIfNeeded(instanceId: String) async {
         guard isOAuthConfigured else { return }
-        guard projectID(instanceId: instanceId) == nil else { return }
-        guard let storage = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: AntigravityTokenStorage.self) else { return }
+        guard needsProjectDiscovery(instanceId: instanceId) else { return }
+        guard let context = OAuthRefreshContext<AntigravityTokenStorage>.load(instanceId: instanceId) else { return }
         logger.info("Auto-discovering project (instance: \(instanceId))...")
-        if let (project, baseURL) = try? await discoverCloudCodeProject(token: storage.accessToken) {
-            ProviderKeychainHelper.saveOAuthString(project, instanceId: instanceId, account: "oauth-gcp-project")
-            ProviderKeychainHelper.saveOAuthString(baseURL, instanceId: instanceId, account: "oauth-base-url")
+        if let (project, baseURL) = try? await discoverCloudCodeProject(token: context.token.accessToken) {
+            do {
+                try ProviderKeychainHelper.saveOAuthMetadata(for: context.identity, project: project, baseURL: baseURL)
+            } catch is CancellationError {
+                return
+            } catch {
+                logger.error("Failed to save discovered project: \(error)")
+                return
+            }
             logger.info("Auto-discovered project: \(project) via \(baseURL)")
         } else {
             logger.warning("Auto-discovery failed")

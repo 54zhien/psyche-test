@@ -13,10 +13,9 @@ private let logger = AppLogger(category: "Backup")
 /// half-restored state design §3.3 merged Providers+Credentials to prevent, and
 /// it made device migration — the feature's primary purpose — silently fail.
 ///
-/// Merge semantics match every other category (§8.2): a credential already
-/// present locally is NOT overwritten. Restoring an old backup must not clobber
-/// a key the user has since rotated; the local value is the newer one by
-/// definition, since the backup is a snapshot of the past.
+/// B01 restores changed API keys and manual bearers, keeping existing OAuth
+/// credentials unless the local login needs reauthentication. Environment
+/// variables and MCP secrets remain insert-only.
 enum BackupSecretsImporter {
 
     struct Result {
@@ -123,34 +122,40 @@ enum BackupSecretsImporter {
             var wrote = false
             var kept = false
             var writeFailed = false
-            // Each credential is restored only if the Keychain confirms it is
-            // absent. A locked or unreadable item must never be overwritten.
+            // Validate the structured token before its companion metadata.
             let fields: [(String, String?)] = [
                 ("api-key", p.apiKey), ("manual-oauth-token", p.manualOAuthToken),
+                ("oauth-token", p.oauthToken),
                 ("oauth-email", p.oauthEmail), ("oauth-gcp-project", p.oauthGcpProject),
-                ("oauth-base-url", p.oauthBaseURL), ("oauth-token", p.oauthToken)
+                ("oauth-base-url", p.oauthBaseURL)
             ]
+            var validated: [(account: String, data: Data)] = []
             for (account, encoded) in fields {
                 guard let encoded else { continue }
                 guard let data = Data(base64Encoded: encoded), !data.isEmpty else {
                     writeFailed = true
+                    if account == "oauth-token" { break }
                     continue
                 }
                 let valid = account == "oauth-token"
-                    ? (try? JSONSerialization.jsonObject(with: data)) is [String: Any]
+                    ? ProviderKeychainHelper.validRecoveryToken(data, providerType: p.providerType)
                     : String(data: data, encoding: .utf8) != nil
                 guard valid else {
                     writeFailed = true
+                    if account == "oauth-token" { break }
                     continue
                 }
-                switch ProviderKeychainHelper.restoreCredential(data, instanceId: p.instanceId, account: account) {
+                validated.append((account, data))
+            }
+            for outcome in ProviderKeychainHelper.restoreBackupCredentials(validated, instanceId: p.instanceId) {
+                switch outcome {
                 case .saved: wrote = true
                 case .existing: kept = true
                 case .failed: writeFailed = true
                 }
             }
             if wrote { result.providersRestored += 1 }
-            if kept { result.providersSkippedExisting += 1 }
+            else if kept { result.providersSkippedExisting += 1 }
             if writeFailed { result.providersWithWriteFailures += 1 }
         }
 

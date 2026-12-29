@@ -181,14 +181,6 @@ static inline BOOL PSMSendLongLongLongLong(id target, SEL selector, long long ar
     return YES;
 }
 
-static inline BOOL PSMSendVoid(id target, SEL selector) {
-    IMP raw = PSMIMP(target, selector);
-    if (!raw) return NO;
-    void (*call)(id, SEL) = PSM_CAST_IMP(void (*)(id, SEL), raw);
-    call(target, selector);
-    return YES;
-}
-
 static inline BOOL PSMSendVoidId(id target, SEL selector, id argument) {
     IMP raw = PSMIMP(target, selector);
     if (!raw) return NO;
@@ -210,15 +202,6 @@ static inline BOOL PSMSendVoidBool(id target, SEL selector, BOOL argument) {
     if (!raw) return NO;
     void (*call)(id, SEL, BOOL) = PSM_CAST_IMP(void (*)(id, SEL, BOOL), raw);
     call(target, selector, argument);
-    return YES;
-}
-
-static inline BOOL PSMSendVoidIdId(id target, SEL selector, id first, id second) {
-    IMP raw = PSMIMP(target, selector);
-    if (!raw) return NO;
-    void (*call)(id, SEL, id, id) =
-        PSM_CAST_IMP(void (*)(id, SEL, id, id), raw);
-    call(target, selector, first, second);
     return YES;
 }
 

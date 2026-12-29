@@ -61,14 +61,20 @@ final class CopilotOAuthManager: ObservableObject {
 
     func logout(instanceId: String) {
         ProviderKeychainHelper.deleteOAuthToken(instanceId: instanceId)
-        inFlightSession[instanceId]?.cancel()
-        inFlightSession[instanceId] = nil
+        for (key, task) in inFlightSession where key.instanceId == instanceId {
+            task.cancel()
+        }
     }
 
     // MARK: - Device flow (RFC 8628)
 
+    // The UI passes the instance ID only in step 2. Bind each device code
+    // to the state before step 1, including changes during the initial POST.
+    private var pendingLogins: [String: (snapshot: OAuthCredentialState.LoginSnapshot, expires: Date)] = [:]
+
     /// Step 1: ask GitHub for a device + user code.
     func requestDeviceAuthorization() async throws -> KimiDeviceFlow.DeviceAuthorization {
+        let snapshot = OAuthCredentialState.shared.loginSnapshot()
         var req = URLRequest(url: CopilotConstants.deviceCodeURL)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -84,7 +90,12 @@ final class CopilotOAuthManager: ObservableObject {
             throw CopilotError.deviceFlow(AppLocalized("GitHub did not return a device code."))
         }
         // Reuse Kimi's RFC 8628 parser — same grant, same field names.
-        return try KimiDeviceFlow.parseDeviceAuthorization(json)
+        let auth = try KimiDeviceFlow.parseDeviceAuthorization(json)
+        try Task.checkCancellation()
+        let now = Date()
+        pendingLogins = pendingLogins.filter { $0.value.expires > now }
+        pendingLogins[auth.deviceCode] = (snapshot, now.addingTimeInterval(auth.expiresIn))
+        return auth
     }
 
     /// Step 2: poll until the user finishes in the browser.
@@ -97,8 +108,10 @@ final class CopilotOAuthManager: ObservableObject {
         instanceId: String,
         onPending: (() -> Void)? = nil
     ) async throws -> String {
+        guard let start = pendingLogins.removeValue(forKey: auth.deviceCode) else { throw CancellationError() }
+        let login = start.snapshot.login(for: instanceId)
         var interval = auth.interval
-        let deadline = Date().addingTimeInterval(auth.expiresIn)
+        let deadline = start.expires
         logger.info("[Copilot] device flow polling START interval=\(Int(interval))s expiresIn=\(Int(auth.expiresIn))s instance=\(instanceId.prefix(8))")
 
         while Date() < deadline {
@@ -138,7 +151,7 @@ final class CopilotOAuthManager: ObservableObject {
             switch KimiDeviceFlow.classifyPoll(json: json, httpOK: httpOK) {
             case .success(let accessToken, _, _):
                 let storage = CopilotTokenStorage(githubToken: accessToken)
-                ProviderKeychainHelper.saveOAuthToken(storage, instanceId: instanceId)
+                try ProviderKeychainHelper.saveOAuthToken(storage, for: login)
                 logger.info("[Copilot] device flow complete for instance \(instanceId.prefix(8))")
                 return accessToken
             case .pending:
@@ -168,7 +181,8 @@ final class CopilotOAuthManager: ObservableObject {
 
     // MARK: - Session token (layer 2)
 
-    private var inFlightSession: [String: Task<String, Error>] = [:]
+    private typealias Session = OAuthRefreshContext<CopilotTokenStorage>
+    private var inFlightSession: [OAuthRefreshIdentity: Task<Session, Error>] = [:]
 
     /// The token an API call should carry. Lazily mints or refreshes the short
     /// -lived Copilot token; the caller never has to think about which layer it
@@ -180,45 +194,45 @@ final class CopilotOAuthManager: ObservableObject {
     /// token). Checking at the point of use is both cheaper and the only
     /// version that is actually correct.
     func validSessionToken(instanceId: String) async throws -> String {
-        guard let storage = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: CopilotTokenStorage.self),
-              !storage.githubToken.isEmpty else {
+        guard let context = Session.load(instanceId: instanceId), !context.token.githubToken.isEmpty else {
             throw CopilotError.notAuthenticated
         }
+        let storage = context.token
         if let token = storage.sessionToken,
            let expiry = storage.sessionExpiresAt,
            Date().timeIntervalSince1970 < expiry - sessionBuffer {
             return token
         }
-        // Single-flight: a turn that fires several tool calls at once must not
-        // race N exchanges for the same instance.
+        let session = try await refreshedSession(context)
+        guard let token = session.sessionToken else { throw CopilotError.notAuthenticated }
+        return token
+    }
+
+    private func refreshedSession(_ context: Session) async throws -> CopilotTokenStorage {
+        // Scope the slot to the login as well as the provider instance. Old
+        // waiters may outlive logout and must never clear the new login's slot.
+        let instanceId = context.identity
         if let existing = inFlightSession[instanceId] {
-            return try await existing.value
+            return try await existing.value.validatedToken()
         }
-        let task = Task<String, Error> { [weak self] in
+        let task = Task { [weak self] in
             guard let self else { throw CopilotError.notAuthenticated }
-            return try await self.exchangeSessionToken(instanceId: instanceId, githubToken: storage.githubToken)
+            return try await context.refresh {
+                try await self.exchangeSessionToken(for: context.token)
+            }
         }
-        // The slot must be cleared in THIS scope, not
-        // inside the Task body. With `defer` in the body, the clear could run
-        // before the assignment below (the body is free to finish first — it
-        // reaches a `throw` before its first suspension, say), which nils an
-        // empty slot and then parks a COMPLETED task in the dictionary forever.
-        // Every later caller would await that task and get the token it already
-        // resolved — a stale one — until relaunch or logout. KimiOAuthManager
-        // orders it this way for the same reason; this is the one place the
-        // Copilot version had diverged from it.
         inFlightSession[instanceId] = task
         defer { inFlightSession[instanceId] = nil }
-        return try await task.value
+        return try await task.value.validatedToken()
     }
 
     /// Step 3: GitHub token → Copilot session token.
     ///
     /// Note the `token` auth scheme rather than `Bearer` — this endpoint
     /// rejects `Bearer`, which is an easy hour to lose.
-    private func exchangeSessionToken(instanceId: String, githubToken: String) async throws -> String {
+    private func exchangeSessionToken(for original: CopilotTokenStorage) async throws -> CopilotTokenStorage {
         var req = URLRequest(url: CopilotConstants.sessionTokenURL)
-        req.setValue("token \(githubToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("token \(original.githubToken)", forHTTPHeaderField: "Authorization")
         req.setValue(CopilotConstants.userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue(CopilotConstants.editorVersion, forHTTPHeaderField: "Editor-Version")
         req.setValue(CopilotConstants.editorPluginVersion, forHTTPHeaderField: "Editor-Plugin-Version")
@@ -237,13 +251,10 @@ final class CopilotOAuthManager: ObservableObject {
             }
             throw CopilotError.sessionExchange(String(format: AppLocalized("Could not get a Copilot token (HTTP %d)."), code))
         }
-        var storage = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: CopilotTokenStorage.self)
-            ?? CopilotTokenStorage(githubToken: githubToken)
+        var storage = original
         storage.sessionToken = token
         storage.sessionExpiresAt = (json["expires_at"] as? TimeInterval)
             ?? Date().addingTimeInterval(25 * 60).timeIntervalSince1970
-        ProviderKeychainHelper.saveOAuthToken(storage, instanceId: instanceId)
-        logger.info("[Copilot] session token refreshed for instance \(instanceId.prefix(8))")
-        return token
+        return storage
     }
 }

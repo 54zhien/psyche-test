@@ -5,15 +5,18 @@ struct LocalMusicReviewView: View {
     @ObservedObject var ticket: LibraryReviewTicket
     let section: MusicSection
     let candidates: Set<LocalMusicCandidate>?
+    let requestedCount: Int?
     @StateObject private var state = MusicReviewState()
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var query: String
     @State private var tracks = [LocalMusicSong]()
     @State private var playlists = [LocalMusicList]()
     @State private var selection = Set<UInt64>()
+    @State private var didResolveInitialSelection = false
     @State private var plan: LocalMusicPlan?
     @State private var rebuild: LocalMusicRebuild?
-    @State private var recovery: MusicRebuildJournal?
+    @State private var recovery: MusicRebuildJournal.State = .none
     @State private var acknowledged = false
     @State private var recoveryChoice: RecoveryChoice?
     @State private var asking = false
@@ -22,10 +25,12 @@ struct LocalMusicReviewView: View {
     @State private var rows = [LocalMusicRow]()
     @State private var visibleQuery: String?
 
-    init(ticket: LibraryReviewTicket, section: MusicSection, query: String, candidates: Set<LocalMusicCandidate>? = nil) {
+    init(ticket: LibraryReviewTicket, section: MusicSection, query: String,
+         candidates: Set<LocalMusicCandidate>? = nil, requestedCount: Int? = nil) {
         self.ticket = ticket
         self.section = section
         self.candidates = candidates
+        self.requestedCount = requestedCount
         _query = State(initialValue: query)
     }
 
@@ -40,24 +45,27 @@ struct LocalMusicReviewView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
-                MusicStatus(state: state)
+                if dynamicTypeSize.isAccessibilitySize {
+                    MusicStatus(state: state)
+                }
                 if !state.complete {
-                    if let recovery {
-                        recoveryCard(recovery)
+                    if case .recoverable(let saved) = recovery {
+                        recoveryCard(saved)
+                    } else if recovery == .corrupted {
+                        LibraryNotice(message: AppLocalized("The local recovery record is damaged. Check your playlists in Music. Psyche cannot restore their saved order."),
+                                      icon: "exclamationmark.triangle")
+                        Button(AppLocalized("Discard damaged local recovery record"), role: .destructive) {
+                            recoveryChoice = .discard
+                        }.frame(minHeight: 44)
+                    } else if recovery == .temporarilyUnavailable {
+                        LibraryNotice(message: AppLocalized("The local recovery record cannot be read right now. Unlock your device and refresh."),
+                                      icon: "lock")
+                        Button(AppLocalized("Refresh")) { load() }
                     } else if let plan {
+                        Text(AppLocalized("2. Review changes")).font(.headline)
                         review(plan)
                     } else if ready {
-                        if rebuilding {
-                            Text(AppLocalized("Experimental music controls")).font(.headline)
-                            LibraryNotice(message: AppLocalized("This option deletes songs first, then rebuilds their playlist entries. Sync Library must be on and Add Playlist Songs must already be off. Psyche will check every affected playlist before asking you to confirm."), icon: "exclamationmark.triangle")
-                        } else {
-                            LibraryNotice(message: AppLocalized("Experimental music controls use undocumented APIs. Choose the exact items and confirm before anything is removed."), icon: "hand.raised")
-                        }
-                        if candidates != nil {
-                            Text(AppLocalized("Several versions may match. Check the album, duration and date added before selecting."))
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
-                        MusicQueryField(query: $query)
+                        selectionHeader
                             .task(id: query) { await search() }
                         choices
                     } else if !state.busy {
@@ -84,10 +92,23 @@ struct LocalMusicReviewView: View {
         }
         .id(plan?.id)
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom) { footer }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !dynamicTypeSize.isAccessibilitySize, state.busy || state.message != nil {
+                MusicStatus(state: state)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .background(.regularMaterial)
+            }
+        }
+        .safeAreaInset(edge: .bottom) { footer.background(.thinMaterial) }
         .musicReviewPage(section.title, state: state, ticket: ticket)
-        .onAppear { if !ready { load() } }
-        .onChange(of: query) { _ in selection.removeAll() }
+        .onAppear {
+            if !ready && recovery == .none && !state.busy && state.message == nil { load() }
+        }
+        .onChange(of: query) { _ in
+            didResolveInitialSelection = true
+            selection.removeAll()
+        }
         .onChange(of: phase) { value in
             if value != .active {
                 asking = false
@@ -132,6 +153,27 @@ struct LocalMusicReviewView: View {
         }
     }
 
+    private var selectionHeader: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(AppLocalized("1. Check your selection")).font(.headline)
+            if rebuilding {
+                LibraryNotice(message: AppLocalized("This option deletes songs first, then rebuilds their playlist entries. Sync Library must be on and Add Playlist Songs must already be off. Psyche will check every affected playlist before asking you to confirm."), icon: "exclamationmark.triangle")
+            } else {
+                LibraryNotice(message: AppLocalized("Experimental music controls use undocumented APIs. Choose the exact items and confirm before anything is removed."), icon: "hand.raised")
+            }
+            MusicQueryField(query: $query)
+            if candidates != nil, visibleQuery == query, !rows.isEmpty,
+               rows.count > 1 || (requestedCount == 1 && verifiedSong(in: rows) == nil) {
+                Text(AppLocalized("Several versions may match. Check the album, duration and date added before selecting."))
+                    .font(.subheadline.weight(.medium))
+                if requestedCount == 1, let candidate = candidates?.first {
+                    Label(candidate.reviewDetail, systemImage: "music.note")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var choices: some View {
         if visibleQuery != query {
             ProgressView().frame(maxWidth: .infinity)
@@ -149,6 +191,14 @@ struct LocalMusicReviewView: View {
         }
     }
 
+    private func verifiedSong(in result: [LocalMusicRow]) -> LocalMusicSong? {
+        guard !isAlbum, !isPlaylist, let candidates, candidates.count == 1, let candidate = candidates.first,
+              result.count == 1, let row = result.first,
+              tracks.count == 1, let song = tracks.first, song.id == row.id,
+              candidate.verifies(song) else { return nil }
+        return song
+    }
+
     private func search() async {
         let current = query
         do {
@@ -158,6 +208,11 @@ struct LocalMusicReviewView: View {
             guard current == query else { return }
             rows = result
             visibleQuery = current
+            // A single metadata match may be a different version after a library sync.
+            if candidates != nil, requestedCount == 1, !didResolveInitialSelection {
+                didResolveInitialSelection = true
+                if let song = verifiedSong(in: result) { selection = [song.id] }
+            }
         } catch is CancellationError {
         } catch { state.message = error.localizedDescription }
     }
@@ -231,7 +286,7 @@ struct LocalMusicReviewView: View {
 
     @ViewBuilder private var footer: some View {
         if !state.busy && !state.complete {
-            if let recovery, PSLocalMusicDatabaseID() == recovery.snapshot.database {
+            if case .recoverable(let saved) = recovery, PSLocalMusicDatabaseID() == saved.snapshot.database {
                 LibraryAction(title: AppLocalized("Resume recovery"), symbol: "arrow.counterclockwise") {
                     recoveryChoice = .resume
                 }
@@ -263,13 +318,16 @@ struct LocalMusicReviewView: View {
         rows = []
         state.run(ticket) {
             do {
-                if rebuilding, let saved = try await LocalMusicLibrary.shared.pendingRebuild() {
+                if rebuilding {
+                    let saved = await LocalMusicLibrary.shared.pendingRebuild()
                     try ticket.checkMusicAccess()
                     recovery = saved
-                    ticket.musicSummary("An unfinished playlist operation needs manual review. Nothing changed.", success: false)
-                    return
+                    guard saved == .none else {
+                        ticket.musicSummary("An unfinished playlist operation needs manual review. Nothing changed.", success: false)
+                        return
+                    }
+                    try await LocalMusicLibrary.shared.checkRebuildAccess()
                 }
-                if rebuilding { try await LocalMusicLibrary.shared.checkRebuildAccess() }
                 let rows = try await LocalMusicLibrary.shared.choices(for: rebuilding ? .deviceSongs : section, candidates: candidates)
                 try ticket.checkMusicAccess()
                 tracks = rows.0
@@ -294,7 +352,14 @@ struct LocalMusicReviewView: View {
             let value = try await LocalMusicLibrary.shared.review(section, tracks: requested, playlist: list)
             if rebuilding {
                 state.progress = AppLocalized("Checking playlist access and track order…")
-                let preview = try await LocalMusicLibrary.shared.prepareRebuild(value, ticket: ticket)
+                let preview: LocalMusicRebuild
+                do {
+                    preview = try await LocalMusicLibrary.shared.prepareRebuild(value, ticket: ticket)
+                } catch MusicRebuildIssue.pending {
+                    ready = false
+                    recovery = await LocalMusicLibrary.shared.pendingRebuild()
+                    return
+                }
                 try Task.checkCancellation()
                 rebuild = preview
                 acknowledged = false
@@ -340,11 +405,10 @@ struct LocalMusicReviewView: View {
                 try await LocalMusicLibrary.shared.deleteAndRebuild(snapshot, plan: reviewed, ticket: ticket)
                 finishRebuild(snapshot)
             } catch {
-                guard let saved = try await LocalMusicLibrary.shared.pendingRebuild(), saved.id == snapshot.id else {
-                    throw error
-                }
+                recovery = await LocalMusicLibrary.shared.pendingRebuild()
+                guard recovery != .none else { throw error }
                 ready = false
-                recovery = saved
+                guard case .recoverable(let saved) = recovery, saved.id == snapshot.id else { throw error }
                 let reason = error is MusicRebuildIssue || error is MusicCloudLibrary.ResponseError ? error.localizedDescription + "\n" : ""
                 state.message = reason + AppLocalized("Removal or playlist recovery is unconfirmed. Check Music before resuming. No deletion will be repeated.")
                 ticket.record("Removal or playlist reconstruction unconfirmed. Inspect Music. Never retry deletion.", success: false)
@@ -353,26 +417,28 @@ struct LocalMusicReviewView: View {
     }
 
     private func recover(_ choice: RecoveryChoice) {
-        guard phase == .active, !state.busy, let saved = recovery else { return }
+        guard phase == .active, !state.busy else { return }
+        let expected = recovery
         let approval = UUID()
         ticket.confirmMusicChange(approval)
         state.run(ticket, write: true, cloud: choice == .resume) {
-            switch choice {
-            case .discard:
-                try await LocalMusicLibrary.shared.discardRebuild(saved, approval: approval, ticket: ticket)
-                recovery = nil
-                state.finish(ticket, AppLocalized("Recovery record discarded. Music was not changed."),
-                             report: "Local recovery record discarded. No music changed.")
-            case .resume:
-                state.progress = AppLocalized("Checking and rebuilding playlist entries…")
-                do {
+            do {
+                switch choice {
+                case .discard:
+                    try await LocalMusicLibrary.shared.discardRebuild(expected, approval: approval, ticket: ticket)
+                    recovery = .none
+                    state.finish(ticket, AppLocalized("Recovery record discarded. Music was not changed."),
+                                 report: "Local recovery record discarded. No music changed.")
+                case .resume:
+                    guard case .recoverable(let saved) = expected else { throw MusicRebuildIssue.storage }
+                    state.progress = AppLocalized("Checking and rebuilding playlist entries…")
                     try await LocalMusicLibrary.shared.resumeRebuild(saved, approval: approval, ticket: ticket)
-                    recovery = nil
+                    recovery = .none
                     finishRebuild(saved.snapshot)
-                } catch {
-                    recovery = try await LocalMusicLibrary.shared.pendingRebuild()
-                    throw error
                 }
+            } catch {
+                recovery = await LocalMusicLibrary.shared.pendingRebuild()
+                throw error
             }
         }
     }

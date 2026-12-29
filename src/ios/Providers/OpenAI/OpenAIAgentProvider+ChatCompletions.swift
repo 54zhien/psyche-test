@@ -138,6 +138,7 @@ extension OpenAIAgentProvider {
                 // Track parallel tool calls by index: [index: (id, name, accumulatedJSON)]
                 var toolCallAccum: [Int: (id: String, name: String, json: String, occurrence: Int)] = [:]
                 var startsByID: [String: Int] = [:]
+                var startOrder: [Int] = []
                 // Accumulate reasoning_content from thinking models (Kimi, DeepSeek, QwQ, etc.)
                 var reasoningContent = ""
                 // True once we've seen ANY reasoning field on the wire — even an empty
@@ -145,14 +146,9 @@ extension OpenAIAgentProvider {
                 // round-trip that empty value back as history rather than fabricating
                 // placeholder text the model would learn to imitate.
                 var sawReasoningFieldEver = false
-                // [T-openai-done-overwrite] GH#263. Set once a finish_reason chunk
-                // has yielded `.done`. OpenRouter (and OpenAI) always follow it
-                // with `data: [DONE]`, and the [DONE] branch used to yield a
-                // SECOND `.done(.endTurn)` — which the consumer let win, so a
-                // truncated reply (`length` → .maxTokens) or a content-filter
-                // block (.refusal) was reported as "Model returned an empty
-                // response". The first terminal reason is the real one.
-                var emittedDone = false
+                // [DONE] closes the transport. Only a choice's finish_reason
+                // can authorize the accumulated calls, including on bare EOF.
+                var terminal: AgentStopReason?
                 // [T-openrouter-reasoning-details] Count of opaque
                 // `reasoning.encrypted` items seen, for the finish log line.
                 var encryptedReasoningChunks = 0
@@ -210,24 +206,20 @@ extension OpenAIAgentProvider {
                         guard let payload = Self.ssePayload(from: line) else { continue }
                         diagDataLineCount += 1
                         if payload == "[DONE]" {
-                            // Flush the think parser's tail (cross-chunk tag
-                            // fragment / withheld trailing whitespace).
-                            emitParsed(thinkParser.finishTurn())
-                            if sawReasoningFieldEver || !reasoningContent.isEmpty {
-                                continuation.yield(.reasoningContent(reasoningContent))
-                            }
-                            // A proxy that sends no finish_reason still needs
-                            // [DONE] to end the turn.
-                            if !emittedDone {
-                                let reason: AgentStopReason = hasToolCalls ? .toolUse : .endTurn
-                                continuation.yield(.done(stopReason: reason))
-                                emittedDone = true
-                            }
+                            // Text-only proxies can omit finish_reason. Transport
+                            // closure alone must never confirm a tool batch.
+                            if terminal == nil && !hasToolCalls { terminal = .endTurn }
                             break
                         }
 
-                        guard let data = payload.data(using: .utf8),
-                              let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                        guard let event = (try? JSONSerialization.jsonObject(with: Data(payload.utf8))) as? [String: Any] else {
+                            // Never drop a damaged JSON frame and later run a call
+                            // whose arguments or refusal could have been in it.
+                            if payload.trimmingCharacters(in: .whitespaces).hasPrefix("{") {
+                                throw LLMError.providerError(message: "Invalid or truncated stream event")
+                            }
+                            continue
+                        }
 
                         // Check for error in SSE stream (OpenRouter / proxy providers)
                         if let error = event["error"] as? [String: Any] {
@@ -272,6 +264,9 @@ extension OpenAIAgentProvider {
 
                         let finishReason = choice["finish_reason"] as? String
                         let delta = choice["delta"] as? [String: Any] ?? [:]
+                        if let refusal = delta["refusal"] as? String, !refusal.isEmpty {
+                            terminal = .refusal
+                        }
 
                         // Reasoning content from thinking models via dedicated fields.
                         // Preserve empty strings — DeepSeek V4 emits them legitimately
@@ -378,7 +373,16 @@ extension OpenAIAgentProvider {
                         }
 
                         // Tool call deltas
-                        if let toolCalls = delta["tool_calls"] as? [[String: Any]] {
+                        if delta["function_call"] is [String: Any] { hasToolCalls = true }
+                        if let value = delta["tool_calls"], !(value is NSNull), !(value is [[String: Any]]) {
+                            throw LLMError.providerError(message: "Invalid tool calls")
+                        }
+                        if let toolCalls = delta["tool_calls"] as? [[String: Any]], !toolCalls.isEmpty {
+                            hasToolCalls = true
+                            if terminal == .toolUse {
+                                throw LLMError.providerError(message: "Tool call after Chat Completions finish reason")
+                            }
+                            guard terminal == nil else { continue }
                             // Resolve a still-undecided short buffer (e.g. text
                             // shorter than "<think>") to visible body NOW —
                             // otherwise the ViewModel's pre-tool flush would
@@ -388,8 +392,10 @@ extension OpenAIAgentProvider {
                             // arguments have streamed in).
                             emitParsed(thinkParser.resolveAtToolBoundary())
                             for tc in toolCalls {
-                                guard let index = tc["index"] as? Int else { continue }
-                                let fn = tc["function"] as? [String: Any] ?? [:]
+                                guard let index = tc["index"] as? Int,
+                                      let fn = tc["function"] as? [String: Any] else {
+                                    throw LLMError.providerError(message: "Invalid tool call fragment")
+                                }
 
                                 // Guard against empty id/name: DeepSeek V4 Flash sends
                                 // id:"" name:"" on every arguments delta chunk (unlike
@@ -401,7 +407,10 @@ extension OpenAIAgentProvider {
                                    let name = fn["name"] as? String, !name.isEmpty {
                                     // New tool call start
                                     emittedTextStart = false
-                                    hasToolCalls = true
+                                    guard toolCallAccum[index] == nil else {
+                                        throw LLMError.providerError(message: "Duplicate tool call index")
+                                    }
+                                    startOrder.append(index)
                                     let occurrence = (startsByID[id] ?? 0) + 1
                                     startsByID[id] = occurrence
                                     toolCallAccum[index] = (id: id, name: name, json: "", occurrence: occurrence)
@@ -409,7 +418,10 @@ extension OpenAIAgentProvider {
                                     diagYieldedAnyContent = true
                                 }
 
-                                if let argDelta = fn["arguments"] as? String {
+                                if let value = fn["arguments"] {
+                                    guard let argDelta = value as? String, toolCallAccum[index] != nil else {
+                                        throw LLMError.providerError(message: "Invalid tool argument fragment")
+                                    }
                                     toolCallAccum[index]?.json.append(argDelta)
                                     if let entry = toolCallAccum[index] {
                                         continuation.yield(.toolInputDelta(id: entry.id, name: entry.name,
@@ -429,45 +441,39 @@ extension OpenAIAgentProvider {
                         // emitting an empty-args ({}) tool call and orphaning the
                         // real argument deltas in later chunks.
                         if let fr = finishReason, !fr.isEmpty {
-                            // Flush the think parser's tail (idempotent — the
-                            // [DONE] handler may flush again harmlessly).
-                            emitParsed(thinkParser.finishTurn())
                             logger.info("SSE finish_reason=\(fr) hasToolCalls=\(hasToolCalls) emittedTextStart=\(emittedTextStart) reasoningLen=\(reasoningContent.count) encryptedReasoningChunks=\(encryptedReasoningChunks)")
-                            // Emit completed tool calls
-                            for (_, entry) in toolCallAccum.sorted(by: { $0.key < $1.key }) {
-                                let args = Self.parseJsonToDict(entry.json)
-                                if args.isEmpty {
-                                    Self.diagEmptyToolArgs(rawJson: entry.json, toolName: entry.name, toolId: entry.id, model: self.model.id, source: "chatCompletions.finishReason")
+                            // A duplicate finish or trailer must never upgrade a rejection.
+                            if terminal == nil || terminal == .toolUse {
+                                switch fr {
+                                case "tool_calls", "function_call": terminal = .toolUse
+                                case "length": terminal = .maxTokens
+                                case "content_filter", "refusal": terminal = .refusal
+                                default: terminal = .endTurn
                                 }
-                                continuation.yield(.toolCallComplete(
-                                    id: entry.id, name: entry.name, args: args, metadata: nil
-                                ))
-                            }
-                            toolCallAccum.removeAll()
-
-                            // Emit accumulated reasoning content from thinking models.
-                            // Also emit when the field appeared on the wire as an empty
-                            // string (DeepSeek V4) so the assistant turn round-trips an
-                            // empty `reasoning_content` instead of nil → placeholder.
-                            if sawReasoningFieldEver || !reasoningContent.isEmpty {
-                                continuation.yield(.reasoningContent(reasoningContent))
-                            }
-
-                            let reason: AgentStopReason
-                            switch fr {
-                            case "tool_calls": reason = .toolUse
-                            case "length": reason = .maxTokens
-                            case "content_filter":
-                                logger.warning("[OpenAIStream] finish_reason=content_filter — OpenAI safety system blocked this response")
-                                reason = .refusal
-                            default: reason = hasToolCalls ? .toolUse : .endTurn
-                            }
-                            if !emittedDone {
-                                continuation.yield(.done(stopReason: reason))
-                                emittedDone = true
                             }
                         }
                     }
+                    try Task.checkCancellation()
+                    emitParsed(thinkParser.finishTurn())
+                    // DeepSeek V4 also needs the explicitly empty field echoed.
+                    if sawReasoningFieldEver || !reasoningContent.isEmpty {
+                        continuation.yield(.reasoningContent(reasoningContent))
+                    }
+                    if terminal == .toolUse {
+                        // Validate the entire batch before publishing even its first call.
+                        let calls = try startOrder.map { index -> AgentStreamEvent in
+                            guard let entry = toolCallAccum[index],
+                                  let args = Self.parseJsonToDict(entry.json) else {
+                                throw LLMError.providerError(message: "Invalid or incomplete tool arguments")
+                            }
+                            if args.isEmpty {
+                                Self.diagEmptyToolArgs(rawJson: entry.json, toolName: entry.name, toolId: entry.id, model: self.model.id, source: "chatCompletions.finishReason")
+                            }
+                            return .toolCallComplete(id: entry.id, name: entry.name, args: args, metadata: nil)
+                        }
+                        for call in calls { continuation.yield(call) }
+                    }
+                    if let terminal { continuation.yield(.done(stopReason: terminal)) }
                     // Empty-stream diagnostic. The "no content, no stop reason"
                     // detector higher up will throw transientError on this
                     // outcome; before that fires, dump what actually came over

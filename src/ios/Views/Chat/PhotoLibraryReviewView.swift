@@ -22,6 +22,8 @@ private final class PhotoReviewModel: ObservableObject {
     private var deleted = 0
     private var saved = 0
     private var scannedGroups = 0
+    // Keep the reviewed asset in its original scan slot for PhotoKit revalidation.
+    private var preservedKeepers = [Int: LibraryPhoto]()
 
     init(ticket: LibraryReviewTicket, days: Int) {
         self.ticket = ticket
@@ -29,8 +31,19 @@ private final class PhotoReviewModel: ObservableObject {
     }
 
     var allowed: Bool { access == .authorized || access == .limited }
+    private var pendingIndices: [Int] {
+        (0..<scannedGroups).filter { preservedKeepers[$0] == nil }
+    }
+
+    var canSaveKeepers: Bool { !albumSaved && (!groups.isEmpty || !preservedKeepers.isEmpty) }
+
     var keepers: [LibraryPhoto] {
-        groups.compactMap { group in group.photos.first { $0.id == group.keeperID } }
+        var ordered = preservedKeepers
+        for (index, group) in zip(pendingIndices, groups) {
+            ordered[index] = group.photos.first { $0.id == group.keeperID }
+        }
+        var seen = Set<String>()
+        return (0..<scannedGroups).compactMap { ordered[$0] }.filter { seen.insert($0.id).inserted }
     }
 
     func refreshAuthorization() async {
@@ -62,6 +75,8 @@ private final class PhotoReviewModel: ObservableObject {
     func reset() {
         stop()
         message = nil
+        preservedKeepers = [:]
+        scannedGroups = 0
         groups = []
         result = nil
         preview = nil
@@ -120,9 +135,12 @@ private final class PhotoReviewModel: ObservableObject {
         commit {
             try await PhotoLibraryScanner.delete(selection)
             self.deleted += ids.count
-            self.groups = self.groups.compactMap { group in
+            self.groups = zip(self.pendingIndices, self.groups).compactMap { index, group in
                 let retained = group.photos.filter { !ids.contains($0.id) }
                 if retained.count == group.photos.count { return group }
+                if retained.count == 1, let keeper = retained.first, keeper.id == group.keeperID {
+                    self.preservedKeepers[index] = keeper
+                }
                 guard retained.count > 1 else { return nil }
                 var remaining = LibraryPhotoGroup(assets: retained.map(\.asset), identical: group.identical)
                 remaining.keep(group.keeperID)
@@ -319,11 +337,11 @@ struct PhotoLibraryReviewView: View {
                     .font(.subheadline).foregroundStyle(.secondary)
             } else {
                 LibraryNotice(message: AppLocalized("Tap a photo to zoom in. Tap Keep to change the keeper. Only photos marked for deletion will be removed."))
-                if !model.albumSaved {
-                    Button { makingAlbum = true } label: {
-                        Label(AppLocalized("Save keepers to a new album"), systemImage: "rectangle.stack.badge.plus")
-                            .font(.subheadline.weight(.semibold))
-                    }
+            }
+            if model.canSaveKeepers {
+                Button { makingAlbum = true } label: {
+                    Label(AppLocalized("Save keepers to a new album"), systemImage: "rectangle.stack.badge.plus")
+                        .font(.subheadline.weight(.semibold))
                 }
             }
         }.libraryCard()

@@ -12,9 +12,18 @@ final class BotAPITriggerDispatcher: @unchecked Sendable {
     static let activeTTL: TimeInterval = BotAPIThreadStore.activeTTL
     static let maxTrackedThreads = BotAPIThreadStore.maxTrackedThreads
 
-    private struct ThreadKey: Hashable, Sendable {
+    private struct ThreadKey: Hashable, Codable, Sendable {
         let botId: String
         let threadId: String
+    }
+
+    // Keep threads.json backwards compatible. The router's unique delivery ID
+    // is embedded in the persisted prompt, including when the VM queues it.
+    // A nil ID records an interruption so a later cache refresh (or relaunch)
+    // cannot turn the preceding answer into a successful poll.
+    private struct RecoveryAnchor: Codable, Equatable {
+        let deliveryId: String?
+        let updatedAt: Date
     }
 
     private struct SessionCacheEntry {
@@ -28,12 +37,13 @@ final class BotAPITriggerDispatcher: @unchecked Sendable {
 
     private let lock = NSLock()
     private let store: BotAPIThreadStore
+    private var recovery: [ThreadKey: RecoveryAnchor] = [:]
     private let now: @Sendable () -> Date
     private let readyTimeout: TimeInterval
 
     /// Turns being driven by this dispatcher instance, including the phase
     /// while a turn is waiting for approval.
-    private var inFlight: Set<ThreadKey> = []
+    private var inFlight: [ThreadKey: String] = [:]
     /// Persisted working/needsApproval records loaded from disk whose live
     /// status has not been verified against ChatStore/runtime yet.
     private var pendingValidation: Set<ThreadKey> = []
@@ -54,6 +64,13 @@ final class BotAPITriggerDispatcher: @unchecked Sendable {
         self.readyTimeout = readyTimeout
         let resolvedStore = store ?? BotAPIThreadStore(now: now)
         self.store = resolvedStore
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .millisecondsSince1970
+        if let data = try? Data(contentsOf: resolvedStore.fileURL.appendingPathExtension("recovery")),
+           let anchors = try? decoder.decode([ThreadKey: RecoveryAnchor].self, from: data) {
+            let cutoff = now().addingTimeInterval(-Self.completedTTL)
+            recovery = anchors.filter { $0.value.updatedAt >= cutoff }
+        }
 
         // A persisted working/needsApproval record is only a hint after launch:
         // verify it against the live runtime/ChatStore before reporting it, so
@@ -116,7 +133,11 @@ final class BotAPITriggerDispatcher: @unchecked Sendable {
         var outcome: BotThreadState?
 
         lock.lock()
-        let inFlightNow = inFlight.contains(key)
+        let inFlightNow = inFlight[key] != nil
+        if let anchor = recovery[key], !inFlightNow,
+           currentTime.timeIntervalSince(anchor.updatedAt) > Self.completedTTL {
+            recovery.removeValue(forKey: key)
+        }
         let cached = sessionCache[key]
         let record = store.record(botId: botId, threadId: threadId)
 
@@ -135,11 +156,14 @@ final class BotAPITriggerDispatcher: @unchecked Sendable {
                     // once the cache is warm (UI follow-ups do not pass through
                     // the dispatcher). Fall back to the persisted reply when
                     // the session has no assistant text cached yet.
-                    outcome = .completed(reply: cached.reply ?? reply)
+                    let visible = cached.reply ?? reply
+                    if !visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        outcome = .completed(reply: visible)
+                    }
                     if currentTime.timeIntervalSince(cached.fetchedAt) > 5 {
                         refreshThread = true
                     }
-                } else {
+                } else if !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     outcome = .completed(reply: reply)
                 }
             case .working:
@@ -173,11 +197,18 @@ final class BotAPITriggerDispatcher: @unchecked Sendable {
             }
         }
 
-        if outcome == nil {
+        // A pending validation or interruption must never fall through to
+        // the UI-session cache, even between two asynchronous store reads.
+        if record == nil, inFlightNow {
+            outcome = .working
+        } else if record == nil, recovery[key]?.deliveryId == nil {
             if let cached {
                 let running = inFlightNow || trackerActive || cached.isRunning
-                let reply = cached.reply ?? ""
-                outcome = running ? .working : .completed(reply: reply)
+                if running {
+                    outcome = .working
+                } else if let reply = cached.reply {
+                    outcome = .completed(reply: reply)
+                }
                 if !inFlightNow && !trackerActive {
                     let age = currentTime.timeIntervalSince(cached.fetchedAt)
                     if cached.isRunning || age > 5 {
@@ -288,7 +319,7 @@ final class BotAPITriggerDispatcher: @unchecked Sendable {
         }
 
         let key = ThreadKey(botId: profile.id, threadId: thread.id)
-        if let busy = reserveTurn(key: key) {
+        if let busy = reserveTurn(key: key, deliveryId: dispatch.deliveryId) {
             // Another turn is already running (or awaiting approval) on this
             // thread: report its state instead of starting a second turn.
             _ = waiter.resolveReady(busy, willComplete: false)
@@ -314,7 +345,7 @@ final class BotAPITriggerDispatcher: @unchecked Sendable {
             // Caller gave up while we were preparing: do not run a turn whose
             // result nobody will read.
             runtime.cancel(sessionId: thread.id)
-            removeTurn(key: key)
+            _ = lock.withLock { interruptTurnLocked(key: key, deliveryId: dispatch.deliveryId, reason: "Timed out preparing Bot turn") }
             return
         }
 
@@ -331,10 +362,10 @@ final class BotAPITriggerDispatcher: @unchecked Sendable {
                     wasPending = pending
                     guard let self else { return }
                     if pending {
-                        self.markNeedsApproval(key: key)
+                        self.markNeedsApproval(key: key, deliveryId: dispatch.deliveryId)
                         waiter.resolveDone(.needsApproval(threadId: sessionId))
                     } else {
-                        self.resumeWorking(key: key)
+                        self.resumeWorking(key: key, deliveryId: dispatch.deliveryId)
                     }
                 }
                 do {
@@ -363,14 +394,12 @@ final class BotAPITriggerDispatcher: @unchecked Sendable {
         }
         approvalMonitor.cancel()
 
-        if let finalText {
-            completeTurn(key: key, reply: finalText)
-            waiter.resolveDone(.completed(reply: finalText, threadId: thread.id))
+        if failureReason == nil, let finalText, !finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            waiter.resolveDone(completeTurn(key: key, deliveryId: dispatch.deliveryId, reply: finalText))
         } else {
-            removeTurn(key: key)
             let reason = failureReason ?? "Bot did not return a reply"
-            AppLogger(category: "BotAPI").warning("Bot API turn failed for bot \(profile.id): \(reason)")
-            waiter.resolveDone(.failed(reason: reason))
+            let failure = lock.withLock { interruptTurnLocked(key: key, deliveryId: dispatch.deliveryId, reason: reason) }
+            waiter.resolveDone(failure)
         }
     }
 
@@ -419,10 +448,7 @@ final class BotAPITriggerDispatcher: @unchecked Sendable {
         }
     }
 
-    /// Reads one persisted active record back from ChatStore/runtime: a live
-    /// turn stays active, while a stale `working`/`needsApproval` record turns
-    /// into `.completed` with the last assistant reply (or is removed when the
-    /// session no longer exists).
+    /// Warm-up, notifications and polling all resolve stale turns here.
     @MainActor
     private func validateStaleRecord(_ key: ThreadKey) async {
         defer {
@@ -431,70 +457,39 @@ final class BotAPITriggerDispatcher: @unchecked Sendable {
             lock.unlock()
         }
 
-        let runningAtStart = isSessionRunningOnMain(botId: key.botId, threadId: key.threadId)
-        lock.lock()
-        let inFlightAtStart = inFlight.contains(key)
-        let stillPending = pendingValidation.contains(key)
-        if inFlightAtStart || runningAtStart || !stillPending {
-            pendingValidation.remove(key)
-            lock.unlock()
-            return
-        }
-        lock.unlock()
+        guard !isSessionRunningOnMain(botId: key.botId, threadId: key.threadId),
+              let record = store.record(botId: key.botId, threadId: key.threadId),
+              record.state.isActive else { return }
+        let anchor = lock.withLock { recovery[key] }
 
         let session = await ChatStore.shared.getSession(key.threadId)
-        let matchingSession: ChatSession? = (session?.botId == key.botId && session?.source == "bot" && session?.isArchivedBotSegment == false) ? session : nil
         let reply: String?
-        if let matchingSession {
-            reply = await ChatStore.shared.latestBotReply(sessionId: matchingSession.id)
+        if let session, session.botId == key.botId, session.source == "bot", !session.isArchivedBotSegment,
+           let anchor, anchor.updatedAt == record.updatedAt, let deliveryId = anchor.deliveryId {
+            reply = await ChatStore.shared.latestBotReply(sessionId: session.id, deliveryId: deliveryId)
         } else {
+            // Legacy record or a crash between the two atomic file writes.
             reply = nil
         }
 
-        let runningAfter = isSessionRunningOnMain(botId: key.botId, threadId: key.threadId)
-        let fetchedAt = now()
-
-        lock.lock()
-        if inFlight.contains(key) {
-            pendingValidation.remove(key)
-            lock.unlock()
-            return
-        }
-        if runningAfter {
-            let state = store.state(botId: key.botId, threadId: key.threadId)
-            if state == .needsApproval {
-                _ = store.setState(botId: key.botId, threadId: key.threadId, state: .working)
+        guard !isSessionRunningOnMain(botId: key.botId, threadId: key.threadId) else { return }
+        lock.withLock {
+            // A newer reservation can also have finished during either await.
+            guard inFlight[key] == nil, pendingValidation.contains(key),
+                  recovery[key] == anchor,
+                  store.record(botId: key.botId, threadId: key.threadId) == record else { return }
+            if let reply, let deliveryId = anchor?.deliveryId {
+                completeTurnLocked(key: key, deliveryId: deliveryId, reply: reply)
+            } else {
+                interruptTurnLocked(key: key, deliveryId: anchor?.deliveryId, reason: "Bot turn interrupted before a final reply was saved")
             }
-            pendingValidation.remove(key)
-            lock.unlock()
-            return
         }
-        if let matchingSession {
-            _ = store.setState(
-                botId: key.botId,
-                threadId: key.threadId,
-                state: .completed(reply: reply ?? "")
-            )
-            sessionCache[key] = SessionCacheEntry(
-                botId: key.botId,
-                threadId: key.threadId,
-                reply: reply,
-                updatedAt: matchingSession.updatedAt,
-                isRunning: false,
-                fetchedAt: fetchedAt
-            )
-        } else {
-            _ = store.remove(botId: key.botId, threadId: key.threadId)
-            sessionCache.removeValue(forKey: key)
-        }
-        pendingValidation.remove(key)
-        lock.unlock()
     }
 
     private func scheduleValidationIfNeeded(for key: ThreadKey) {
         lock.lock()
         guard pendingValidation.contains(key),
-              !inFlight.contains(key),
+              inFlight[key] == nil,
               !validatingKeys.contains(key) else {
             lock.unlock()
             return
@@ -555,22 +550,25 @@ final class BotAPITriggerDispatcher: @unchecked Sendable {
             return
         }
         let key = ThreadKey(botId: botId, threadId: session.id)
-        let snapshotStartedAt = now()
+        let record = store.record(botId: botId, threadId: session.id)
+        if record?.state.isActive == true {
+            scheduleValidationIfNeeded(for: key)
+            return
+        }
+        let anchor = lock.withLock { recovery[key] }
+        guard anchor?.deliveryId == nil else { return }
+        let reply = await ChatStore.shared.latestBotReply(sessionId: session.id, after: anchor?.updatedAt)
         let running = isSessionRunningOnMain(botId: botId, threadId: session.id)
-        let reply = await ChatStore.shared.latestBotReply(sessionId: session.id)
         let fetchedAt = now()
 
         lock.lock()
-        let record = store.record(botId: botId, threadId: session.id)
-        let hasInFlight = inFlight.contains(key)
+        defer { lock.unlock() }
         // If the dispatcher wrote a newer state while this ChatStore read was
         // in flight, the snapshot may predate the final assistant message.
         // Keep the authoritative dispatcher state instead of regressing it.
-        if !hasInFlight, let record, record.updatedAt > snapshotStartedAt {
-            pendingValidation.remove(key)
-            lock.unlock()
-            return
-        }
+        guard inFlight[key] == nil, recovery[key] == anchor,
+              store.record(botId: botId, threadId: session.id) == record else { return }
+        if anchor != nil, reply != nil, !running { saveRecoveryLocked(nil, for: key) }
         sessionCache[key] = SessionCacheEntry(
             botId: botId,
             threadId: session.id,
@@ -579,27 +577,11 @@ final class BotAPITriggerDispatcher: @unchecked Sendable {
             isRunning: running,
             fetchedAt: fetchedAt
         )
-        if !hasInFlight && !running {
-            if record?.state.isActive == true {
-                _ = store.setState(
-                    botId: botId,
-                    threadId: session.id,
-                    state: .completed(reply: reply ?? "")
-                )
-            } else if let existing = record,
-                      case .completed(let existingReply) = existing.state,
-                      existingReply != (reply ?? "") {
-                // Keep an existing persisted reply in sync with follow-up
-                // messages sent from the UI while the app was running.
-                _ = store.setState(
-                    botId: botId,
-                    threadId: session.id,
-                    state: .completed(reply: reply ?? "")
-                )
-            }
+        if !running, let reply, let record,
+           case .completed(let existingReply) = record.state, existingReply != reply {
+            // Keep completed threads in sync with successful UI follow-ups.
+            _ = store.setState(botId: botId, threadId: session.id, state: .completed(reply: reply))
         }
-        pendingValidation.remove(key)
-        lock.unlock()
     }
 
     /// Called when ChatStore no longer has the session (or the row is not a
@@ -617,7 +599,7 @@ final class BotAPITriggerDispatcher: @unchecked Sendable {
         for record in records {
             let key = ThreadKey(botId: record.botId, threadId: record.threadId)
             lock.lock()
-            let live = inFlight.contains(key) || SessionActivityTracker.isActiveThreadSafe(threadId)
+            let live = inFlight[key] != nil || SessionActivityTracker.isActiveThreadSafe(threadId)
             if !live {
                 pendingValidation.remove(key)
             }
@@ -638,27 +620,52 @@ final class BotAPITriggerDispatcher: @unchecked Sendable {
 
     // MARK: - Thread records
 
+    /// Caller holds lock. Match the thread store's timestamp encoding exactly
+    /// so a leftover anchor can never validate a different working record.
+    private func saveRecoveryLocked(_ anchor: RecoveryAnchor?, for key: ThreadKey) {
+        recovery[key] = anchor
+        let cutoff = now().addingTimeInterval(-Self.completedTTL)
+        recovery = recovery.filter { inFlight[$0.key] != nil || $0.value.updatedAt >= cutoff }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .millisecondsSince1970
+        do {
+            try FileManager.default.createDirectory(at: store.directory, withIntermediateDirectories: true)
+            try encoder.encode(recovery).write(to: store.fileURL.appendingPathExtension("recovery"), options: .atomic)
+        } catch {
+            AppLogger(category: "BotAPI").warning("Could not save Bot turn recovery metadata: \(error)")
+        }
+    }
+
+    private func setActiveLocked(_ state: BotAPIThreadStoreState, key: ThreadKey, deliveryId: String?) {
+        let timestamp = now()
+        _ = store.setState(botId: key.botId, threadId: key.threadId, state: state, at: timestamp)
+        saveRecoveryLocked(RecoveryAnchor(deliveryId: deliveryId, updatedAt: timestamp), for: key)
+    }
+
     /// Reserves `key` as `.working`. Returns a non-nil outcome when the thread
     /// already has an active turn (or pending approval), in which case no new
     /// turn may start.
-    private func reserveTurn(key: ThreadKey) -> BotTriggerOutcome? {
+    private func reserveTurn(key: ThreadKey, deliveryId: String) -> BotTriggerOutcome? {
         lock.lock()
         defer { lock.unlock() }
+        // The bounded disk store may expire or evict a still-running turn.
+        if inFlight[key] != nil {
+            return store.state(botId: key.botId, threadId: key.threadId) == .needsApproval
+                ? .needsApproval(threadId: key.threadId) : .working(threadId: key.threadId)
+        }
         if let record = store.record(botId: key.botId, threadId: key.threadId) {
             let tracking = SessionActivityTracker.isActiveThreadSafe(key.threadId)
             let isPendingValidation = pendingValidation.contains(key)
             // A record that survived a relaunch blocks only after the live
             // runtime/tracker confirms it is still running; otherwise a new
             // turn replaces it.
-            let verifiedRunning = inFlight.contains(key)
-                || tracking
-                || !isPendingValidation
+            let verifiedRunning = tracking || !isPendingValidation
             if record.state.isActive && verifiedRunning {
                 switch record.state {
                 case .working:
                     return .working(threadId: key.threadId)
                 case .needsApproval:
-                    if isPendingValidation && !inFlight.contains(key) {
+                    if isPendingValidation {
                         return .working(threadId: key.threadId)
                     }
                     return .needsApproval(threadId: key.threadId)
@@ -667,37 +674,48 @@ final class BotAPITriggerDispatcher: @unchecked Sendable {
                 }
             }
         }
-        inFlight.insert(key)
+        inFlight[key] = deliveryId
         pendingValidation.remove(key)
-        _ = store.setState(botId: key.botId, threadId: key.threadId, state: .working)
+        sessionCache.removeValue(forKey: key)
+        setActiveLocked(.working, key: key, deliveryId: deliveryId)
         return nil
     }
 
-    private func markNeedsApproval(key: ThreadKey) {
+    private func markNeedsApproval(key: ThreadKey, deliveryId: String) {
         lock.lock()
         defer { lock.unlock() }
-        guard inFlight.contains(key) else { return }
-        _ = store.setState(botId: key.botId, threadId: key.threadId, state: .needsApproval)
+        guard inFlight[key] == deliveryId else { return }
+        setActiveLocked(.needsApproval, key: key, deliveryId: deliveryId)
     }
 
-    private func resumeWorking(key: ThreadKey) {
+    private func resumeWorking(key: ThreadKey, deliveryId: String) {
         lock.lock()
         defer { lock.unlock() }
-        guard inFlight.contains(key) else { return }
-        _ = store.setState(botId: key.botId, threadId: key.threadId, state: .working)
+        guard inFlight[key] == deliveryId else { return }
+        setActiveLocked(.working, key: key, deliveryId: deliveryId)
     }
 
-    private func completeTurn(key: ThreadKey, reply: String) {
+    private func ownsDeliveryLocked(_ key: ThreadKey, deliveryId: String?) -> Bool {
+        if let live = inFlight[key] { return live == deliveryId }
+        return pendingValidation.contains(key) && recovery[key]?.deliveryId == deliveryId
+    }
+
+    private func completeTurn(key: ThreadKey, deliveryId: String, reply: String) -> BotTriggerOutcome {
+        lock.withLock { completeTurnLocked(key: key, deliveryId: deliveryId, reply: reply) }
+    }
+
+    @discardableResult
+    private func completeTurnLocked(key: ThreadKey, deliveryId: String, reply: String) -> BotTriggerOutcome {
+        guard ownsDeliveryLocked(key, deliveryId: deliveryId) else { return .failed(reason: "Bot turn superseded") }
         let timestamp = now()
-        lock.lock()
-        defer { lock.unlock() }
-        inFlight.remove(key)
+        inFlight.removeValue(forKey: key)
         pendingValidation.remove(key)
         _ = store.setState(
             botId: key.botId,
             threadId: key.threadId,
             state: .completed(reply: reply)
         )
+        saveRecoveryLocked(nil, for: key)
         sessionCache[key] = SessionCacheEntry(
             botId: key.botId,
             threadId: key.threadId,
@@ -706,14 +724,21 @@ final class BotAPITriggerDispatcher: @unchecked Sendable {
             isRunning: false,
             fetchedAt: timestamp
         )
+        return .completed(reply: reply, threadId: key.threadId)
     }
 
-    private func removeTurn(key: ThreadKey) {
-        lock.lock()
-        defer { lock.unlock() }
-        inFlight.remove(key)
+    /// Polling has no failure case. Remove the active record (404) and
+    /// suppress unanchored cache fallback for this interrupted request.
+    @discardableResult
+    private func interruptTurnLocked(key: ThreadKey, deliveryId: String?, reason: String) -> BotTriggerOutcome {
+        guard ownsDeliveryLocked(key, deliveryId: deliveryId) else { return .failed(reason: "Bot turn superseded") }
+        inFlight.removeValue(forKey: key)
         pendingValidation.remove(key)
+        sessionCache.removeValue(forKey: key)
+        saveRecoveryLocked(RecoveryAnchor(deliveryId: nil, updatedAt: now()), for: key)
         _ = store.remove(botId: key.botId, threadId: key.threadId)
+        AppLogger(category: "BotAPI").warning("Bot API turn failed for bot \(key.botId): \(reason)")
+        return .failed(reason: reason)
     }
 }
 

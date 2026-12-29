@@ -2,24 +2,10 @@
 // finish event is an interruption, not a completed turn and not "the model
 // returned nothing".
 //
-// Provider layer (AIChatViewModel+SSEStream.swift processStreamEvents):
-//   * `result.stopReason` is set ONLY by a `.done(stopReason:)` event; a stream
-//     that simply returns leaves it nil.
-//   * `result.isStreamInterrupted` is set ONLY when the stream THROWS
-//     (catch block ~1011). A silent EOF does not throw, so it stays false.
-// Loop layer (AIChatViewModel.swift):
-//   * `isEmptyResponse` (~6434): nil stop + no text + no tool → EMPTY →
-//     `LLMError.transientError` → auto-retry → group fallback. (This is the
-//     path Android's fcf438048 cites as "iOS already treats this as a
-//     transient error".)
-//   * no-tool exit (~6886) and post-tool exit (~7318): a nil stopReason with
-//     content is surfaced as "The connection dropped — this reply may be
-//     incomplete" with `canResume = true`; with no content as "Response ended
-//     unexpectedly". Before that fix a partial reply was persisted as complete.
-//
-// Android's StreamDropNoFinishTest pins the provider half; iOS had nothing.
-// This script ports the event reduction and the loop classification and
-// greps the sources for the wiring. Standalone (`swift StreamDropNoFinishTests.swift`).
+// A silent EOF preserves a nil stop. Empty streams enter transient retry,
+// while a partial response or tool preview surfaces an interruption. Thrown
+// errors propagate to the caller. No path can dispatch unconfirmed calls.
+// Standalone: swift StreamDropNoFinishTests.swift
 
 import Foundation
 
@@ -70,28 +56,34 @@ struct StreamResult: Equatable {
     var isStreamInterrupted = false
     var stopReason: StopReason? = nil
     var sawContentBlockStart = false
+    var hasToolPreview = false
 }
 
-/// Port of processStreamEvents' reduction: events fold into the result; a
-/// throw marks `isStreamInterrupted`; a plain end of the sequence sets NOTHING.
-func reduce(_ events: [StreamEvent], throwsAfter: Int? = nil) -> StreamResult {
+func reduceStream(_ events: [StreamEvent], throwsAfter: Int? = nil) throws -> StreamResult {
     var r = StreamResult()
-    do {
-        for (i, ev) in events.enumerated() {
-            if let n = throwsAfter, i == n { throw StreamFailure() }
-            switch ev {
-            case .contentBlockStart: r.sawContentBlockStart = true
-            case .textDelta(let t): r.assistantText += t
-            case .toolCallComplete(_, let name): r.toolEntries.append(name)
-            case .reasoningContent(let s): r.reasoningContent = (r.reasoningContent ?? "") + s
-            case .done(let reason): r.stopReason = reason
-            }
+    for (i, ev) in events.enumerated() {
+        if throwsAfter == i { throw StreamFailure() }
+        switch ev {
+        case .contentBlockStart(let block):
+            r.sawContentBlockStart = true
+            if case .toolUse = block { r.hasToolPreview = true }
+        case .textDelta(let t): r.assistantText += t
+        case .toolCallComplete(_, let name): r.toolEntries.append(name)
+        case .reasoningContent(let s): r.reasoningContent = (r.reasoningContent ?? "") + s
+        case .done(let reason):
+            if let prior = r.stopReason, prior != .endTurn, reason == .endTurn { continue }
+            r.stopReason = reason
         }
-        if let n = throwsAfter, n >= events.count { throw StreamFailure() }
-    } catch {
-        r.isStreamInterrupted = true
     }
+    if throwsAfter == events.count { throw StreamFailure() }
     return r
+}
+
+func reduce(_ events: [StreamEvent]) -> StreamResult { try! reduceStream(events) }
+
+func confirmed(_ r: StreamResult) -> [String] {
+    guard r.stopReason == .toolUse, !r.isStreamInterrupted else { return [] }
+    return r.toolEntries
 }
 
 /// Verbatim port of AIChatViewModel.isEmptyResponse.
@@ -100,13 +92,14 @@ func isEmptyResponse(_ r: StreamResult) -> Bool {
         && !r.isStreamInterrupted
         && r.stopReason != .maxTokens
         && r.stopReason != .refusal
+        && !r.hasToolPreview
 }
 
 /// The loop's verdict on a finished stream, in shipping order.
 enum Verdict: Equatable {
     case transientRetry                    // isEmptyResponse → transientError → auto-retry / fallback
     case interruptedResume(partial: Bool)  // nil stopReason surfaced with Resume (partial = text arrived)
-    case resumePath                        // stream threw → isStreamInterrupted (Resume path owns it)
+    case resumePath                        // explicitly interrupted result
     case completed                         // concrete stopReason, normal handling
 }
 func verdict(_ r: StreamResult) -> Verdict {
@@ -123,7 +116,7 @@ do {
     let r = reduce([.contentBlockStart(.text), .textDelta("partial reply "), .textDelta("that got cut")])
     check("content arrived", r.assistantText == "partial reply that got cut")
     checkEq("stopReason stays nil (only .done sets it)", r.stopReason, nil)
-    check("isStreamInterrupted is NOT set by a silent EOF (only a throw sets it)", r.isStreamInterrupted, false)
+    check("silent EOF leaves the explicit interruption flag unset", r.isStreamInterrupted, false)
     check("not classified as an empty response (text is present)", isEmptyResponse(r), false)
     checkEq("verdict: surfaced as a dropped connection with Resume, partial text kept",
             verdict(r), .interruptedResume(partial: true))
@@ -139,7 +132,7 @@ do {
 
     // Tool block started, never completed, no stop: nothing usable.
     let r3 = reduce([.contentBlockStart(.toolUse(id: "t1", name: "shell_execute"))])
-    checkEq("tool block start without completion → transient retry", verdict(r3), .transientRetry)
+    checkEq("unfinished tool preview surfaces an interruption", verdict(r3), .interruptedResume(partial: false))
     check("…no tool entry was materialised", r3.toolEntries.isEmpty)
 }
 
@@ -178,20 +171,28 @@ do {
     checkEq("endTurn with no content → transient retry", verdict(emptyStop), .transientRetry)
 }
 
-// MARK: - [4] a thrown stream is the Resume path, not empty
+// MARK: - [4] errors propagate and unconfirmed entries stay out of dispatch
 
-print("\n[4] stream throws mid-flight")
-do {
-    let r = reduce([.contentBlockStart(.text), .textDelta("half"), .done(stopReason: .endTurn)], throwsAfter: 2)
-    check("isStreamInterrupted=true", r.isStreamInterrupted)
-    checkEq("stopReason nil (the done event never arrived)", r.stopReason, nil)
-    check("text before the throw is kept", r.assistantText == "half")
-    check("not empty (interrupted is exempt)", isEmptyResponse(r), false)
-    checkEq("verdict: resume path", verdict(r), .resumePath)
-
-    let r2 = reduce([], throwsAfter: 0)
-    check("throw before any event: interrupted", r2.isStreamInterrupted)
-    check("…and NOT empty (retry belongs to the error's own catch, not the empty path)", isEmptyResponse(r2), false)
+print("\n[4] stream errors and unfinished batches")
+let toolEvents: [StreamEvent] = [
+    .contentBlockStart(.toolUse(id: "t1", name: "write")),
+    .toolCallComplete(id: "t1", name: "write"),
+    .contentBlockStart(.toolUse(id: "t2", name: "write")),
+    .toolCallComplete(id: "t2", name: "write")
+]
+for stop: StopReason? in [nil, .refusal, .maxTokens, .endTurn, .toolUse] {
+    var result = reduce(toolEvents + (stop.map { [.done(stopReason: $0)] } ?? []))
+    checkEq("dispatch count for \(String(describing: stop))", confirmed(result).count, stop == .toolUse ? 2 : 0)
+    result.isStreamInterrupted = true
+    check("interrupted batch discarded", confirmed(result).isEmpty)
+}
+for count in [0, 2, 4] {
+    do {
+        _ = try reduceStream(toolEvents + [.done(stopReason: .toolUse)], throwsAfter: count)
+        check("throw must not return a dispatchable result", false)
+    } catch {
+        check("throw after \(count) events reaches caller", error is StreamFailure)
+    }
 }
 
 // MARK: - [5] shipping source cross-check
@@ -206,10 +207,11 @@ let sse = sourceOf("Agent/Chat/AIChatViewModel+SSEStream.swift")
 let vm = chatViewModelSource()
 check("SSEStream source read", !sse.isEmpty)
 check("view model source read", !vm.isEmpty)
-check("isStreamInterrupted is set in the stream's catch block",
-      sse.contains("} catch {\n            result.isStreamInterrupted = true"))
-checkEq("…and nowhere else in the stream reducer",
-        sse.components(separatedBy: "result.isStreamInterrupted = true").count - 1, 1)
+check("cancellation and stalls propagate to the caller",
+      sse.contains("} catch is CancellationError {") && sse.contains("throw CancellationError()")
+        && sse.contains("if let interruption = stallWatchdog.interruption { throw interruption }"))
+check("throwing streams clean up provisional tools",
+      vm.contains("if !consumedStream && !Task.isCancelled { discardToolPreviews() }"))
 check("stopReason is assigned from the done event only",
       sse.contains("result.stopReason = reason"))
 checkEq("…exactly one assignment site", sse.components(separatedBy: "result.stopReason = ").count - 1, 1)
@@ -224,17 +226,22 @@ check("…partial reply is worded as a dropped connection, not as empty",
       vm.contains("The connection dropped — this reply may be incomplete. Tap Resume to continue."))
 check("…and the no-content variant is distinct",
       vm.contains("Response ended unexpectedly (no content received)"))
-check("post-tool exit also surfaces nil stopReason with Resume",
-      vm.contains("logger.warning(\"Agent loop stopped: stream ended without stop reason\")"))
-check("both sites arm canResume", {
-    // Each nil-stop block must be followed by `canResume = true` before the next 'hitTurnLimit'.
-    var ok = true
-    for needle in ["if stopReason == nil {", "logger.warning(\"Agent loop stopped: stream ended without stop reason\")"] {
-        guard let r = vm.range(of: needle) else { ok = false; continue }
-        let tail = vm[r.upperBound...].prefix(2000)
-        if !tail.contains("canResume = true") { ok = false }
-    }
-    return ok
+check("nil stop arms Resume before dispatch", {
+    guard let start = vm.range(of: "if stopReason == nil {"),
+          let end = vm.range(of: "} else if stopReason == .maxTokens {", range: start.upperBound..<vm.endIndex)
+    else { return false }
+    return vm[start.upperBound..<end.lowerBound].contains("canResume = true")
+}())
+check("preview-only EOF is not a transient empty stream", vm.contains("&& !hasToolPreview()"))
+check("authorization precedes history and tool dispatch", {
+    guard vm.contains("guard result.stopReason == .toolUse, !result.isStreamInterrupted else { return [] }"),
+          let gate = vm.range(of: "let confirmed = Self.confirmedToolEntries(streamResult)"),
+          let history = vm.range(of: "assistantParts.append(.toolUse"),
+          let nonempty = vm.range(of: "guard !toolEntries.isEmpty else {"),
+          let dispatch = vm.range(of: "await self.executeSingleToolUse(")
+    else { return false }
+    return gate.lowerBound < history.lowerBound && history.lowerBound < nonempty.lowerBound
+        && nonempty.lowerBound < dispatch.lowerBound
 }())
 check("the old text-only guard is gone (partial reply no longer persisted as complete)",
       vm.contains("if stopReason == nil && assistantText.isEmpty {"), false)

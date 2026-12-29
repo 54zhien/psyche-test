@@ -16,6 +16,7 @@ struct RawMessage {
     var providerInstanceId: String?, reasoningEchoJSON: String?
 }
 struct Logger {
+    func verbose(_ s: String) {}
     func info(_ s: String) {}
     func error(_ s: String) {}
 }
@@ -30,13 +31,26 @@ final class Store {
     static func colText(_ stmt: OpaquePointer?, _ index: Int32) -> String {
         String(cString: sqlite3_column_text(stmt, index))
     }
+    static func bindJSON(_ json: Data, to stmt: OpaquePointer?, at index: Int32) -> Int32 {
+        json.withUnsafeBytes { bytes in
+            sqlite3_bind_text64(stmt, index, bytes.bindMemory(to: CChar.self).baseAddress,
+                                UInt64(bytes.count), sqliteTransient, UInt8(SQLITE_UTF8))
+        }
+    }
+    static func decodeJSONColumn<T: Decodable>(
+        _ type: T.Type, from stmt: OpaquePointer?, at index: Int32, using decoder: JSONDecoder
+    ) -> T? {
+        guard let bytes = sqlite3_column_text(stmt, index) else { return nil }
+        let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(stmt, index)))
+        return try? decoder.decode(type, from: data)
+    }
     static func partFlags(for parts: [Part]) -> Int { 1 }
     func invalidateSessionListCache(sessionId: String) {}
     func recomputeStoredPreview(sessionId: String) {}
     func markDirty(recordType: String, recordId: String, operation: String = "upsert") {
         sql("INSERT INTO dirty VALUES ('\(recordId)')")
     }
-    func updateStoredPreview(sessionId: String, parts: [Part], partsJSON: String, role: Role, sortOrder: Int) -> Bool {
+    func updateStoredPreview(sessionId: String, parts: [Part], flags: Int, role: Role, sortOrder: Int) -> Bool {
         sql("UPDATE sessions SET preview = \(sortOrder) WHERE id = '\(sessionId)'")
         return true
     }

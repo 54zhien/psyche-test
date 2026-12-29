@@ -95,7 +95,7 @@ extension AIChatViewModel {
         let lastBlocks = (messages.last?.role == .assistant) ? messages.last!.blocks.count : -1
         let lastRole = messages.last.map { $0.role == .assistant ? "assistant" : "user" } ?? "nil"
         logger.info("⏹️ cancel() START session=\(self.sessionId ?? "nil") isProcessing=\(self.isProcessing) lastRole=\(lastRole) lastBlocks=\(lastBlocks) currentTask=\(self.currentTask != nil)")
-        dumpCandidateState("cancel-START")
+        if activeTurnAssistantMessageId != nil { dumpCandidateState("cancel-START") }
         // Snapshot the queue + on-screen
         // messages at Stop time, and again 500ms later, so we can see whether a
         // queued candidate that drains after Stop actually lands on screen.
@@ -168,9 +168,8 @@ extension AIChatViewModel {
             logger.info("🔥 cache keep-alive: cancelling on user cancel — session=\(sid.prefix(8))")
             CacheKeepAliveManager.shared.cancelKeepAlive(sessionId: sid)
         }
-        // Don't modify blocks here — the cancelled task may still be writing to them.
-        // The task's error handler checks userDidCancel to mark as interrupted and
-        // set canResume. We set isProcessing = false immediately for responsive UI.
+        // Keep the assistant ID through the idle transition. Cleanup consumes
+        // the stop even if the turn was still waiting for a slot and has no ID.
         isProcessing = false
         // Finish the stopped row before another turn can start. The
         // cancelled task must not later clean up a newer turn.

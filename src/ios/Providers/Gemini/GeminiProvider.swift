@@ -212,13 +212,8 @@ final class GeminiProvider: LLMProvider {
                 do {
                     for try await line in bytes.lines {
                         guard !Task.isCancelled else { break }
-                        guard line.hasPrefix("data: ") else { continue }
-
-                        let jsonStr = String(line.dropFirst(6))
-                        guard let jsonData = jsonStr.data(using: .utf8),
-                              let json = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else { continue }
-
-                        let events = self.parseStreamChunk(json)
+                        guard let json = try Self.streamPayload(line) else { continue }
+                        let events = Self.parseStreamChunk(self.unwrapCloudCodeResponse(json))
                         #if DEBUG
                         if !events.isEmpty {
                             self.logStreamChunk(json, events: events)
@@ -228,7 +223,6 @@ final class GeminiProvider: LLMProvider {
                             continuation.yield(event)
                         }
                     }
-                    continuation.yield(.done)
                     continuation.finish()
                 } catch {
                     if !Task.isCancelled {
@@ -587,52 +581,59 @@ final class GeminiProvider: LLMProvider {
                         cacheCreationInputTokens: nil, cacheReadInputTokens: cachedTokens)
     }
 
+    /// A dropped frame can hide either a function call or a safety decision.
+    static func streamPayload(_ line: String) throws -> [String: Any]? {
+        guard line.hasPrefix("data:") else { return nil }
+        let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+        guard !payload.isEmpty, payload != "[DONE]" else { return nil }
+        guard let json = JSONSerialization.parseStrictJSONObject(Data(payload.utf8)) else {
+            throw LLMError.providerError(message: "Invalid or truncated Gemini stream event")
+        }
+        return json
+    }
+
     /// Parse a single SSE chunk from streaming response into events.
-    private func parseStreamChunk(_ json: [String: Any]) -> [GeminiStreamEvent] {
+    static func parseStreamChunk(_ effective: [String: Any]) -> [GeminiStreamEvent] {
         var events: [GeminiStreamEvent] = []
-        let effective = unwrapCloudCodeResponse(json)
         // [T-agent-model-identity] The served model, as the API names it.
         if let mv = effective["modelVersion"] as? String, !mv.isEmpty {
             events.append(.responseModel(mv))
         }
 
-        guard let candidates = effective["candidates"] as? [[String: Any]],
-              let first = candidates.first,
-              let content = first["content"] as? [String: Any],
-              let parts = content["parts"] as? [[String: Any]] else {
-            // Could be usage-only chunk
-            if let usage = extractUsage(json) {
-                events.append(.usage(usage))
-            }
+        if effective["error"] is [String: Any] {
+            events.append(.finishReason("ERROR"))
             return events
         }
-
+        // Final and safety-only chunks often have no content.parts.
+        let first = (effective["candidates"] as? [[String: Any]])?.first
+        let content = first?["content"] as? [String: Any]
+        let parts = content?["parts"] as? [[String: Any]] ?? []
         for part in parts {
             if let text = part["text"] as? String, !text.isEmpty {
                 let isThought = part["thought"] as? Bool ?? false
                 events.append(isThought ? .thinkingDelta(text) : .textDelta(text))
             }
-            if let fc = part["functionCall"] as? [String: Any],
-               let name = fc["name"] as? String {
-                let args = fc["args"] as? [String: Any] ?? [:]
+            if let value = part["functionCall"] {
+                // Missing args denotes a parameterless call. An explicit null,
+                // scalar or array invalidates the whole pending batch.
+                guard let fc = value as? [String: Any], let name = fc["name"] as? String, !name.isEmpty,
+                      let args = (fc["args"] ?? [String: Any]()) as? [String: Any] else {
+                    events.append(.finishReason("MALFORMED_FUNCTION_CALL"))
+                    return events
+                }
                 let thoughtSig = part["thoughtSignature"] as? String
                 events.append(.functionCall(name: name, args: args, thoughtSignature: thoughtSig))
             }
         }
 
-        // Check finish reason
-        if let finishReason = first["finishReason"] as? String {
-            if finishReason == "STOP" {
-                events.append(.finishReason("end_turn"))
-            } else if finishReason == "MAX_TOKENS" {
-                events.append(.finishReason("max_tokens"))
-            }
-            // Note: Gemini doesn't have a "tool_use" finish reason; function calls
-            // come as parts in the same response chunk. We detect them from the events.
+        if let feedback = effective["promptFeedback"] as? [String: Any],
+           let block = feedback["blockReason"] as? String, !block.isEmpty {
+            events.append(.finishReason("SAFETY"))
+        } else if let reason = first?["finishReason"] as? String, !reason.isEmpty {
+            events.append(.finishReason(reason))
         }
-
-        if let usage = extractUsage(json) {
-            events.append(.usage(usage))
+        if let usage = effective["usageMetadata"] as? [String: Any] {
+            events.append(.usage(parseUsageMetadata(usage)))
         }
 
         return events
@@ -835,8 +836,6 @@ final class GeminiProvider: LLMProvider {
                 parts.append("  → usage: in=\(usage.inputTokens) out=\(usage.outputTokens)")
             case .responseModel(let m):
                 parts.append("  → modelVersion: \(m)")
-            case .done:
-                parts.append("  → done")
             }
         }
 
@@ -869,7 +868,6 @@ enum GeminiStreamEvent {
     case usage(LLMUsage)
     /// [T-agent-model-identity] `modelVersion` as reported by the API.
     case responseModel(String)
-    case done
 }
 
 // MARK: - Gemini Generate Response (non-streaming)

@@ -59,7 +59,7 @@ enum AgentJobTarget: Equatable, Codable {
     case new
     /// Appended as a new turn to an existing session.
     case followUp(sessionId: String)
-    /// Re-run an existing session from a given user message.
+    /// The persisted user row's id. Older archives may hold a live bubble UUID.
     case rerun(sessionId: String, messageId: String)
     /// A hidden child session of `parentSessionId` (`parent_session_id` set).
     /// `parentToolUseId` is the `delegate_task` block that spawned it, or nil
@@ -177,6 +177,9 @@ final class AgentJob: Identifiable {
     /// (`claimFire` / the end of `fire`), which the armed timer and "Run now"
     /// both go through, so the two can never fire the same run twice.
     var fireInFlight = false
+    /// The store checks this synchronously, including for an off-schedule
+    /// fire whose caller is independent of the job's timer task.
+    var rerunCancellation: CancellationFlag?
     /// Persisted before dispatch so a crash cannot silently run the same
     /// external action a second time.
     var dispatchStartedAt: Date?
@@ -336,6 +339,7 @@ final class AgentJob: Identifiable {
     }
 
     fileprivate func markFinished(_ final: AgentJobState, result: String?) {
+        rerunCancellation?.cancel()
         state = final
         finishedAt = Date()
         resultText = result
@@ -630,6 +634,7 @@ final class AgentJobRegistry: ObservableObject {
                 ScheduledJobRunner.arm(job, firstFireAt: next)
             }
         } else {
+            job.rerunCancellation?.cancel()
             job.task?.cancel()
             job.task = nil
             JobInsuranceNotification.cancel(jobId: jobId)
@@ -670,6 +675,7 @@ final class AgentJobRegistry: ObservableObject {
 
     /// Drop a job entirely (after cancel).
     func remove(jobId: String) {
+        jobs[jobId]?.rerunCancellation?.cancel()
         jobs[jobId]?.task?.cancel()
         jobs[jobId] = nil
         JobInsuranceNotification.cancel(jobId: jobId)

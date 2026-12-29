@@ -124,31 +124,22 @@ extension CloudSyncEngine {
             )
 
         case "SessionFile":
-            let sessionId = record["sessionId"] as? String ?? ""
-            let relativePath = record["relativePath"] as? String ?? ""
-            let relComponents = relativePath.split(separator: "/").map(String.init)
-            guard !sessionId.isEmpty, !sessionId.contains("/"), sessionId != ".", sessionId != "..",
-                  !relativePath.isEmpty, !relativePath.hasPrefix("/"), !relComponents.contains("..") else {
-                logger.warning("[iCloud] Refusing unsafe SessionFile path: session='\(sessionId)' path='\(relativePath)'")
-                return
-            }
-            if let asset = record["asset"] as? CKAsset, let srcURL = asset.fileURL {
-                let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
-                let baseURL = library.appendingPathComponent("PsycheChat/psyche", isDirectory: true)
-                    .appendingPathComponent(sessionId, isDirectory: true)
-                let destURL = relComponents.reduce(baseURL) { $0.appendingPathComponent($1) }
-                let canonicalBase = baseURL.standardizedFileURL.path
-                let canonicalDest = destURL.standardizedFileURL.path
-                guard canonicalDest.hasPrefix(canonicalBase + "/") else {
-                    logger.warning("[iCloud] Refusing escaping SessionFile path: \(canonicalDest)")
-                    return
+            guard let sessionId = record["sessionId"] as? String,
+                  let relativePath = record["relativePath"] as? String,
+                  let destination = SessionFileSync.safeURL(sessionId: sessionId, relativePath: relativePath),
+                  let source = (record["asset"] as? CKAsset)?.fileURL else { return }
+            do {
+                let attributes = try FileManager.default.attributesOfItem(atPath: source.path)
+                guard let size = record["fileSize"] as? Int ?? attributes[.size] as? Int else {
+                    throw CocoaError(.fileReadCorruptFile)
                 }
-                let fm = FileManager.default
-                try? fm.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                // Overwrite if exists (last-write-wins)
-                if fm.fileExists(atPath: destURL.path) { try? fm.removeItem(at: destURL) }
-                try? fm.copyItem(at: srcURL, to: destURL)
-                logger.info("[iCloud] synced session file: \(sessionId)/\(relativePath)")
+                let asset = PortableAsset(key: "asset", fileURL: source, size: size, mimeType: nil)
+                let installed = try await SessionFileSync.install(
+                    asset, at: destination, sessionId: sessionId, relativePath: relativePath,
+                    remoteUpdatedAt: record["updatedAt"] as? Date ?? record.modificationDate)
+                if installed { logger.info("[iCloud] synced session file: \(sessionId)/\(relativePath)") }
+            } catch {
+                logger.error("[iCloud] session file install failed: \(error.localizedDescription)")
             }
 
         case "Skill":

@@ -572,7 +572,11 @@ final class SessionConcurrencyManager: ObservableObject {
 
     @Published private(set) var runningSessions: Set<String> = []
     @Published private(set) var suspendedSessions: [String] = []
-    private var waiters: [(id: String, continuation: CheckedContinuation<Void, Never>)] = []
+    private var waiters: [(id: String, continuation: CheckedContinuation<Bool, Never>)] = []
+    // A woken task has not yet resumed on the main actor. Reserve its slot so
+    // a fresh arrival cannot take it in the meantime.
+    private var reservedSlots = 0
+    var hasAvailableSlot: Bool { runningSessions.count + reservedSlots < maxConcurrent }
 
     /// [T-limits-per-parent] The only way in. An `exempt` run (a sub agent)
     /// gets a lease that holds no slot and never waits; everyone else waits for
@@ -591,18 +595,23 @@ final class SessionConcurrencyManager: ObservableObject {
 
     /// Acquire a processing slot. Returns immediately if under limit, otherwise suspends until a slot opens.
     private func acquireSlot(sessionId: String) async throws {
-        if runningSessions.count < maxConcurrent {
+        try Task.checkCancellation()
+        if hasAvailableSlot {
             runningSessions.insert(sessionId)
             return
         }
 
         // Over limit — suspend and wait
         suspendedSessions.append(sessionId)
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        let granted = await withCheckedContinuation { continuation in
             waiters.append((id: sessionId, continuation: continuation))
         }
-        // After resuming, check if the task was cancelled while waiting
-        try Task.checkCancellation()
+        guard granted else { throw CancellationError() } // cancelWait did not grant a slot.
+        reservedSlots -= 1
+        if Task.isCancelled {
+            resumeNextWaiter()
+            throw CancellationError()
+        }
         runningSessions.insert(sessionId)
     }
 
@@ -617,7 +626,7 @@ final class SessionConcurrencyManager: ObservableObject {
         suspendedSessions.removeAll { $0 == sessionId }
         if let idx = waiters.firstIndex(where: { $0.id == sessionId }) {
             let waiter = waiters.remove(at: idx)
-            waiter.continuation.resume()
+            waiter.continuation.resume(returning: false)
         }
     }
 
@@ -627,10 +636,11 @@ final class SessionConcurrencyManager: ObservableObject {
     }
 
     private func resumeNextWaiter() {
-        guard !waiters.isEmpty else { return }
+        guard !waiters.isEmpty, hasAvailableSlot else { return }
         let next = waiters.removeFirst()
+        reservedSlots += 1
         suspendedSessions.removeAll { $0 == next.id }
-        next.continuation.resume()
+        next.continuation.resume(returning: true)
     }
 }
 

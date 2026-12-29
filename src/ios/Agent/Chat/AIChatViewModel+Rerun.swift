@@ -13,10 +13,54 @@ import os.log
 
 private let logger = AppLogger(category: "AIChatVM")
 
+/// Scope the original Codable parts to the lifetime of the displayed bubble.
+/// They share storage with the loaded/just-written rows. AgentMessage alone
+/// drops signatures, snapshots and statuses and cannot detect same-ID edits.
+@MainActor
+private final class ToolRowVersions {
+    static let byBubble = NSMapTable<ChatMessage, ToolRowVersions>(
+        keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory
+    )
+    var parts: [String: [ContentPart]] = [:]
+}
+
+extension ChatMessage {
+    @MainActor private var toolRows: ToolRowVersions {
+        if let versions = ToolRowVersions.byBubble.object(forKey: self) { return versions }
+        let versions = ToolRowVersions()
+        ToolRowVersions.byBubble.setObject(versions, forKey: self)
+        return versions
+    }
+
+    @MainActor var toolRowVersions: [String: [ContentPart]] {
+        get { toolRows.parts }
+        set { toolRows.parts = newValue }
+    }
+
+    @MainActor func recordToolRow(_ row: RawMessage) {
+        historySourceIds.insert(row.id)
+        toolRows.parts[row.id] = row.parts
+    }
+}
+
+/// The in-memory suffix replacement and the identities needed to apply the
+/// same cut to the stored parts (which also carry snapshots and signatures).
+struct ToolRerunCut: Sendable {
+    let entryIndex: Int
+    let expectedTail: [String]
+    let expectedParts: [String: [ContentPart]]
+    let targetID: String
+    let useIDs: [String]
+    let resultIDs: Set<String>
+    let kept: [AgentMessage]
+}
+
 extension AIChatViewModel {
     @discardableResult
     func retryFromMessage(_ messageId: UUID, replacementAttachments: [InputAttachment]? = nil,
-                          expectedMessageID: String? = nil) async -> Bool {
+                          expectedMessageID: String? = nil,
+                          canCommit: (@Sendable () -> Bool)? = nil,
+                          beforeLaunch: (@MainActor () -> Bool)? = nil) async -> Bool {
         settlePendingStop(before: "retryFromMessage")
         defer { if let replacementAttachments { Self.cleanupAttachmentFiles(replacementAttachments) } }
         guard !isProcessing, !isTruncatingForRetry, let sid = sessionId,
@@ -60,10 +104,13 @@ extension AIChatViewModel {
             replacement = (source.parts, newParts + retained)
         }
 
-        guard !Task.isCancelled, !isProcessing, sessionId == sid,
+        if case .failed = kernelStatus { return false }
+        guard !Task.isCancelled, canCommit?() != false, !isProcessing, sessionId == sid,
               messages.indices.contains(idx), messages[idx].id == messageId, editTail(for: idx) == tail,
               expectedMessageID == nil || SessionLockStore.shared.permitsShortcut(sid) else { return false }
-        committed = await ChatStore.shared.truncateForRetry(sessionId: sid, expectedTail: tail, replacement: replacement)
+        committed = await ChatStore.shared.truncateForRetry(sessionId: sid, expectedTail: tail,
+                                                            replacement: replacement, canCommit: canCommit)
+        if !committed, canCommit?() == false { return false }
         guard committed, sessionId == sid, messages.indices.contains(idx), messages[idx].id == messageId else {
             errorMessage = AppLocalized("Conversation changed. Select the message again.")
             return false
@@ -112,6 +159,9 @@ extension AIChatViewModel {
         // Trim persisted messages to match.
         // Phase B: agentHistory is no longer mutated by compact, so keepCount is valid.
         rebuildToolSnapshotsFromMessages()
+        // A committed cut must still reach the UI. Admit the scheduled turn
+        // and bind its identity on the main actor before starting its task.
+        guard beforeLaunch?() != false else { return false }
         launchRerunAgentLoop(label: "retryFromMessage")
         return true
     }
@@ -267,11 +317,13 @@ extension AIChatViewModel {
         ensureKernelBooted()
         beginBackgroundProcessing()
 
+        let generation = activeTurnGeneration
         currentTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.ownsTurn(generation) else { return }
 
             while self.kernelStatus == .booting {
                 try? await Task.sleep(nanoseconds: 100_000_000)
+                guard self.ownsTurn(generation) else { return }
             }
             if case .failed(let msg) = self.kernelStatus {
                 self.errorMessage = "Kernel not available: \(msg)"
@@ -289,9 +341,11 @@ extension AIChatViewModel {
             do {
                 try await self.runAgentLoop(resumingAt: effectiveResumeAt, committedBlocks: effectiveResumeBlocks)
             } catch is CancellationError {
+                guard self.ownsTurn(generation) else { return }
                 logger.info("Agent loop cancelled (\(label))")
                 self.finishStoppedTurn()
             } catch {
+                guard self.ownsTurn(generation) else { return }
                 let rawDesc = String(describing: error)
                 logger.error("Agent loop error (\(label)): \(rawDesc)")
                 if let llmErr = error as? LLMError {
@@ -322,19 +376,85 @@ extension AIChatViewModel {
                     }
                 }
             }
-            if !Task.isCancelled && self.userDidCancel { self.handleUserCancelledCleanup() }
+            if self.ownsTurn(generation) && self.userDidCancel { self.handleUserCancelledCleanup() }
             // [T-stop-with-queue-render-desync] See send(): Stop's cancel() owns
             // state teardown; a superseded task must not drain or flip isProcessing.
-            guard !Task.isCancelled else {
+            guard self.ownsTurn(generation) else {
                 logger.info("🔄SESSION [vm=\(self.vmInstanceId)] \(label) epilogue skipped (task cancelled) session=\(self.sessionId ?? "nil")")
                 return
             }
             await self.drainQueuedPrompts()
+            guard self.ownsTurn(generation) else { return }
             logger.info("🔄SESSION [vm=\(self.vmInstanceId)] \(label) DONE session=\(self.sessionId ?? "nil")")
             self.playCompletionHaptic()
             self.isProcessing = false
             self.endBackgroundProcessing()
         }
+    }
+
+    /// One bubble may span several assistant/result pairs. Only split the
+    /// pair containing the selected call, never borrow a result from another turn.
+    static func toolRerunCut(history: [AgentMessage], bubble: ChatMessage, blockIndex: Int,
+                             targetID: String) -> ToolRerunCut? {
+        let sources = bubble.historySourceIds
+        var anchor: (entry: Int, part: Int)?
+        for (index, message) in history.enumerated() where message.role == .assistant {
+            guard let row = message.dbMessageId, sources.contains(row) else { continue }
+            for (offset, part) in message.parts.enumerated() {
+                guard case .toolUse(let id, _, _, _) = part, id == targetID else { continue }
+                guard anchor == nil else { return nil } // ambiguous reused id
+                anchor = (index, offset)
+            }
+        }
+        guard let anchor else { return nil }
+        let tail = history[anchor.entry...].compactMap(\.dbMessageId)
+        var assistant = history[anchor.entry]
+        assistant.parts.removeSubrange(anchor.part...)
+        var kept = assistant.parts.isEmpty ? [] : [assistant]
+        let useIDs = assistant.parts.compactMap { part -> String? in
+            guard case .toolUse(let id, _, _, _) = part else { return nil }
+            return id
+        }
+        // A bubble can merge many turns. Include their calls when comparing
+        // the complete visible prefix, including before a first-block retry.
+        let earlier = history[..<anchor.entry].flatMap { message -> [String] in
+            guard message.role == .assistant, let id = message.dbMessageId, sources.contains(id) else { return [] }
+            return message.parts.compactMap { part in
+                if case .toolUse(let id, _, _, _) = part { return id }
+                return nil
+            }
+        }
+        guard bubble.blocks[..<blockIndex].compactMap(\.toolUseId) == earlier + useIDs else { return nil }
+        var remaining = Set(useIDs.map(Self.pairingKey))
+        guard remaining.count == useIDs.count, !remaining.contains(Self.pairingKey(targetID)) else { return nil }
+        var resultIDs = Set<String>()
+        if !remaining.isEmpty {
+            let next = anchor.entry + 1
+            guard history.indices.contains(next), history[next].role == .user,
+                  history[next].dbMessageId != nil else { return nil }
+            var results = history[next]
+            results.parts = results.parts.filter { part in
+                guard case .toolResult(let id, _, _, _, _, _, _, _, _) = part,
+                      remaining.remove(Self.pairingKey(id)) != nil else { return false }
+                resultIDs.insert(id)
+                return true
+            }
+            // Missing results are a stale/incomplete transcript. Leave it intact.
+            guard remaining.isEmpty else { return nil }
+            kept.append(results)
+        }
+        // Earlier rounds stay visible in this same bubble. Their original
+        // payloads must still match the DB even though we won't rewrite them.
+        let retained = sources.subtracting(tail)
+        let protectedIDs = retained.union(tail.prefix(resultIDs.isEmpty ? 1 : 2))
+        let versions = bubble.toolRowVersions
+        var expectedParts: [String: [ContentPart]] = [:]
+        for id in protectedIDs {
+            guard let parts = versions[id] else { return nil }
+            expectedParts[id] = parts
+        }
+        return ToolRerunCut(entryIndex: anchor.entry, expectedTail: tail, expectedParts: expectedParts,
+                            targetID: targetID, useIDs: useIDs, resultIDs: resultIDs, kept: kept)
     }
 
     /// [T-ios-rerun-from-tool-block-position] Re-run the agent loop from the
@@ -353,7 +473,7 @@ extension AIChatViewModel {
     /// retryFromMessage(precedingUser) and skip the sub-message rewrite.
     func retryFromToolBlock(blockId: UUID) {
         settlePendingStop(before: "retryFromToolBlock")  // [T-stop-cleanup-before-new-turn]
-        guard !isProcessing else { return }
+        guard !isProcessing, !isTruncatingForRetry, let sid = sessionId else { return }
 
         // Locate the assistant UI message + the target block's index within it.
         guard let asstMsgIdx = messages.firstIndex(where: { m in
@@ -367,6 +487,12 @@ extension AIChatViewModel {
             return
         }
 
+        guard let cut = Self.toolRerunCut(history: agentHistory, bubble: asstMsg,
+                                          blockIndex: blockIdx, targetID: targetToolUseId) else {
+            errorMessage = AppLocalized("Conversation changed. Select the message again.")
+            return
+        }
+        let visiblePrefix = asstMsg.blocks[..<blockIdx].compactMap(\.toolUseId)
         // Degenerate: target is the first block and no real content precedes it
         // in this turn → fall back to the preceding-user-message truncation.
         let hasPrecedingContent = asstMsg.blocks[..<blockIdx].contains { blk in
@@ -375,190 +501,60 @@ extension AIChatViewModel {
             default: return true  // any earlier tool/info block counts
             }
         }
-        if !hasPrecedingContent {
-            if let userIdx = messages[..<asstMsgIdx].lastIndex(where: { $0.role == .user }) {
-                // Normal degenerate case: a user message precedes this turn —
-                // truncate at it and re-run (existing whole-turn path).
-                logger.info("[RerunToolBlock] degenerate → retryFromMessage(precedingUser) tuId=\(targetToolUseId.prefix(12))")
-                let id = messages[userIdx].id
-                Task { await self.retryFromMessage(id) }
+        if !hasPrecedingContent,
+           let user = messages[..<asstMsgIdx].last(where: { $0.role == .user }) {
+            let id = user.id
+            Task { await self.retryFromMessage(id) }
+            return
+        }
+
+        isTruncatingForRetry = true
+        Task {
+            defer { isTruncatingForRetry = false }
+            @MainActor func stillCurrent() -> Bool {
+                sessionId == sid && !isProcessing && messages.indices.contains(asstMsgIdx)
+                    && messages[asstMsgIdx] === asstMsg && asstMsg.blocks.indices.contains(blockIdx)
+                    && asstMsg.blocks[blockIdx].id == blockId && agentHistory.indices.contains(cut.entryIndex)
+                    && asstMsg.blocks[..<blockIdx].compactMap(\.toolUseId) == visiblePrefix
+                    && agentHistory[cut.entryIndex...].compactMap(\.dbMessageId) == cut.expectedTail
+                    && cut.expectedParts.allSatisfy { asstMsg.toolRowVersions[$0.key] == $0.value }
+            }
+            guard stillCurrent(),
+                  let stats = await ChatStore.shared.truncateForToolRetry(sessionId: sid, cut: cut),
+                  stillCurrent() else {
+                if sessionId == sid { errorMessage = AppLocalized("Conversation changed. Select the message again.") }
                 return
             }
-            // [T-ios-retry-double-header] No preceding user message (session
-            // opens with an assistant turn — e.g. SOUL greeting / system-
-            // triggered). Don't silently no-op: truncate from this assistant
-            // message's START (drop the whole message + everything after, drop
-            // its agentHistory entry + everything after) and re-run fresh.
+
+            // Publish only after COMMIT, with no suspension between updating the
+            // model-facing history, the merged bubble and starting the new turn.
+            lastKnownDbCount = stats.count
+            lastKnownDbSortOrder = stats.maxSortOrder
+            agentHistory.replaceSubrange(cut.entryIndex..., with: cut.kept)
+            if hasPrecedingContent {
+                asstMsg.blocks.removeSubrange(blockIdx...)
+                asstMsg.historySourceIds.subtract(cut.expectedTail)
+                var versions = asstMsg.toolRowVersions
+                for id in cut.expectedTail { versions.removeValue(forKey: id) }
+                versions.merge(stats.savedParts) { _, saved in saved }
+                asstMsg.toolRowVersions = versions
+                asstMsg.historySourceIds.formUnion(cut.kept.compactMap(\.dbMessageId))
+                asstMsg.lastSourceSortOrder = stats.maxSortOrder
+                asstMsg.error = nil
+                messages.removeSubrange((asstMsgIdx + 1)...)
+            } else {
+                // A session may start with an assistant greeting, without a user row.
+                messages.removeSubrange(asstMsgIdx...)
+            }
             canResume = false
             userDidCancel = false
             delegationResultsMuted = false
-            messages.removeSubrange(asstMsgIdx...)
-            // [T-ios-retry-ui-clear] mirror the sub-message path: force a
-            // top-level publish so the UI clears immediately on this tick
-            // even when the snapshot binding's main-queue receive hasn't
-            // fired yet.
+            rebuildToolSnapshotsFromMessages()
             if !transitionSuspended { objectWillChange.send() }
             retrySnapshotReloadSignal.send()
-            AppLogger(category: "RetryDiag").info("[RetryDiag] degenerate(noPrecedingUser) truncated asstMsgIdx=\(asstMsgIdx) messagesCount=\(self.messages.count)")
-            // Find this assistant turn's agentHistory entry via the target's
-            // toolUseId and drop it + all later entries.
-            var dropFromEntry: Int? = nil
-            outer0: for (ei, entry) in agentHistory.enumerated() where entry.role == .assistant {
-                for part in entry.parts {
-                    if case .toolUse(let id, _, _, _) = part, id == targetToolUseId {
-                        dropFromEntry = ei
-                        break outer0
-                    }
-                }
-            }
-            if let ei = dropFromEntry, ei < agentHistory.count {
-                agentHistory.removeSubrange(ei...)
-            }
-            let keepCount = agentHistory.count
-            logger.info("[RerunToolBlock] degenerate (no precedingUser) → truncate from assistant start tuId=\(targetToolUseId.prefix(12)) keepCount=\(keepCount)")
-            if let sessionId {
-                Task { await ChatStore.shared.deleteMessagesAfter(sessionId: sessionId, keepCount: keepCount) }
-            }
-            rebuildToolSnapshotsFromMessages()
-            // No resume target — a fresh assistant message is appended by the
-            // agent loop (messages.last is now whatever preceded this turn).
-            launchRerunAgentLoop(label: "retryFromToolBlock")
-            return
-        }
-
-        // --- Sub-message cut ---
-        // Validate the agentHistory anchor BEFORE mutating UI `messages`, so a
-        // missing anchor aborts cleanly with zero half-applied UI truncation.
-        var cutEntryIdx: Int? = nil
-        var cutPartIdx: Int? = nil
-        outer: for (ei, entry) in agentHistory.enumerated() where entry.role == .assistant {
-            for (pi, part) in entry.parts.enumerated() {
-                if case .toolUse(let id, _, _, _) = part, id == targetToolUseId {
-                    cutEntryIdx = ei
-                    cutPartIdx = pi
-                    break outer
-                }
-            }
-        }
-        guard let entryIdx = cutEntryIdx, let partIdx = cutPartIdx else {
-            // Anchor not found in agentHistory — abort without mutating UI or
-            // history to avoid a half-applied truncation.
-            logger.warning("[RerunToolBlock] toolUseId \(targetToolUseId.prefix(12)) not found in agentHistory — aborting sub-message cut")
-            return
-        }
-
-        canResume = false
-        userDidCancel = false
-        delegationResultsMuted = false
-
-        // 1. UI: trim this assistant message's blocks to before the target,
-        //    and drop all later messages.
-        // [T-ios-retry-ui-clear] Mutating `messages[asstMsgIdx].blocks` only
-        // fires the *nested* ChatMessage.$blocks publisher; the collection
-        // view's `lastMessageBlockCountSub` is wired to the CURRENT last
-        // message (which at this moment is something AFTER asstMsgIdx, not
-        // asstMsgIdx itself), so that publisher fires on an unrelated
-        // message — no snapshot rebuild keys off the trim. The
-        // removeSubrange below DOES publish on `vm.$messages` and triggers
-        // applySnapshot, but the in-snapshot identifiers come from
-        // `block.id` so the stale block items can linger one runloop tick
-        // before the cells are dropped. Force a top-level publish so SwiftUI
-        // / the collection-view bindings see the cut synchronously.
-        messages[asstMsgIdx].blocks = Array(asstMsg.blocks[..<blockIdx])
-        if asstMsgIdx + 1 < messages.count {
-            messages.removeSubrange((asstMsgIdx + 1)...)
-        }
-        if !transitionSuspended { objectWillChange.send() }
-        retrySnapshotReloadSignal.send()
-        AppLogger(category: "RetryDiag").info("[RetryDiag] blocks truncated asstMsgIdx=\(asstMsgIdx) blockIdx=\(blockIdx) remainingBlocks=\(self.messages[asstMsgIdx].blocks.count) messagesCount=\(self.messages.count)")
-
-        // 2. agentHistory: trim the anchored assistant entry's parts to before
-        //    the target .toolUse, and drop every entry after it.
-
-        // [RetryDiag] Index/parts alignment for the sub-message cut. asstMsgIdx
-        // is the UI message; entryIdx/partIdx are the agentHistory cut point.
-        // Under merged rendering one UI message maps to MANY agentHistory
-        // entries, so blockIdx (UI) and partIdx (history) are NOT expected to
-        // match — log both to confirm the anchor resolved to the right entry.
-        AppLogger(category: "RetryDiag").info("[RetryDiag] sub-cut anchor tuId=\(targetToolUseId.prefix(12)) UI(asstMsgIdx=\(asstMsgIdx) blockIdx=\(blockIdx) blocks=\(self.messages[asstMsgIdx].blocks.count)) history(entryIdx=\(entryIdx) partIdx=\(partIdx) entryParts=\(self.agentHistory[entryIdx].parts.count) totalEntries=\(self.agentHistory.count))")
-
-        dumpHistoryPairing("subcut-BEFORE entryIdx=\(entryIdx) partIdx=\(partIdx) targetTU=\(targetToolUseId.prefix(8))")
-        let trimmedEntryDbId = agentHistory[entryIdx].dbMessageId
-        let partsBefore = agentHistory[entryIdx].parts.count
-        // Log exactly which parts the cut removes from this entry (partIdx...).
-        // A tool_use here whose tool_result lives in a kept entry → orphan.
-        let removedParts = agentHistory[entryIdx].parts[partIdx...].map { p -> String in
-            switch p {
-            case .text(let t): return "text(\(t.count)ch)"
-            case .toolUse(let id, let name, _, _): return "TU(\(name),\(id.prefix(8)))"
-            case .toolResult(let id, _, _, _, _, _, _, _, _): return "TR(\(id.prefix(8)))"
-            case .imageData: return "image"
-            }
-        }
-        AppLogger(category: "PairDiag").info("[PairDiag] subcut removes entry[\(entryIdx)].parts[\(partIdx)...]: [\(removedParts.joined(separator: ", "))]")
-        agentHistory[entryIdx].parts = Array(agentHistory[entryIdx].parts[..<partIdx])
-        let droppedEntries = (entryIdx + 1 < agentHistory.count) ? (agentHistory.count - (entryIdx + 1)) : 0
-        if entryIdx + 1 < agentHistory.count {
-            agentHistory.removeSubrange((entryIdx + 1)...)
-        }
-        AppLogger(category: "RetryDiag").info("[RetryDiag] sub-cut applied entry[\(entryIdx)] parts \(partsBefore)→\(self.agentHistory[entryIdx].parts.count), droppedTrailingEntries=\(droppedEntries), newHistoryCount=\(self.agentHistory.count), trimmedRowDbId=\(trimmedEntryDbId?.prefix(8) ?? "nil")")
-        // If this fires ORPHANS, the sub-cut stranded a tool_result — i.e. the
-        // (entryIdx, partIdx) cut point removed a tool_use whose tool_result
-        // sits in an entry that was NOT dropped. That's the bug to chase.
-        dumpHistoryPairing("subcut-AFTER")
-
-        // 3. Persist: delete rows after the trimmed assistant entry, then
-        //    rewrite the trimmed entry's row in place.
-        let persistedKeepCount = agentHistory.count
-        logger.info("[RerunToolBlock] sub-message cut tuId=\(targetToolUseId.prefix(12)) keepCount=\(persistedKeepCount) trimmedRow=\(trimmedEntryDbId?.prefix(8) ?? "nil")")
-        if let sessionId {
-            // Snapshot the whole trimmed entry
-            // (a value type) SYNCHRONOUSLY, before the Task suspends. The Task
-            // below first awaits deleteMessagesAfter; during that suspension the
-            // re-run agent loop (launchRerunAgentLoop, started further down) runs
-            // runAgentLoop's "remove orphaned tool_result" pass, which can shrink
-            // agentHistory (e.g. 19→18). If we then read `agentHistory[entryIdx]`
-            // after the await, entryIdx is stale and the subscript traps with
-            // "Index out of range" (ContiguousArrayBuffer.swift:692, crash
-            // 2026-05-31). buildRawMessage takes an AgentMessage by value, so the
-            // captured snapshot is all we need — never index the live array here.
-            let trimmedEntry = agentHistory[entryIdx]
-            let trimmedParts = trimmedEntry.parts
-            let dbId = trimmedEntryDbId
-            Task {
-                await ChatStore.shared.deleteMessagesAfter(sessionId: sessionId, keepCount: persistedKeepCount)
-                if let dbId {
-                    let raw = await self.buildRawMessage(trimmedEntry)
-                    await ChatStore.shared.updateMessageParts(messageId: dbId, parts: raw?.parts ?? Self.contentPartsFallback(trimmedParts))
-                }
-            }
-        }
-
-        // 4. toolSnapshots + re-run.
-        // [T-ios-retry-double-header] The trimmed assistant message survives
-        // at asstMsgIdx (now the last message) with `blockIdx` surviving
-        // blocks. Resume INTO it so the new generation continues that turn
-        // rather than appending a second assistant message (which rendered a
-        // duplicate header). Mark its still-streaming/running tool blocks
-        // cancelled first (none should remain before the cut point, but guard).
-        for block in messages[asstMsgIdx].blocks {
-            if case .streaming = block.toolStatus { block.toolStatus = .cancelled }
-            else if case .running = block.toolStatus { block.toolStatus = .cancelled }
-        }
-        rebuildToolSnapshotsFromMessages()
-        launchRerunAgentLoop(label: "retryFromToolBlock", resumeAt: asstMsgIdx, resumeBlocks: blockIdx)
-    }
-
-    /// Fallback ContentPart serialization if buildRawMessage returns nil
-    /// (e.g. empty session id). Encodes only text/toolUse/toolResult parts —
-    /// imageData parts are dropped (they're re-fetchable and not part of the
-    /// truncation invariant). [T-ios-rerun-from-tool-block-position]
-    private static func contentPartsFallback(_ parts: [AgentContentPart]) -> [ContentPart] {
-        parts.compactMap { p in
-            switch p {
-            case .text(let t): return .text(t)
-            default: return nil
-            }
+            launchRerunAgentLoop(label: "retryFromToolBlock",
+                                 resumeAt: hasPrecedingContent ? asstMsgIdx : nil,
+                                 resumeBlocks: hasPrecedingContent ? blockIdx : nil)
         }
     }
 }

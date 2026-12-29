@@ -801,6 +801,15 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
         didSet {
             _deinitSnapshot = "isProcessing=\(isProcessing) session=\(sessionId ?? "nil") draft=\(draftId ?? "nil")"
             if isProcessing && !oldValue {
+                activeTurnGeneration &+= 1
+                activeTurnAssistantMessageId = nil
+                // A rerun can prepare an empty typing row before it waits for
+                // a slot. Never adopt a previously streamed or persisted row.
+                if isTruncatingForRetry, let row = messages.last, row.role == .assistant, row.isAwaitingModelResponse,
+                   row.blocks.isEmpty, row.content.isEmpty, row.usage == nil, row.historySourceIds.isEmpty {
+                    activeTurnAssistantMessageId = row.id
+                    prevCommittedBlockCount = 0
+                }
                 botHandoffTurnId = UUID().uuidString
                 // Agent loop starting — defer iCloud sync sends until completion.
                 // Owner-keyed: two sessions can run
@@ -827,7 +836,12 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
                 // elsewhere — and correlate with the content being rendered.
                 StreamingHangLogger.shared.acquire(reason: "isProcessing=true session=\(sessionId ?? "nil")")
             } else if !isProcessing && oldValue {
+                settleBotPromptWaiters()
+                // Stop flips isProcessing before synchronously flushing its row.
+                if !userDidCancel { activeTurnAssistantMessageId = nil }
                 // Stop or early return before the ordinary send epilogue.
+                toolFoldRunningMessageId = nil
+                toolFoldSeparators.removeAll()
                 finishIsolatedBotTurn(interrupted: true)
                 // [T-ios-defer-icloud-sync-after-stop] Agent loop finished. Do
                 // NOT flush the deferred iCloud push or replay a pull reload now
@@ -1592,6 +1606,17 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     static func noteBackgroundTaskEnded() {
         liveBackgroundTaskCount = max(0, liveBackgroundTaskCount - 1)
     }
+
+    /// One owner for a processing task and its inline queue drains. A stopped
+    /// task can resume after the next task has already taken ownership.
+    private(set) var activeTurnGeneration: UInt64 = 0
+    func ownsTurn(_ generation: UInt64) -> Bool {
+        isProcessing && activeTurnGeneration == generation && !Task.isCancelled
+    }
+
+    var botPromptWaiters: [UUID: BotPromptWaiter] = [:]
+    /// Only the assistant owned by this turn can be flushed by Stop.
+    var activeTurnAssistantMessageId: UUID?
     /// Tracks how many blocks on the current assistant message have been fully committed
     /// to agentHistory. Used by retry()/resume() to trim partial iteration content.
     var committedBlockCount: Int = 0

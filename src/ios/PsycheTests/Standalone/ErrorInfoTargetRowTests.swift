@@ -101,5 +101,22 @@ check("the turn check runs before the row lookup",
 check("no early return drops a later turn's error",
       fn.contains("skip — this turn has no persisted row"), false)
 
+print("\n▶️  5. pre-token failure and retry")
+let failedTurn = [user("q1"), reply("A1"), user("q2"), Msg(role: .assistant, parts: [], db: "E2")]
+check("a repeated failure updates the same carrier",
+      target(failedTurn, writing: true, fixed: true) == .row("E2"))
+check("retry clears the carrier, leaving A1 alone",
+      target(failedTurn, writing: false, fixed: true) == .row("E2"))
+check("the carrier's own anchor carries the error into the initial insert",
+      fn.contains("AssistantCommitContext.$snapshot.withValue((carrier.anchorId, error))") &&
+      fn.contains("await persistAgentMessage(carrier)"))
+check("the carrier never depends on a second write",
+      fn.contains("updateMessageErrorInfo(messageId: newId"), false)
+check("the local transcript keeps the carrier id for retry",
+      fn.contains("stamped.dbMessageId = newId") && fn.contains("agentHistory.append(stamped)"))
+check("model requests drop empty assistant rows before pairing tools",
+      (persist.range(of: "removeAll { $0.role == .assistant && $0.parts.isEmpty }")?.lowerBound ?? persist.endIndex)
+        < (persist.range(of: "let result = Self.dropOrphanedToolParts(")?.lowerBound ?? persist.startIndex))
+
 print("")
 if failures == 0 { print("✅ ALL PASSED") } else { print("❌ \(failures) FAILURE(S)"); exit(1) }

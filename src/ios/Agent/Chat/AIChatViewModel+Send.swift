@@ -15,6 +15,16 @@ import os.log
 
 private let logger = AppLogger(category: "AIChatVM")
 
+private extension ChatStore {
+    /// Keep the content check and the verified cut on the store actor without
+    /// suspending between them. A sync update may have filled the same row.
+    func retireRetryCarrier(sessionId: String, userId: String, carrierId: String) {
+        guard !Task.isCancelled, let row = loadSingleMessage(id: carrierId),
+              row.sessionId == sessionId, row.role == .assistant, row.parts.isEmpty else { return }
+        _ = truncateForRetry(sessionId: sessionId, expectedTail: [userId, carrierId])
+    }
+}
+
 extension AIChatViewModel {
     // MARK: - Send Message
 
@@ -226,6 +236,7 @@ extension AIChatViewModel {
         autoRetryAttempt = 0
         autoRetryCountdown = 0
         canResume = false
+        activeTurnAssistantMessageId = nil
         committedBlockCount = 0
         prevCommittedBlockCount = 0
         userDidCancel = false
@@ -312,10 +323,12 @@ extension AIChatViewModel {
         ensureKernelBooted()
         beginBackgroundProcessing()
 
+        let generation = activeTurnGeneration
         currentTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.ownsTurn(generation) else { return }
 
             @MainActor func rejectSend(_ reason: String) {
+                guard self.ownsTurn(generation) else { return }
                 self.messages.removeAll { $0.id == userMsg.id }
                 if usingComposer {
                     let unconsumed = Set(self.pastedTexts.map(\.id))
@@ -469,10 +482,11 @@ extension AIChatViewModel {
             userMsg.historyAnchorId = userMessage.anchorId
             userMsg.awaitingHistoryEntry = false
             userMsg.historySourceIds.insert(persistedId)
-            guard !Task.isCancelled else { return }
+            guard self.ownsTurn(generation) else { return }
 
             while self.kernelStatus == .booting {
                 try? await Task.sleep(nanoseconds: 100_000_000) // 100ms
+                guard self.ownsTurn(generation) else { return }
             }
 
             if case .failed(let msg) = self.kernelStatus {
@@ -490,9 +504,11 @@ extension AIChatViewModel {
             do {
                 try await self.runAgentLoop(fromComposer: usingComposer)
             } catch is CancellationError {
+                guard self.ownsTurn(generation) else { return }
                 logger.info("Agent loop cancelled")
                 self.finishStoppedTurn()
             } catch {
+                guard self.ownsTurn(generation) else { return }
                 let rawDesc = String(describing: error)
                 logger.error("Agent loop error: \(rawDesc)")
                 if let llmErr = error as? LLMError {
@@ -510,7 +526,7 @@ extension AIChatViewModel {
                     // through to the top red banner (vm.errorMessage) instead of
                     // attaching to the assistant bubble. Same root cause as the
                     // Stop-loses-content fix.
-                    if let last = self.messages.last(where: { $0.role == .assistant }) {
+                    if let last = self.currentTurnAssistantMessage() {
                         last.error = displayDesc
                         last.blocks.removeAll { $0.kind == .text && $0.content.isEmpty }
                         // Cancel stale tool blocks left in streaming/running state
@@ -518,14 +534,15 @@ extension AIChatViewModel {
                             if case .streaming = block.toolStatus { block.toolStatus = .cancelled }
                             else if case .running = block.toolStatus { block.toolStatus = .cancelled }
                         }
-                        Task { await self.persistErrorInfo(displayDesc) }  // [T-error-persist-ios]
+                        // Commit before the queue can advance to another user turn.
+                        await self.persistErrorInfo(displayDesc)
                     } else {
                         self.reportTurnFailure(displayDesc)   // [T-ios-error-banner-lost]
                     }
                 }
             }
             // If the user tapped Stop while the loop was finishing, still mark as interrupted.
-            if !Task.isCancelled && self.userDidCancel { self.handleUserCancelledCleanup() }
+            if self.ownsTurn(generation) && self.userDidCancel { self.handleUserCancelledCleanup() }
 
             // [T-stop-with-queue-render-desync] Stop hands ownership to cancel():
             // it already set isProcessing=false / endBackgroundProcessing(), and
@@ -534,7 +551,7 @@ extension AIChatViewModel {
             // the superseded task would drain concurrently and force
             // isProcessing=false mid-run — the chat stops rendering the live tool
             // loop while the preview bar / Live Activity keep updating.
-            guard !Task.isCancelled else {
+            guard self.ownsTurn(generation) else {
                 logger.info("🔄SESSION [vm=\(self.vmInstanceId)] send epilogue skipped (task cancelled) session=\(self.sessionId ?? "nil")")
                 return
             }
@@ -543,11 +560,13 @@ extension AIChatViewModel {
             // private message or another programmatic request into this VM.
             self.finishIsolatedBotTurn(interrupted: false, promptID: userMsg.id)
             await self.drainQueuedPrompts()
+            guard self.ownsTurn(generation) else { return }
 
             // Refresh lastKnownDbSortOrder from the actual DB so iCloud sync
             // doesn't mistake our own persisted messages for remote ones.
             // The in-memory += 1 tracking can drift if messages are batched or retried.
             await self.refreshDbBaselineFromStore()
+            guard self.ownsTurn(generation) else { return }
 
             logger.info("🔄SESSION [vm=\(self.vmInstanceId)] send DONE session=\(self.sessionId ?? "nil")")
             self.playCompletionHaptic()
@@ -656,7 +675,9 @@ extension AIChatViewModel {
         //   ... user(tool_results) assistant(failed/partial)
         // We need to remove just the trailing assistant entry so the API call retries
         // with the tool results as the last message.
-        if agentHistory.last?.role == .assistant {
+        // A pre-token carrier has no model content to roll back. Keep its
+        // row id for later verified tail edits, even after clearing the error.
+        if let last = agentHistory.last, last.role == .assistant, !last.parts.isEmpty {
             agentHistory.removeLast()
         }
 
@@ -694,11 +715,13 @@ extension AIChatViewModel {
         ensureKernelBooted()
         beginBackgroundProcessing()
 
+        let generation = activeTurnGeneration
         currentTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.ownsTurn(generation) else { return }
 
             while self.kernelStatus == .booting {
                 try? await Task.sleep(nanoseconds: 100_000_000)
+                guard self.ownsTurn(generation) else { return }
             }
             if case .failed(let msg) = self.kernelStatus {
                 self.errorMessage = "Kernel not available: \(msg)"
@@ -715,10 +738,15 @@ extension AIChatViewModel {
 
             do {
                 try await self.runAgentLoop(resumingAt: existingMsgIdx, committedBlocks: existingBlockCount)
+                if self.ownsTurn(generation), self.modelRetryMessageID != nil {
+                    await self.retireEmptyRetryCarrier(lastMsg)
+                }
             } catch is CancellationError {
+                guard self.ownsTurn(generation) else { return }
                 logger.info("Agent loop cancelled (retry)")
                 self.finishStoppedTurn()
             } catch {
+                guard self.ownsTurn(generation) else { return }
                 let rawDesc = String(describing: error)
                 logger.error("Agent loop error (retry): \(rawDesc)")
                 if let llmErr = error as? LLMError {
@@ -738,29 +766,56 @@ extension AIChatViewModel {
                     // Stop-loses-content fix.
                     if let last = self.messages.last(where: { $0.role == .assistant }) {
                         last.error = displayDesc
-                        Task { await self.persistErrorInfo(displayDesc) }  // [T-error-persist-ios]
                         last.blocks.removeAll { $0.kind == .text && $0.content.isEmpty }
                         for block in last.blocks {
                             if case .streaming = block.toolStatus { block.toolStatus = .cancelled }
                             else if case .running = block.toolStatus { block.toolStatus = .cancelled }
                         }
+                        await self.persistErrorInfo(displayDesc)
                     } else {
                         self.reportTurnFailure(displayDesc)   // [T-ios-error-banner-lost]
                     }
                 }
             }
-            if !Task.isCancelled && self.userDidCancel { self.handleUserCancelledCleanup() }
+            if self.ownsTurn(generation) && self.userDidCancel { self.handleUserCancelledCleanup() }
             // [T-stop-with-queue-render-desync] See send(): Stop's cancel() owns
             // state teardown; a superseded task must not drain or flip isProcessing.
-            guard !Task.isCancelled else {
+            guard self.ownsTurn(generation) else {
                 logger.info("🔄SESSION [vm=\(self.vmInstanceId)] retry epilogue skipped (task cancelled) session=\(self.sessionId ?? "nil")")
                 return
             }
             await self.drainQueuedPrompts()
+            guard self.ownsTurn(generation) else { return }
             logger.info("🔄SESSION [vm=\(self.vmInstanceId)] retry DONE session=\(self.sessionId ?? "nil")")
             self.playCompletionHaptic()
             self.isProcessing = false
             self.endBackgroundProcessing()
+        }
+    }
+
+    /// Model resolution can retire the reserved bubble before a request starts.
+    /// Leave Retry pointing at the same unanswered user in both histories.
+    private func retireEmptyRetryCarrier(_ bubble: ChatMessage) async {
+        guard bubble.role == .assistant, bubble.blocks.isEmpty, bubble.content.isEmpty,
+              let tail = messages.last, tail.id == modelRetryMessageID,
+              let user = tail === bubble ? messages.dropLast().last : tail,
+              user.role == .user, !user.isQueued,
+              let carrier = agentHistory.last, carrier.role == .assistant, carrier.parts.isEmpty,
+              bubble.historySourceIds.isEmpty || carrier.dbMessageId.map(bubble.historySourceIds.contains) == true,
+              let prompt = agentHistory.dropLast().last, prompt.role == .user,
+              user.historyAnchorId == prompt.anchorId else { return }
+        // An empty refusal can still have billed usage, so the loop may have
+        // kept its bubble. Never discard text or completed tool blocks.
+        if tail === bubble {
+            messages.removeLast()
+            modelRetryMessageID = user.id
+        }
+        agentHistory.removeLast()
+
+        // Keep future verified edits aligned with SQLite. Only the exact
+        // [prompt, empty carrier] suffix can be shortened, never a new reply.
+        if let sid = sessionId, let userId = prompt.dbMessageId, let rowId = carrier.dbMessageId {
+            await ChatStore.shared.retireRetryCarrier(sessionId: sid, userId: userId, carrierId: rowId)
         }
     }
 
@@ -823,11 +878,13 @@ extension AIChatViewModel {
         ensureKernelBooted()
         beginBackgroundProcessing()
 
+        let generation = activeTurnGeneration
         currentTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.ownsTurn(generation) else { return }
 
             while self.kernelStatus == .booting {
                 try? await Task.sleep(nanoseconds: 100_000_000)
+                guard self.ownsTurn(generation) else { return }
             }
             if case .failed(let msg) = self.kernelStatus {
                 self.errorMessage = "Kernel not available: \(msg)"
@@ -848,7 +905,9 @@ extension AIChatViewModel {
                     var continuation = AgentMessage(role: .user, parts: [
                         .text("<system-reminder>The user stopped the previous response but now wants to continue. Pick up exactly where you left off.</system-reminder>")
                     ])
-                    guard let id = await self.persistAgentMessage(continuation) else {
+                    let savedId = await self.persistAgentMessage(continuation)
+                    guard self.ownsTurn(generation) else { return }
+                    guard let id = savedId else {
                         self.errorMessage = AppLocalized("Could not save message. Nothing was sent.")
                         self.playCompletionHaptic()
                         self.canResume = true
@@ -862,9 +921,11 @@ extension AIChatViewModel {
                 try Task.checkCancellation()
                 try await self.runAgentLoop(resumingAt: existingMsgIdx, committedBlocks: existingBlockCount)
             } catch is CancellationError {
+                guard self.ownsTurn(generation) else { return }
                 logger.info("Agent loop cancelled (resume)")
                 self.finishStoppedTurn()
             } catch {
+                guard self.ownsTurn(generation) else { return }
                 let rawDesc = String(describing: error)
                 logger.error("Agent loop error (resume): \(rawDesc)")
                 if let llmErr = error as? LLMError {
@@ -884,30 +945,32 @@ extension AIChatViewModel {
                     // Stop-loses-content fix.
                     if let last = self.messages.last(where: { $0.role == .assistant }) {
                         last.error = displayDesc
-                        Task { await self.persistErrorInfo(displayDesc) }  // [T-error-persist-ios]
                         last.blocks.removeAll { $0.kind == .text && $0.content.isEmpty }
                         for block in last.blocks {
                             if case .streaming = block.toolStatus { block.toolStatus = .cancelled }
                             else if case .running = block.toolStatus { block.toolStatus = .cancelled }
                         }
+                        await self.persistErrorInfo(displayDesc)
                     } else {
                         self.reportTurnFailure(displayDesc)   // [T-ios-error-banner-lost]
                     }
                 }
             }
-            if !Task.isCancelled && self.userDidCancel { self.handleUserCancelledCleanup() }
+            if self.ownsTurn(generation) && self.userDidCancel { self.handleUserCancelledCleanup() }
             // [T-stop-with-queue-render-desync] See send(): Stop's cancel() owns
             // state teardown; a superseded task must not drain or flip isProcessing.
-            guard !Task.isCancelled else {
+            guard self.ownsTurn(generation) else {
                 logger.info("🔄SESSION [vm=\(self.vmInstanceId)] resume epilogue skipped (task cancelled) session=\(self.sessionId ?? "nil")")
                 return
             }
             await self.drainQueuedPrompts()
+            guard self.ownsTurn(generation) else { return }
             // Same baseline refresh as send()'s epilogue. Without it the rows the
             // resumed loop wrote looked like another writer's: the next reload
             // rebuilt the whole chat (FD704863, 12:45:55 "LOAD branch=
             // hasRemovedMessages knownCount=2050 dbCount=2048").
             await self.refreshDbBaselineFromStore()
+            guard self.ownsTurn(generation) else { return }
             logger.info("🔄SESSION [vm=\(self.vmInstanceId)] resume DONE session=\(self.sessionId ?? "nil")")
             self.playCompletionHaptic()
             self.isProcessing = false
@@ -965,11 +1028,13 @@ extension AIChatViewModel {
         ensureKernelBooted()
         beginBackgroundProcessing()
 
+        let generation = activeTurnGeneration
         currentTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.ownsTurn(generation) else { return }
 
             while self.kernelStatus == .booting {
                 try? await Task.sleep(nanoseconds: 100_000_000)
+                guard self.ownsTurn(generation) else { return }
             }
             if case .failed(let msg) = self.kernelStatus {
                 self.errorMessage = "Kernel not available: \(msg)"
@@ -986,9 +1051,11 @@ extension AIChatViewModel {
             do {
                 try await self.runAgentLoop()
             } catch is CancellationError {
+                guard self.ownsTurn(generation) else { return }
                 logger.info("Agent loop cancelled (orphan-tail resume)")
                 self.finishStoppedTurn()
             } catch {
+                guard self.ownsTurn(generation) else { return }
                 let rawDesc = String(describing: error)
                 logger.error("Agent loop error (orphan-tail resume): \(rawDesc)")
                 if self.turnWasStopped {   // [T-stop-queued-cancel-error]
@@ -1000,19 +1067,20 @@ extension AIChatViewModel {
                     // window before that append. [T-ios-error-banner-lost]
                     if let last = self.messages.last(where: { $0.role == .assistant }) {
                         last.error = displayDesc
-                        Task { await self.persistErrorInfo(displayDesc) }  // [T-error-persist-ios]
                         last.blocks.removeAll { $0.kind == .text && $0.content.isEmpty }
+                        await self.persistErrorInfo(displayDesc)
                     } else {
                         self.reportTurnFailure(displayDesc)
                     }
                 }
             }
-            if !Task.isCancelled && self.userDidCancel { self.handleUserCancelledCleanup() }
-            guard !Task.isCancelled else {
+            if self.ownsTurn(generation) && self.userDidCancel { self.handleUserCancelledCleanup() }
+            guard self.ownsTurn(generation) else {
                 logger.info("🔄SESSION [vm=\(self.vmInstanceId)] orphan-tail resume epilogue skipped (task cancelled) session=\(self.sessionId ?? "nil")")
                 return
             }
             await self.drainQueuedPrompts()
+            guard self.ownsTurn(generation) else { return }
             logger.info("🔄SESSION [vm=\(self.vmInstanceId)] orphan-tail resume DONE session=\(self.sessionId ?? "nil")")
             self.playCompletionHaptic()
             self.isProcessing = false
@@ -1147,14 +1215,23 @@ extension AIChatViewModel {
     /// the run state has then been reset and the caller must return. A nil
     /// result holds nothing, so there is nothing to release.
     func acquireSessionSlot(_ sid: String) async -> SessionSlotLease? {
+        let generation = activeTurnGeneration
+        guard ownsTurn(generation) else { return nil }
         let concurrency = SessionConcurrencyManager.shared
         let exempt = helperConfig != nil
-        self.isSuspended = !exempt && concurrency.runningSessions.count >= concurrency.maxConcurrent
+        self.isSuspended = !exempt && !concurrency.hasAvailableSlot
         do {
             let lease = try await concurrency.acquire(sessionId: sid, exempt: exempt)
+            guard ownsTurn(generation) else {
+                concurrency.release(lease)
+                return nil
+            }
             self.isSuspended = false
             return lease
         } catch {
+            // Stop already settled this wait. Its late continuation must not
+            // clear the processing state or assistant ID of a newer turn.
+            guard ownsTurn(generation) else { return nil }
             self.isSuspended = false
             self.isProcessing = false
             self.endBackgroundProcessing()

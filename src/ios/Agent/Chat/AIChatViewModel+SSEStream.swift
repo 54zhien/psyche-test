@@ -645,6 +645,36 @@ extension AIChatViewModel {
                         // Yield to let SwiftUI process the text update before we mutate blocks again.
                         await Task.yield()
                     }
+                    // Force-flush any dynamically-buffered (extracted but un-sent) TTS
+                    // text before the tool announcement, so it isn't lost / reordered.
+                    if !pendingSpeakBuffer.isEmpty {
+                        let buf = pendingSpeakBuffer
+                        pendingSpeakBuffer = ""
+                        if VoiceOutputState.isEnabledFast {
+                            _ = await MainActor.run { self.feedDynamicTTS(buf, force: true) }
+                        }
+                    }
+
+                    // Flush any unspoken text before announcing the tool
+                    let remainingTextForTool: String
+                    if VoiceOutputState.isEnabledFast, spokenTextOffset < result.assistantText.count {
+                        let startIdx = result.assistantText.index(result.assistantText.startIndex, offsetBy: spokenTextOffset)
+                        remainingTextForTool = String(result.assistantText[startIdx...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    } else {
+                        remainingTextForTool = ""
+                    }
+                    if !remainingTextForTool.isEmpty {
+                        await MainActor.run { self.speakQueued(remainingTextForTool) }
+                    }
+                    // A start closes the preceding text even when authorization
+                    // arrives after one or more subsequent text blocks.
+                    currentTextBlockIdx = nil
+                    result.resetText()
+                    lastTextDeltaFlush = .distantPast
+                    lastTextDeltaFlushedLength = 0
+                    minimumFlushInterval = 0.20
+                    spokenTextOffset = 0
+
                     // Step 2: Append the tool block in a separate transaction.
                     await MainActor.run {
                         guard msgIdx < messages.count else { return }
@@ -854,40 +884,11 @@ extension AIChatViewModel {
                 let content = makeToolPreview(name: name, args: args)
                 let serializedArgs = (try? JSONSerialization.data(withJSONObject: args))
                     .flatMap { String(data: $0, encoding: .utf8) }
-                let assistantText = result.assistantText
-                let textIdx = currentTextBlockIdx
-
-                // Force-flush any dynamically-buffered (extracted but un-sent) TTS
-                // text before the tool announcement, so it isn't lost / reordered.
-                if !pendingSpeakBuffer.isEmpty {
-                    let buf = pendingSpeakBuffer
-                    pendingSpeakBuffer = ""
-                    if VoiceOutputState.isEnabledFast {
-                        _ = await MainActor.run { self.feedDynamicTTS(buf, force: true) }
-                    }
-                }
-
-                // Flush any unspoken text before announcing the tool
-                let remainingTextForTool: String
-                if VoiceOutputState.isEnabledFast, spokenTextOffset < result.assistantText.count {
-                    let startIdx = result.assistantText.index(result.assistantText.startIndex, offsetBy: spokenTextOffset)
-                    remainingTextForTool = String(result.assistantText[startIdx...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                } else {
-                    remainingTextForTool = ""
-                }
-
-                // An intervening text delta invalidates the tool-start parse.
-                let freshParsedMarkdown = (textIdx != nil && !assistantText.isEmpty)
-                    ? result.parseCurrentText() : nil
-
                 let blockIdx: Int = await MainActor.run {
                     guard msgIdx < messages.count, !messages[msgIdx].blocks.isEmpty else { return -1 }
-                    let blockIdx = messages[msgIdx].blocks.indices.last(where: {
+                    guard let blockIdx = messages[msgIdx].blocks.indices.last(where: {
                         messages[msgIdx].blocks[$0].toolUseId == id
-                    }) ?? messages[msgIdx].blocks.indices.last(where: {
-                        messages[msgIdx].blocks[$0].toolStatus != nil
-                    }) ?? (messages[msgIdx].blocks.count - 1)
-                    guard blockIdx >= 0, blockIdx < messages[msgIdx].blocks.count else { return -1 }
+                    }) else { return -1 }
 
                     messages[msgIdx].blocks[blockIdx].content = content
                     messages[msgIdx].blocks[blockIdx].toolStatus = .running
@@ -948,36 +949,18 @@ extension AIChatViewModel {
                         logger.debug("[TOOL:RUNNING] \(name) id:\(id.prefix(8)) displayText=\"\(speakDesc)\" content=\"\(blk.content.prefix(120))\"")
                         #endif
                     }
-                    if !remainingTextForTool.isEmpty { self.speakQueued(remainingTextForTool) }
                     // Read a spoken announcement for the tool — e.g. "正在执行脚本:…"
                     // — instead of the terse on-screen preview, so listeners get a
-                    // natural cue about what's running. Queued (ordered) so it
-                    // follows any preceding text and precedes the next text.
+                    // natural cue about what is running once the call is confirmed.
                     self.speakQueued(Self.makeToolSpeech(name: name, args: args, title: messages[msgIdx].blocks[blockIdx].toolSummary))
                     scrollToBottomSignal.send()
 
-                    // Flush the fresh snapshot + its freshly-parsed markdown
-                    // (computed above off the main thread). Don't fall back
-                    // to block.cachedMarkdown — it may have been set from an
-                    // earlier throttled snapshot that is now a tail-shorter
-                    // subset of `assistantText`, which would cause
-                    // SelectableMarkdownView to render the stale prefix
-                    // instead of the full text (user-visible "dropped characters").
-                    if let textIdx, let freshParsedMarkdown, !assistantText.isEmpty,
-                       textIdx < messages[msgIdx].blocks.count {
-                        self.setStreamingTextBlockContent(
-                            msgIdx: msgIdx,
-                            blockIdx: textIdx,
-                            text: assistantText,
-                            parsedMarkdown: freshParsedMarkdown,
-                            cacheAttributedString: true,
-                            requestScroll: false
-                        )
-                    }
                     return blockIdx
                 }
                 let inputHistory = toolInputs.removeValue(forKey: id) ?? .init()
-                guard blockIdx >= 0 else { continue }
+                guard blockIdx >= 0 else {
+                    throw LLMError.providerError(message: "Tool completion without a matching start")
+                }
                 result.toolEntries.append(StreamResult.ToolEntry(id: id, name: name, args: args,
                     blockIdx: blockIdx, metadata: metadata,
                     recoveryInput: args.isEmpty ? inputHistory : nil,
@@ -990,13 +973,6 @@ extension AIChatViewModel {
                 } else if let antigravityProvider = provider as? AntigravityAgentProvider {
                     antigravityProvider.recordToolCallMetadata(id: id, metadata: metadata)
                 }
-
-                // Reset text block tracking for potential next text block after tool use
-                currentTextBlockIdx = nil
-                result.resetText()
-                lastTextDeltaFlushedLength = 0
-                minimumFlushInterval = 0.20
-                spokenTextOffset = 0
 
             case .thinkingDelta:
                 // Private reasoning is not a transcript block. The provider's

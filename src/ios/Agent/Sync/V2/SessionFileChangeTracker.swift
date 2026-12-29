@@ -18,10 +18,39 @@ actor SessionFileChangeTracker {
     struct Change {
         let op: Op
         let lastTouchedAt: Date
+        var needsRetry = false
     }
 
     /// sessionId → relPath → Change
     private var pending: [String: [String: Change]] = [:]
+    // SyncCore serializes sends. Keep the one drained batch visible until
+    // its last markDirty actor hop completes, independently of new events.
+    private var flushing: [String: [String: Change]] = [:]
+
+    func pendingOperation(sessionId: String, relativePath: String) -> Op? {
+        let key = SessionFileSync.pathKey(relativePath)
+        for changes in [pending[sessionId], flushing[sessionId]] {
+            if let change = changes?[relativePath] { return change.op }
+            if let match = changes?.first(where: { SessionFileSync.pathKey($0.key) == key }) {
+                return match.value.op
+            }
+        }
+        return nil
+    }
+
+    /// Return unacknowledged writes to pending atomically. A later event
+    /// received while SQLite was busy always wins over the drained one.
+    func finishFlush(persisted: [String: Set<String>]) {
+        for (sid, files) in flushing {
+            let newer = Set(pending[sid]?.keys.map(SessionFileSync.pathKey) ?? [])
+            for (rel, var change) in files where persisted[sid]?.contains(rel) != true {
+                guard !newer.contains(SessionFileSync.pathKey(rel)) else { continue }
+                change.needsRetry = true
+                pending[sid, default: [:]][rel] = change
+            }
+        }
+        flushing.removeAll()
+    }
 
     /// Total events received (diagnostic).
     private(set) var totalRecorded: UInt64 = 0
@@ -51,7 +80,7 @@ actor SessionFileChangeTracker {
             totalRecorded &+= 1
             guard let rel = Self.resolveSessionRelative(
                 rawPath: rawPath, sessionId: sid, psycheBaseURL: psycheBaseURL
-            ) else {
+            ), opCode == 1 || SessionFileSync.allows(relativePath: rel) else {
                 totalIgnored &+= 1
                 ignored += 1
                 if firstIgnoredPath == nil { firstIgnoredPath = rawPath }
@@ -129,6 +158,13 @@ actor SessionFileChangeTracker {
                     totalDelete += 1
                     continue
                 }
+                // Already verified before the failed write. Never age a real
+                // edit out as a false-positive open while waiting for SQLite.
+                if change.needsRetry {
+                    sidDrained[rel] = change
+                    totalUpsert += 1
+                    continue
+                }
                 let hostURL = psycheBaseURL
                     .appendingPathComponent(sid, isDirectory: true)
                     .appendingPathComponent(rel)
@@ -170,6 +206,7 @@ actor SessionFileChangeTracker {
         if !drained.isEmpty || keptCount > 0 || droppedFalsePositive > 0 {
             logger.info("[SessionFileTracker] drainAllWithMtimeFilter: drained=\(totalUpsert + totalDelete) (upsert=\(totalUpsert) delete=\(totalDelete)) kept_pending=\(keptCount) dropped_no_op=\(droppedFalsePositive)")
         }
+        flushing = drained
         return drained
     }
 
@@ -245,7 +282,7 @@ actor SessionFileChangeTracker {
     /// sync mechanisms and do NOT produce SessionFile rows.
     private nonisolated static func validateAndReturnSubpath(_ subpath: String) -> String? {
         guard let slash = subpath.firstIndex(of: "/") else { return nil }
-        let subdir = String(subpath[..<slash])
+        let subdir = subpath[..<slash].lowercased()
         let scoped: Set<String> = ["workspace", "attachments", "browser", "offloads"]
         guard scoped.contains(subdir) else { return nil }
         return subpath

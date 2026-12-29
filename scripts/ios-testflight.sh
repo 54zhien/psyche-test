@@ -16,6 +16,43 @@ case "$PSYCHE_EXPERIMENTAL_MUSIC" in
   false) echo "Using documented Apple Music APIs only" ;;
   *) echo "Invalid music configuration"; exit 1 ;;
 esac
+# Numeric WebKit navigation policies leave no private symbol in the binary.
+# Check the Swift sources before signing, in both Music configurations.
+python3 -I - <<'WEBKIT'
+from pathlib import Path
+import re
+
+private_policy = re.compile(
+    r"\bWKNavigationActionPolicy(?:\s*\.\s*init)?\s*\(\s*rawValue\s*:|"
+    r"\.\s*allow\s*\.\s*rawValue\s*\+"
+)
+# Swift block comments nest. Skip quoted strings as a unit so a URL's
+# double slash cannot hide a policy later on the same line.
+token = re.compile(r'//[^\n]*|/\*|"(?:\\.|[^"\\\n])*"')
+block = re.compile(r"/\*|\*/")
+
+def without_comments(source):
+    parts = []
+    pos = depth = 0
+    while match := (block if depth else token).search(source, pos):
+        if not depth:
+            parts.append(source[pos:match.start()])
+            if match[0].startswith('"'):
+                parts.append(match[0])
+        if match[0] == "/*":
+            depth += 1
+        elif match[0] == "*/":
+            depth -= 1
+        pos = match.end()
+    if not depth:
+        parts.append(source[pos:])
+    return " ".join(parts)
+
+for path in Path("src/ios").rglob("*.swift"):
+    source = path.read_text(encoding="utf-8")
+    if "rawValue" in source and private_policy.search(without_comments(source)):
+        raise SystemExit(f"Private WebKit navigation policy in {path}")
+WEBKIT
 python3 -I scripts/gen_ps_music_secrets.py --check
 tmp="$(mktemp -d "$RUNNER_TEMP/psyche-export.XXXXXXXX")"
 keychain="$tmp/distribution.keychain-db"

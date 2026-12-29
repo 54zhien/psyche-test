@@ -9,11 +9,9 @@
 //   * Consumer (AIChatViewModel+SSEStream.swift processStreamEvents): every
 //     `.done` did `result.stopReason = reason`, so the last one won.
 // Together: `.maxTokens` → `.endTurn`, empty text → the empty-response branch.
-// Gemini / Antigravity have the same shape (finishReason, then `.done`), so the
-// consumer guard covers them too.
-//
-// Fix: the provider yields `.done` once (`emittedDone`); the consumer keeps a
-// non-`.endTurn` reason over a later `.endTurn` (first terminal wins).
+// The provider now emits a single terminal event. A transport trailer may
+// close a text-only reply, but only an explicit tool finish authorizes calls.
+// The consumer also protects specific reasons from generic trailers.
 //
 // This ports both halves, runs the wire sequences through old and new code,
 // and greps the sources for the wiring.
@@ -32,30 +30,30 @@ enum StopReason: Equatable { case endTurn, toolUse, maxTokens, refusal }
 /// Wire lines after `data:` — either a finish_reason value or "[DONE]".
 enum Wire { case finish(String), doneLine }
 
-/// Port of the provider's `.done` emission. `guarded` = with `emittedDone`.
+/// Compare the legacy trailer with the provider's single terminal emission.
 func providerDones(_ wire: [Wire], hasToolCalls: Bool, guarded: Bool) -> [StopReason] {
     var out: [StopReason] = []
-    var emittedDone = false
-    for w in wire {
+    var terminal: StopReason?
+    read: for w in wire {
         switch w {
         case .finish(let fr):
             guard !fr.isEmpty else { continue }
             let reason: StopReason
             switch fr {
-            case "tool_calls": reason = .toolUse
+            case "tool_calls", "function_call": reason = .toolUse
             case "length": reason = .maxTokens
-            case "content_filter": reason = .refusal
-            default: reason = hasToolCalls ? .toolUse : .endTurn
+            case "content_filter", "refusal": reason = .refusal
+            default: reason = .endTurn
             }
-            if !guarded || !emittedDone { out.append(reason); emittedDone = true }
+            if terminal == nil || terminal == .toolUse { terminal = reason }
+            if !guarded { out.append(reason) }
         case .doneLine:
-            if !guarded || !emittedDone {
-                out.append(hasToolCalls ? .toolUse : .endTurn)
-                emittedDone = true
-            }
-            return out
+            if terminal == nil && !hasToolCalls { terminal = .endTurn }
+            if !guarded { out.append(hasToolCalls ? .toolUse : .endTurn) }
+            break read
         }
     }
+    if guarded, let terminal { out.append(terminal) }
     return out
 }
 
@@ -83,19 +81,26 @@ check("OLD: content_filter + [DONE] collapsed to .endTurn",
 check("NEW: content_filter + [DONE] → .refusal",
       final([.finish("content_filter"), .doneLine], fixed: true) == .refusal)
 
-print("\n▶️  2. unchanged outcomes")
+print("\n▶️  2. text compatibility and tool authorization")
 check("stop + [DONE] → .endTurn", final([.finish("stop"), .doneLine], fixed: true) == .endTurn)
 check("tool_calls + [DONE] → .toolUse",
       final([.finish("tool_calls"), .doneLine], tools: true, fixed: true) == .toolUse)
 check("[DONE] alone (proxy sends no finish_reason) still ends the turn",
       final([.doneLine], fixed: true) == .endTurn)
-check("[DONE] alone with tool calls → .toolUse", final([.doneLine], tools: true, fixed: true) == .toolUse)
+check("[DONE] alone cannot authorize a tool", final([.doneLine], tools: true, fixed: true) == nil)
+check("bare EOF stays interrupted", final([], fixed: true) == nil)
+check("tool + stop closes without authorization", final([.finish("stop")], tools: true, fixed: true) == .endTurn)
+check("tool + length stays truncated",
+      final([.finish("length"), .doneLine], tools: true, fixed: true) == .maxTokens)
+check("refusal cannot become a tool finish",
+      final([.finish("content_filter"), .finish("tool_calls")], tools: true, fixed: true) == .refusal)
+check("explicit legacy function finish is allowed", final([.finish("function_call")], tools: true, fixed: true) == .toolUse)
 check("empty-string finish_reason chunks are ignored",
       final([.finish(""), .finish(""), .finish("length"), .doneLine], fixed: true) == .maxTokens)
 check("provider now yields exactly one .done for finish + [DONE]",
       providerDones([.finish("length"), .doneLine], hasToolCalls: false, guarded: true) == [.maxTokens])
 
-print("\n▶️  3. consumer guard alone (Gemini/Antigravity: finishReason then .done)")
+print("\n▶️  3. consumer guard against duplicate trailers")
 check("OLD: [.maxTokens, .endTurn] → .endTurn", consume([.maxTokens, .endTurn], guarded: false) == .endTurn)
 check("NEW: [.maxTokens, .endTurn] → .maxTokens", consume([.maxTokens, .endTurn], guarded: true) == .maxTokens)
 check("NEW: [.refusal, .endTurn] → .refusal", consume([.refusal, .endTurn], guarded: true) == .refusal)
@@ -114,7 +119,7 @@ func source(_ rel: String) -> String {
 }
 /// The body of streamChatCompletions only — the Responses branch below has
 /// its own `[DONE]` handling and must not satisfy these checks.
-let provider = ["OpenAIAgentProvider.swift", "OpenAIAgentProvider+ChatCompletions.swift", "OpenAIAgentProvider+ResponsesAPI.swift", "OpenAIAgentProvider+PromptCache.swift", "OpenAIAgentProvider+Thinking.swift", "OpenAIAgentProvider+ChatConversion.swift", "OpenAIAgentProvider+ResponsesConversion.swift", "OpenAIAgentProvider+Tools.swift", "OpenAIAgentProvider+ThinkTags.swift", "OpenAIAgentProvider+Helpers.swift", "ResponsesFunctionCallAssembler.swift"].map { source("Providers/OpenAI/" + $0) }.joined(separator: "\n")
+let provider = source("Providers/OpenAI/OpenAIAgentProvider+ChatCompletions.swift")
 let chatBody: String = {
     guard let a = provider.range(of: "func streamChatCompletions("),
           let b = provider.range(of: "continuation.onTermination", range: a.upperBound..<provider.endIndex)
@@ -125,13 +130,20 @@ let sse = source("Agent/Chat/AIChatViewModel+SSEStream.swift")
 
 print("\n▶️  4. sources")
 check("streamChatCompletions located", !chatBody.isEmpty)
-check("emittedDone flag declared", chatBody.contains("var emittedDone = false"))
-check("[DONE] yields only when nothing was emitted",
-      chatBody.contains("if !emittedDone {\n                                let reason: AgentStopReason = hasToolCalls ? .toolUse : .endTurn"))
-check("finish_reason branch yields once and marks it",
-      chatBody.contains("if !emittedDone {\n                                continuation.yield(.done(stopReason: reason))\n                                emittedDone = true"))
-check("no unguarded .done left in the chat-completions body",
-      chatBody.components(separatedBy: "continuation.yield(.done(").count - 1 == 2)
+check("[DONE] fallback applies only to text without a terminal",
+      chatBody.contains("if terminal == nil && !hasToolCalls { terminal = .endTurn }"))
+check("tool authorization requires an explicit tool finish",
+      chatBody.contains(#"case "tool_calls", "function_call": terminal = .toolUse"#)
+        && !chatBody.contains("hasToolCalls ? .toolUse : .endTurn"))
+check("batch validation precedes tool publication", {
+    guard let gate = chatBody.range(of: "if terminal == .toolUse {", options: .backwards),
+          let validation = chatBody.range(of: "let calls = try startOrder.map"),
+          let publish = chatBody.range(of: "for call in calls { continuation.yield(call) }") else { return false }
+    return gate.lowerBound < validation.lowerBound && validation.lowerBound < publish.lowerBound
+}())
+check("single conditional terminal emission",
+      chatBody.components(separatedBy: "continuation.yield(.done(").count - 1 == 1
+        && chatBody.contains("if let terminal { continuation.yield(.done(stopReason: terminal)) }"))
 check("consumer keeps a specific reason over a later .endTurn",
       sse.contains("if let prior = result.stopReason, prior != .endTurn, reason == .endTurn {"))
 check("…and otherwise assigns as before", sse.contains("} else {\n                    result.stopReason = reason\n                }"))

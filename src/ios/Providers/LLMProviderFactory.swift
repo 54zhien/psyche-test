@@ -389,7 +389,7 @@ enum LLMProviderFactory {
 
     static func makeAntigravityProvider(instance: ProviderInstance, model: LLMModel) async -> AntigravityProvider {
         let iid = instance.id
-        if AntigravityOAuthManager.shared.projectID(instanceId: iid) == nil {
+        if AntigravityOAuthManager.shared.needsProjectDiscovery(instanceId: iid) {
             await AntigravityOAuthManager.shared.discoverProjectIfNeeded(instanceId: iid)
         }
         let provider = AntigravityProvider(

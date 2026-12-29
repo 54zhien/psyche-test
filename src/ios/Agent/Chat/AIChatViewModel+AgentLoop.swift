@@ -15,6 +15,21 @@ private let logger = AppLogger(category: "AIChatVM")
 extension AIChatViewModel {
     // MARK: - Agent Loop
 
+    /// Called only after the stream consumer returns. Use this same list for
+    /// history, metadata and dispatch so a rejected call can never be replayed.
+    static func confirmedToolEntries(_ result: StreamResult) -> [StreamResult.ToolEntry] {
+        guard result.stopReason == .toolUse, !result.isStreamInterrupted else { return [] }
+        // Some adapters use an empty dictionary on parse failure. Do not let
+        // preflight repair a malformed stream into an executable call.
+        for entry in result.toolEntries where entry.args.isEmpty {
+            if let raw = entry.recoveryInput?.accumulated, !raw.isEmpty {
+                guard let object = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+                      object.isEmpty else { return [] }
+            }
+        }
+        return result.toolEntries.sorted { $0.blockIdx < $1.blockIdx }
+    }
+
     /// Clear ONLY the uncommitted streaming tail of an assistant message after a
     /// mid-stream failure, preserving every block already committed+persisted in
     /// an earlier round of the same loop. [T-ios-stream-retry-text-disappear]
@@ -80,6 +95,15 @@ extension AIChatViewModel {
     }
 
     func runAgentLoop(resumingAt existingMsgIdx: Int? = nil, committedBlocks: Int? = nil, fromComposer: Bool? = nil) async throws {
+        let generation = activeTurnGeneration
+        guard ownsTurn(generation) else { throw CancellationError() }
+        // Draining starts another turn without toggling isProcessing. Retire
+        // this row before the drain can suspend while saving its next prompt.
+        defer {
+            if ownsTurn(generation) && (conversationInputs.hasNewInput || !promptQueue.isEmpty) {
+                activeTurnAssistantMessageId = nil
+            }
+        }
         if !Task.isCancelled, let sessionId {
             SessionActivityTracker.shared.beginLiveTurn(sessionId, botID: activeBotId ?? activeBotProfile?.id,
                                                        startsNewTurn: existingMsgIdx == nil)
@@ -90,8 +114,10 @@ extension AIChatViewModel {
                 throw BotAccessChoiceRequired()
             }
             try await runAgentLoopCore(resumingAt: existingMsgIdx, committedBlocks: committedBlocks, fromComposer: fromComposer)
+            guard ownsTurn(generation) else { throw CancellationError() }
             finishScheduledExecutionFromHistory()
         } catch {
+            guard ownsTurn(generation) else { throw CancellationError() }
             finishScheduledExecution(phase: Task.isCancelled || turnWasStopped ? .cancelled : .failed)
             // [T-ctx-measure-outbound] A context-length rejection is the one
             // ground truth that our size estimate was too low (a borrowed ratio
@@ -106,6 +132,7 @@ extension AIChatViewModel {
     }
 
     private func runAgentLoopCore(resumingAt existingMsgIdx: Int? = nil, committedBlocks: Int? = nil, fromComposer: Bool? = nil) async throws {
+        let generation = activeTurnGeneration
         // REPRO-DIAG(2026-05-16): bump global round counter and emit a clear
         // BEGIN/END marker so the user can grep `ROUND \d+` to slice the log
         // by attempt. A "round" = one runAgentLoop invocation, which is
@@ -291,6 +318,7 @@ extension AIChatViewModel {
         await Task.yield()
 
         // When resuming after error, reuse the existing assistant message; otherwise create new
+        guard ownsTurn(generation) else { throw CancellationError() }
         var msgIdx: Int
         if let existingMsgIdx {
             msgIdx = existingMsgIdx
@@ -308,14 +336,24 @@ extension AIChatViewModel {
         // any retry / fallback catch path we resync `msgIdx` via this id
         // before touching `messages[msgIdx]`; if the message is gone we
         // bail out cleanly instead of crashing with Index out of range.
-        var runMsgId: UUID = msgIdx < messages.count ? messages[msgIdx].id : UUID()
+        // Follow every existing retarget (queue injection, steering, reload
+        // and compaction), including retry/resume into a prepared assistant.
+        var runMsgId: UUID = msgIdx < messages.count ? messages[msgIdx].id : UUID() {
+            didSet {
+                if ownsTurn(generation) { activeTurnAssistantMessageId = runMsgId }
+            }
+        }
+        activeTurnAssistantMessageId = messages.indices.contains(msgIdx) && messages[msgIdx].role == .assistant
+            ? runMsgId : nil
         // [T-fold-at-request-end] A new loop: no running message until its
         // first request, and none once it ends, however it ends.
         toolFoldRunningMessageId = nil
         toolFoldSeparators.removeAll()
         defer {
-            toolFoldRunningMessageId = nil
-            toolFoldSeparators.removeAll()
+            if ownsTurn(generation) {
+                toolFoldRunningMessageId = nil
+                toolFoldSeparators.removeAll()
+            }
         }
         /// Track how many blocks were already committed to agentHistory
         /// so subsequent iterations only add new blocks.
@@ -1078,11 +1116,25 @@ extension AIChatViewModel {
             logger.info("[StreamDiag] req#\(diagReqSeq) STREAM-OPEN elapsed=\(String(format: "%.2f", Date().timeIntervalSince(iterationStreamStart)))s at=\(Self.diagTimestamp(Date()))")
             scrollToBottomSignal.send()
 
+            // A provider can show tool input before confirming the call. A
+            // dropped stream with such a preview is not an empty response to retry.
+            @MainActor func hasToolPreview() -> Bool {
+                guard messages.indices.contains(msgIdx), messages[msgIdx].id == runMsgId else { return false }
+                return messages[msgIdx].blocks.dropFirst(committedBlockCount).contains { $0.toolUseId != nil }
+            }
+
+            @MainActor func discardToolPreviews() {
+                guard hasToolPreview() else { return }
+                let blocks = messages[msgIdx].blocks
+                messages[msgIdx].blocks = Array(blocks.prefix(committedBlockCount))
+                    + blocks.dropFirst(committedBlockCount).filter { $0.toolUseId == nil }
+            }
+
             // Helper: check if a StreamResult is empty (no content produced).
             // Catches both the nil-stopReason path (Anthropic SSE error inside
             // HTTP 200) and the endTurn-with-zero-output path (OpenAI gpt-5.5
             // on long contexts: `finish_reason=stop` with no text/tool/reasoning).
-            func isEmptyResponse(_ r: StreamResult) -> Bool {
+            @MainActor func isEmptyResponse(_ r: StreamResult) -> Bool {
                 // [T-ios-reasoning-only-empty-turn] A turn that produced ONLY
                 // reasoning — no text, no tool call — and then stopped is not a
                 // legitimate turn, it is a stall the user sees as "the run just
@@ -1121,8 +1173,12 @@ extension AIChatViewModel {
                     && !r.isStreamInterrupted
                     && r.stopReason != .maxTokens
                     && r.stopReason != .refusal
+                    && !hasToolPreview()
             }
 
+            // A throwing stream bypasses the normal stop-reason path below.
+            var consumedStream = false
+            defer { if !consumedStream && !Task.isCancelled { discardToolPreviews() } }
             let streamResult: StreamResult
             do {
                 guard let result = try await receiveConversationStream(
@@ -1301,6 +1357,7 @@ extension AIChatViewModel {
                         streamResult = retryResult
             }
 
+            consumedStream = true
             let streamEnd = Date()
             // [T-retry-log-sheet] A reply came back: every retry still pending
             // in this run (interruption, empty-response re-ask) recovered.
@@ -1321,8 +1378,17 @@ extension AIChatViewModel {
             if droppedBridgeEcho {
                 logger.warning("[Bridge] model echoed a bridge text (\(streamResult.assistantText.count) chars) — dropped, kept \(assistantText.count) chars after it")
             }
-            let toolEntries = streamResult.toolEntries
-            let stopReason = streamResult.stopReason
+            let confirmed = Self.confirmedToolEntries(streamResult)
+            let toolEntries: [StreamResult.ToolEntry]
+            if !confirmed.isEmpty, messages.indices.contains(msgIdx), messages[msgIdx].id == runMsgId,
+               messages[msgIdx].blocks.dropFirst(committedBlockCount).compactMap(\.toolUseId) == confirmed.map(\.id) {
+                toolEntries = confirmed
+            } else {
+                toolEntries = []
+            }
+            let stopReason = streamResult.isStreamInterrupted ? nil : streamResult.stopReason
+            let discardedTools = toolEntries.isEmpty && (!streamResult.toolEntries.isEmpty || hasToolPreview())
+            if discardedTools { discardToolPreviews() }
             turnUsage = streamResult.turnUsage
             noteToolFoldRequestEnded(messageId: runMsgId, startBlockIds: foldRequestStartBlockIds)
             logger.info("📐 Context after API: latestContextTokens=\(turnUsage.latestContextTokens) (in:\(turnUsage.inputTokens) cache_read:\(turnUsage.cacheReadTokens) cache_create:\(turnUsage.cacheCreationTokens))")
@@ -1466,17 +1532,20 @@ extension AIChatViewModel {
             let allBlocks = messages[msgIdx].blocks
             let newBlocks = allBlocks[min(committedBlockCount, allBlocks.count)...]
             let lastTextIndex = newBlocks.lastIndex(where: { $0.kind == .text })
+            // Preserve the wire/UI interleaving, including text after a tool.
+            var nextTool = toolEntries.makeIterator()
             for i in newBlocks.indices {
                 let block = newBlocks[i]
+                if block.toolUseId != nil, let tu = nextTool.next() {
+                    assistantParts.append(.toolUse(id: tu.id, name: tu.name, input: tu.args))
+                    continue
+                }
                 guard case .text = block.kind else { continue }
                 if i == lastTextIndex, block.content != assistantText,
                    assistantText.count > block.content.count {
                     block.setReplyText(assistantText, parsed: finalMarkdown)
                 }
                 if !block.content.isEmpty { assistantParts.append(.text(block.content)) }
-            }
-            for tu in toolEntries {
-                assistantParts.append(.toolUse(id: tu.id, name: tu.name, input: tu.args))
             }
             self.prevCommittedBlockCount = self.committedBlockCount
             committedBlockCount = allBlocks.count
@@ -1486,7 +1555,7 @@ extension AIChatViewModel {
             assistantMessage.reasoningContent = streamResult.reasoningContent
             assistantMessage.reasoningEcho = streamResult.reasoningEcho
             let assistantAgentIdx = agentHistory.count
-            agentHistory.append(assistantMessage)
+            if !assistantParts.isEmpty { agentHistory.append(assistantMessage) }
 
             // Snapshot state for cache keep-alive warmup requests.
             // Phase B: must use effectiveAgentHistory so the keep-alive prefix matches
@@ -1517,8 +1586,10 @@ extension AIChatViewModel {
             // narrated-tool downgrade).
             applyPendingThoughtSignatures(to: provider)
 
-            // If no tool uses, this turn is done — persist and break.
+            // Only confirmedToolEntries can reach the dispatch path below.
             guard !toolEntries.isEmpty else {
+                guard ownsTurn(generation), messages.indices.contains(msgIdx),
+                      messages[msgIdx].id == runMsgId else { throw CancellationError() }
                 logger.info("Agent loop ending — no tool calls. stopReason=\(String(describing: stopReason))")
 
                 // This turn produced a complete
@@ -1549,7 +1620,7 @@ extension AIChatViewModel {
                     // complete. Surface BOTH sub-cases now with a Resume entry, and
                     // distinguish the wording so a partial reply reads as truncated
                     // rather than empty.
-                    if assistantText.isEmpty {
+                    if assistantText.isEmpty && !discardedTools {
                         messages[msgIdx].error = AppLocalized("Response ended unexpectedly (no content received)")
                     } else {
                         messages[msgIdx].error = AppLocalized("The connection dropped — this reply may be incomplete. Tap Resume to continue.")
@@ -1570,6 +1641,9 @@ extension AIChatViewModel {
                     // and steer the user to switch models rather than looping.
                     logger.warning("Agent loop ended with stop_reason=refusal — model declined the request")
                     messages[msgIdx].error = AppLocalized("The model declined to respond to this request. Try rephrasing, or switch to a different model.")
+                    canResume = true
+                } else if discardedTools {
+                    messages[msgIdx].error = AppLocalized("The response ended without confirming the tool calls. No tools were run.")
                     canResume = true
                 } else if stopReason == .endTurn && assistantText.isEmpty
                             && (streamResult.reasoningContent ?? "").isEmpty
@@ -1599,8 +1673,10 @@ extension AIChatViewModel {
                     canResume = true
                 }
 
-                let interruptCount = await MainActor.run { messages[msgIdx].streamInterruptCount }
-                let uiBlockCount = await MainActor.run { msgIdx < messages.count ? messages[msgIdx].blocks.count : -1 }
+                let assistant = messages[msgIdx]
+                let errorInfo = assistant.error
+                let interruptCount = assistant.streamInterruptCount
+                let uiBlockCount = assistant.blocks.count
                 logger.info("[BlocksLost] PERSIST final (no-tool) sid=\(sessionId?.prefix(8) ?? "nil") agentParts=\(assistantMessage.parts.count) uiBlocks=\(uiBlockCount)")
                 if turnCount > 0 && streamResult.assistantText.count < 10 {
                     // [T-log-noise-privacy 2026-07-18] Content excerpt dropped —
@@ -1612,20 +1688,22 @@ extension AIChatViewModel {
                 // it names the backup model when one took over. Passing it here
                 // (rather than letting the persist layer look up the session) is
                 // what keeps attribution correct across a silent switch.
-                if let persistedId = await persistAgentMessage(assistantMessage, tokenUsage: turnUsage, thoughtSignatures: sigMap, streamInterruptCount: interruptCount, modelEntryId: activeEntryId),
-                   assistantAgentIdx < agentHistory.count {
-                    agentHistory[assistantAgentIdx].dbMessageId = persistedId
-                    if msgIdx < messages.count { messages[msgIdx].recordAssistantSource(persistedId) }
-                    // [T-error-persist-ios] Persist this turn's error state AFTER the
-                    // row exists + dbMessageId is assigned, keyed by that id, so the
-                    // indicator survives reload. Write UNCONDITIONALLY (incl. nil) so a
-                    // successful (re)stream CLEARS a previously-persisted error rather
-                    // than leaving the stale one in the DB (retry-then-succeed, edge #5).
-                    if msgIdx < messages.count {
-                        await ChatStore.shared.updateMessageErrorInfo(messageId: persistedId, errorInfo: messages[msgIdx].error)
+                if !assistantParts.isEmpty {
+                    let savedId = await AssistantCommitContext.$snapshot.withValue((assistantMessage.anchorId, errorInfo)) {
+                        await persistAgentMessage(assistantMessage, tokenUsage: turnUsage, thoughtSignatures: sigMap,
+                                                  streamInterruptCount: interruptCount, modelEntryId: activeEntryId)
                     }
-                } else if !assistantMessage.parts.isEmpty {
-                    throw MessageCommitError()
+                    guard ownsTurn(generation), activeTurnAssistantMessageId == runMsgId else { throw CancellationError() }
+                    guard let persistedId = savedId, agentHistory.indices.contains(assistantAgentIdx),
+                          agentHistory[assistantAgentIdx].anchorId == assistantMessage.anchorId else { throw MessageCommitError() }
+                    agentHistory[assistantAgentIdx].dbMessageId = persistedId
+                    assistant.recordAssistantSource(persistedId)
+                    if stopReason == .endTurn || errorInfo != nil {
+                        recordBotReply(assistant, finalMessage: assistantMessage, errorInfo: errorInfo)
+                    }
+                } else if let errorInfo {
+                    await persistErrorInfo(errorInfo)
+                    guard ownsTurn(generation), activeTurnAssistantMessageId == runMsgId else { throw CancellationError() }
                 }
                 hitTurnLimit = false
 
@@ -1641,6 +1719,7 @@ extension AIChatViewModel {
                     turnUsage: turnUsage,
                     at: .turnEnd
                 )
+                guard ownsTurn(generation) else { throw CancellationError() }
                 if endInjection != .none {
                     // [T-scheduled-preempt] The user's own message decides what
                     // happens to the interrupted task — no resume nudge after it.
@@ -1953,7 +2032,10 @@ extension AIChatViewModel {
                 guard await ChatStore.shared.appendMessages(batch) else { throw MessageCommitError() }
                 if let raw = deferredAssistantRaw, assistantAgentIdx < agentHistory.count {
                     agentHistory[assistantAgentIdx].dbMessageId = raw.id
-                    if msgIdx < messages.count { messages[msgIdx].recordAssistantSource(raw.id) }
+                    if msgIdx < messages.count {
+                        messages[msgIdx].recordAssistantSource(raw.id)
+                        messages[msgIdx].recordToolRow(raw)
+                    }
                 }
                 // [T-user-ask] The answers are in the transcript now: drop the
                 // recovery records (delivery is exactly-once per toolCallId).
@@ -1963,6 +2045,7 @@ extension AIChatViewModel {
                 // can resolve boundaries by id.
                 if toolResultAgentIdx < agentHistory.count {
                     agentHistory[toolResultAgentIdx].dbMessageId = toolResultRaw.id
+                    if msgIdx < messages.count { messages[msgIdx].recordToolRow(toolResultRaw) }
                 }
             } else {
                 throw MessageCommitError()
@@ -2009,7 +2092,7 @@ extension AIChatViewModel {
             // A human follow-up takes precedence at the next request.
             // Only automation may preempt a run as a scheduled job here.
             let gapTake = conversationInputs.hasNewInput ? nil : planQueueTake(at: .toolGap)
-            if let gapTake, gapTake.scheduledJobId == nil || stopReason == .toolUse {
+            if let gapTake {
                 logger.info("📨[QueueInterrupt] \(self.promptQueue.count) queued prompt(s) — interrupting after current tool call to start a standalone turn (scheduled=\(gapTake.scheduledJobId?.prefix(8) ?? "-"))")
                 self.prevCommittedBlockCount = self.committedBlockCount
                 committedBlockCount = messages[msgIdx].blocks.count
@@ -2026,6 +2109,7 @@ extension AIChatViewModel {
                     turnUsage: turnUsage,
                     at: .toolGap
                 )
+                guard ownsTurn(generation) else { throw CancellationError() }
                 if gapInjection != .none {
                     scheduledResumeNudgeOwed = gapInjection == .scheduledFire
                     // [T-ios-inloop-compact-freeze] Retarget the stable anchor
@@ -2043,36 +2127,9 @@ extension AIChatViewModel {
 
             // If the user activated browser takeover, pause until they're done.
             await waitIfBrowserTakeover()
-
-            // If stop reason was end_turn (not tool_use), break
-            if stopReason != .toolUse {
-                // maxTokens: the model ran out of output tokens mid-response.
-                // Show a warning and enable Resume so the user can continue.
-                if stopReason == .maxTokens {
-                    logger.warning("Agent loop stopped: max_tokens reached")
-                    messages[msgIdx].error = AppLocalized("Response truncated (max tokens reached)")
-                    canResume = true
-                }
-                // [T-stream-drop-silent] nil stopReason after tool turns means the
-                // stream ended without a proper terminal event — same abnormal
-                // interruption as the no-tool exit above. Surface with content-aware
-                // wording + Resume instead of the old bare "ended unexpectedly".
-                // (`toolEntries` is guaranteed non-empty here: the empty case
-                // already broke out through the no-tool guard above.)
-                if stopReason == nil {
-                    logger.warning("Agent loop stopped: stream ended without stop reason")
-                    if assistantText.isEmpty {
-                        messages[msgIdx].error = AppLocalized("Response ended unexpectedly (no content received)")
-                    } else {
-                        messages[msgIdx].error = AppLocalized("The connection dropped — this reply may be incomplete. Tap Resume to continue.")
-                    }
-                    canResume = true
-                }
-                hitTurnLimit = false
-                break
-            }
         }
 
+        guard ownsTurn(generation) else { throw CancellationError() }
         // hitTurnLimit stays true only when the while-condition itself failed
         // — meaning the model kept producing tool calls for maxAgentTurns
         // iterations straight. Surface why we stopped + arm canResume so the

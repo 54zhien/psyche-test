@@ -3,23 +3,10 @@ import WebKit
 
 private let logger = AppLogger(category: "CookieBackup")
 
-/// Lossless cookie backup + re-inject for the browser's shared cookie store.
-///
-/// WebKit ITP classifies high-traffic domains (x.com, google.com, …) as
-/// prevalent and wipes ALL their site data — including HttpOnly login
-/// cookies — after 30 days without a real user gesture. Agent-driven
-/// (headless) browsing never counts as a gesture, so login cookies the user
-/// established in the takeover sheet kept vanishing (observations.db showed
-/// 5 wipes for x.com on the reporting device).
-///
-/// Mitigation: before every browser_use / psyche-browser-use action (throttled
-/// to once per 60s) we
-///   1. snapshot every cookie in `WKWebsiteDataStore.default()` with its FULL
-///      metadata (domain / path / expires / secure / HttpOnly), rendered as a
-///      per-domain Netscape cookies.txt file (`<registrable-domain>.txt`), and
-///   2. re-inject any backed-up cookie that is no longer present in the live
-///      store (the ITP-wipe recovery path). Live cookies always win over the
-///      backup; expired entries are pruned.
+/// The first browser WebView can recover a completely empty shared store
+/// after a cold start. Once WebKit is active, its cookies are authoritative:
+/// a missing login cookie can mean the site has just logged the user out.
+/// Changes are mirrored to disk even between browser actions.
 ///
 /// Storage is a **local file per domain**, deliberately not the Keychain: this
 /// is a purely local anti-ITP cache, and we do NOT want the login state synced
@@ -39,11 +26,10 @@ private let logger = AppLogger(category: "CookieBackup")
 /// re-injected cookies themselves, drive aging, so recovery can't keep a dead
 /// domain alive forever.
 @MainActor
-final class CookieBackupStore {
+final class CookieBackupStore: NSObject {
     static let shared = CookieBackupStore()
 
-    /// Minimum spacing between two syncs. The first action after launch
-    /// always syncs (recovers from wipes that happened while not running).
+    /// Periodic fallback for browser actions. Store changes bypass the timer.
     static let syncInterval: TimeInterval = 60
 
     /// A domain unvisited for this long is dropped from the backup and no
@@ -55,6 +41,12 @@ final class CookieBackupStore {
     /// oldest-visited domains are evicted regardless of the retention window.
     static let maxDomains = 1000
 
+    /// All tabs wait for the same initialization before their first action.
+    private var startupTask: Task<Void, Never>?
+    private var editGeneration = 0
+    private var clearsInFlight = 0
+    private var pendingRestoreDomain: String?
+    private var observedChange = false
     private var lastSyncAt: Date?
     private var syncing = false
     /// Keys persisted by the previous sync — used to only log the full
@@ -172,50 +164,113 @@ final class CookieBackupStore {
         persistVisitMap(map)
     }
 
-    /// Reconcile the backup for one registrable domain against the current
-    /// live store, after the user deleted some/all of its cookies in Browser
-    /// Settings. Rewrites (or removes) that domain's backup file to exactly
-    /// match what's left live, so a deletion is NOT resurrected on the next
-    /// sync — while cookies the user kept (e.g. a sibling subdomain under the
-    /// same registrable domain) are preserved. `rawDomain` is a cookie domain
-    /// (possibly with a leading dot / subdomain).
-    func reconcileDomainAfterUserEdit(_ rawDomain: String) async {
-        let key = Self.registrableDomain(rawDomain)
-        let live = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
-        let remaining = live
-            .filter { Self.registrableDomain($0.domain) == key }
-            .map { BackupCookie(from: $0) }
-        if remaining.isEmpty {
-            deleteCookieItem(domain: key)
-            var visits = loadVisitMap()
-            if visits.removeValue(forKey: key) != nil { persistVisitMap(visits) }
-            logger.info("forgot backup for \(key) (user cleared it in Browser Settings)")
-        } else {
-            writeProtected(Self.renderNetscape(remaining), to: cookieFileURL(domain: key), label: "\(key).txt")
-            logger.info("reconciled backup for \(key) to \(remaining.count) remaining cookie(s) after user edit")
+    /// Run once per shared WebKit container, never once per tab or action.
+    func start() {
+        guard startupTask == nil else { return }
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        store.add(self)
+        startupTask = Task { @MainActor in
+            if editGeneration == 0, lastSyncAt == nil {
+                await restoreAtStartupIfEmpty(store)
+            }
+            await updateBackupIfNeeded()
         }
     }
 
-    /// Wipe the entire backup — mirrors the user's "clear all website data"
-    /// action so nothing is restored afterwards.
+    private func restoreAtStartupIfEmpty(_ store: WKHTTPCookieStore) async {
+        guard await store.allCookies().isEmpty, editGeneration == 0, !observedChange else { return }
+        let now = Date().timeIntervalSince1970
+        let visits = loadVisitMap()
+        var valid: [String: BackupCookie] = [:]
+        for entry in loadBackup() {
+            if let expiry = entry.expires, expiry <= now { continue }
+            let domain = Self.registrableDomain(entry.domain)
+            if let last = visits[domain], now - last > Self.domainRetention { continue }
+            valid[entry.key] = entry
+        }
+        let domains = Set(valid.values.map { Self.registrableDomain($0.domain) })
+        let retained = Set(domains.sorted { (visits[$0] ?? 0) > (visits[$1] ?? 0) }.prefix(Self.maxDomains))
+        for entry in valid.values where retained.contains(Self.registrableDomain(entry.domain)) {
+            guard editGeneration == 0 else { return }
+            guard let cookie = entry.toHTTPCookie() else { continue }
+            pendingRestoreDomain = cookie.domain
+            await store.setCookie(cookie)
+            // Undo an in-flight write cleared by Settings, but leave a cookie
+            // from an unrelated domain alone.
+            if pendingRestoreDomain == nil {
+                await store.deleteCookie(cookie)
+                return
+            }
+            pendingRestoreDomain = nil
+        }
+    }
+
+    /// Settings deletes every cookie with this exact domain. Ignore a stale
+    /// WebKit result for it, but keep cookies from sibling subdomains.
+    func reconcileDomainAfterUserEdit(_ rawDomain: String) async {
+        guard clearsInFlight == 0 else { return }
+        editGeneration += 1
+        if pendingRestoreDomain == rawDomain { pendingRestoreDomain = nil }
+        let generation = editGeneration
+        let live = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
+        guard generation == editGeneration else { return }
+        let remaining = live.filter { $0.domain != rawDomain }
+        let key = Self.registrableDomain(rawDomain)
+        if !remaining.contains(where: { Self.registrableDomain($0.domain) == key }) {
+            var visits = loadVisitMap()
+            if visits.removeValue(forKey: key) != nil { persistVisitMap(visits) }
+        }
+        persistLiveCookies(remaining)
+    }
+
+    /// Invalidate the restore synchronously, before WebKit starts removeData.
+    /// A setCookie already in flight will delete its own late write. Drop the
+    /// disk copy now as well, in case the app exits before the callback.
+    func beginClearAll() {
+        clearsInFlight += 1
+        invalidateBackup()
+    }
+
+    /// Called by removeData's completion. Keep sync suspended until the last
+    /// outstanding clear finishes, including across overlapping requests.
     func forgetAll() {
-        try? FileManager.default.removeItem(at: backupDirURL)
+        invalidateBackup()
+        if clearsInFlight > 0 { clearsInFlight -= 1 }
+        lastSyncAt = nil
         logger.info("cleared entire cookie backup (user cleared all website data)")
     }
 
-    /// Sync the live cookie store with the backup. Cheap no-op when called
-    /// within `syncInterval` of the previous sync, so callers can invoke it
-    /// unconditionally on every browser action.
+    private func invalidateBackup() {
+        editGeneration += 1
+        pendingRestoreDomain = nil
+        try? FileManager.default.removeItem(at: backupDirURL)
+        try? FileManager.default.removeItem(at: legacyJSON)
+    }
+
+    /// One-way sync only. An empty running store is also authoritative.
     func syncIfNeeded() async {
+        await startupTask?.value
+        await updateBackupIfNeeded()
+    }
+
+    private func updateBackupIfNeeded() async {
+        guard clearsInFlight == 0, !syncing else { return }
         if let last = lastSyncAt, Date().timeIntervalSince(last) < Self.syncInterval { return }
-        guard !syncing else { return }
         syncing = true
         defer { syncing = false }
-        lastSyncAt = Date()
+        repeat {
+            lastSyncAt = Date()
+            let generation = editGeneration
+            let live = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
+            guard generation == editGeneration else { return }
+            // A notification during the read invalidates that result.
+            if lastSyncAt != nil { persistLiveCookies(live) }
+        } while lastSyncAt == nil
+    }
 
-        let store = WKWebsiteDataStore.default().httpCookieStore
-        let live = await store.allCookies()
+    private func persistLiveCookies(_ cookies: [HTTPCookie]) {
         let now = Date().timeIntervalSince1970
+        let live = cookies.filter { ($0.expiresDate?.timeIntervalSince1970 ?? .infinity) > now }
 
         // Domains whose last real visit is older than the retention window are
         // aged out entirely: their backup is dropped and they are not
@@ -244,59 +299,18 @@ final class CookieBackupStore {
                 droppedDomains.insert(domain)
             }
         }
-        let expiredDomains = droppedDomains
-
-        // Merge: start from the backup (pruning expired-by-time entries and
-        // aged-out domains), then let every live cookie overwrite its backup
-        // entry — the live store is authoritative for anything it still holds.
-        var merged: [String: BackupCookie] = [:]
-        for entry in loadBackup() {
-            if let e = entry.expires, e <= now { continue }
-            if expiredDomains.contains(Self.registrableDomain(entry.domain)) { continue }
-            merged[entry.key] = entry
-        }
-        var liveKeys = Set<String>()
+        for domain in droppedDomains { visits.removeValue(forKey: domain) }
+        var snapshot: [String: BackupCookie] = [:]
         for cookie in live {
             let entry = BackupCookie(from: cookie)
-            liveKeys.insert(entry.key)
-            merged[entry.key] = entry
+            snapshot[entry.key] = entry
         }
 
-        // Prune dropped domains (time-aged or evicted by the cap) from the
-        // visit map and delete their backup files, then persist the merge.
-        for domain in expiredDomains {
-            let ageDays = Int((now - (visits[domain] ?? now)) / 86400)
-            let reason = ageDays > Int(Self.domainRetention / 86400)
-                ? "unvisited \(ageDays)d"
-                : "over \(Self.maxDomains)-domain cap"
-            visits.removeValue(forKey: domain)
-            deleteCookieItem(domain: domain)
-            logger.info("dropped domain \(domain) (\(reason))")
-        }
         persistVisitMap(visits)
-        persistBackup(Array(merged.values))
-
-        logBackupSummary(merged)
-
-        // Recovery: anything in the merged set but absent from the live store
-        // was wiped (ITP) or lost (session-cookie process teardown) — put it
-        // back with full metadata.
-        var restoredCount = 0
-        for (key, entry) in merged.sorted(by: { $0.key < $1.key }) where !liveKeys.contains(key) {
-            guard let cookie = entry.toHTTPCookie() else {
-                logger.error("failed to rebuild cookie \(key) from backup — skipping")
-                continue
-            }
-            await store.setCookie(cookie)
-            restoredCount += 1
-            logger.info("RESTORED \(entry.domain) \(entry.logLabel)")
-        }
-
-        if restoredCount == 0 {
-            logger.info("sync: \(live.count) live cookie(s) backed up, nothing to restore")
-        } else {
-            logger.info("sync: \(live.count) live cookie(s) backed up, restored \(restoredCount) missing cookie(s) from backup")
-        }
+        persistBackup(Array(snapshot.values))
+        // A legacy backup must never outlive an authoritative WebKit snapshot.
+        try? FileManager.default.removeItem(at: legacyJSON)
+        logBackupSummary(snapshot)
     }
 
     /// Log what the backup now contains, grouped per domain. The full listing
@@ -364,17 +378,15 @@ final class CookieBackupStore {
         return result
     }
 
-    private func deleteCookieItem(domain: String) {
-        try? FileManager.default.removeItem(at: cookieFileURL(domain: domain))
+    private var legacyJSON: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("BrowserCookieBackup.json")
     }
 
     /// Fold the pre-directory single-JSON backup in once, then delete it so no
     /// stale plaintext copy lingers. (The per-domain .txt files are the
     /// current format and are read directly by `allCookieFiles`.)
     private func migrateLegacyJSONIfNeeded(into entries: inout [BackupCookie]) {
-        let legacyJSON = FileManager.default
-            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("BrowserCookieBackup.json")
         guard let data = try? Data(contentsOf: legacyJSON),
               let legacy = try? JSONDecoder().decode([BackupCookie].self, from: data) else { return }
         entries.append(contentsOf: legacy)
@@ -457,5 +469,16 @@ final class CookieBackupStore {
             result.append(entry)
         }
         return result
+    }
+}
+
+extension CookieBackupStore: WKHTTPCookieStoreObserver {
+    nonisolated func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
+        Task { @MainActor in
+            // A logout can delete even the last cookie between two actions.
+            self.observedChange = true
+            self.lastSyncAt = nil
+            await self.syncIfNeeded()
+        }
     }
 }

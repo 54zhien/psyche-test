@@ -362,9 +362,18 @@ if vm.isEmpty || compaction.isEmpty || policySrc.isEmpty {
     check("the identity test is index+id, not a bare bounds check",
           vm.contains("if msgIdx < 0 || msgIdx >= messages.count || messages[msgIdx].id != runMsgId {"))
     check("runMsgId follows the fresh bubble after an in-loop compaction", vm.contains("runMsgId = fresh.id"))
-    check("retryFromToolBlock snapshots the entry by value (71993e213)",
-          vm.contains("let trimmedEntry = agentHistory[entryIdx]") && vm.contains("buildRawMessage(trimmedEntry)")
-          && !vm.contains("buildRawMessage(self.agentHistory[entryIdx])"))
+    check("retryFromToolBlock snapshots a validated cut before the transaction and publishes only after commit", {
+        guard let cut = lineIndex(containing: "guard let cut = Self.toolRerunCut("),
+              let store = lineIndex(containing: ".truncateForToolRetry(sessionId: sid, cut: cut)", from: cut),
+              let publish = lineIndex(containing: "agentHistory.replaceSubrange(cut.entryIndex..., with: cut.kept)", from: store),
+              let launch = lineIndex(containing: #"launchRerunAgentLoop(label: "retryFromToolBlock""#, from: publish)
+        else { return false }
+        return cut < store && store < publish && publish < launch
+            && lines[store..<publish].contains { $0.contains("stillCurrent() else") }
+            && !vm.contains("buildRawMessage(self.agentHistory[entryIdx])")
+    }())
+    check("a stale visible prefix is rejected before even the first-block fallback",
+          vm.contains(#"bubble.blocks[..<blockIndex].compactMap(\.toolUseId) == earlier + useIDs"#))
 
     // The retry payload check: retry() resumes through runAgentLoop, whose
     // per-round guard runs checkContextBeforeSend BEFORE the request is built.

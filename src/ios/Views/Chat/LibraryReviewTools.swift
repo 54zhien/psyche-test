@@ -186,9 +186,24 @@ enum LibraryReviewTool {
 
     static var deviceActions: String {
         #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
-        return "Experimental device reviews: remove_songs, remove_album, remove_keep_playlists, delete_playlist, delete_empty_folder. Use remove_favorite for a synced favorite or catalog for a catalog favorite. Only if the user explicitly requests deletion with playlist reconstruction or wants to resume a saved reconstruction, open remove_rebuild_playlists. It requires a separate confirmation, never changes system settings and never repeats a deletion on resume. Use playlist_auto_add or favorite_auto_add to review a specific system-wide setting. Changes persist outside Psyche. Use library_settings to check removal support. Use edit_device_playlist for entries, order, name or description without deleting library songs. Use move_playlist for a folder move, playlist_cover to choose a cover, library_pins to pin, unpin or reorder. These undocumented actions can fail. Never substitute full deletion for keeping entries. Only the user can select targets and confirm changes on screen."
+        return """
+        This build supports removal through apple_music_library. Open the on-device confirmation screen for library songs (remove_songs), albums (remove_album), songs while keeping playlist entries (remove_keep_playlists), playlists (delete_playlist) and empty folders (delete_empty_folder).
+        Do not claim you cannot delete library songs. When asked to delete specific library songs, call apple_music_library(section: "remove_songs", query: ...) directly with the requested songs, one per line. Do not use section: "songs". If the user asks to keep playlist entries, use remove_keep_playlists. Never substitute full deletion for keeping entries.
+        Only the user can select targets and confirm changes on screen. These experimental actions use undocumented APIs and may fail. Never assume success or retry automatically. Use library_settings to check removal support.
+        Open remove_rebuild_playlists only for an explicit request to delete and reconstruct playlist entries or resume a saved reconstruction. It requires separate confirmation, never changes system settings and never repeats a deletion on resume. Never change settings automatically. Use playlist_auto_add or favorite_auto_add to review a specific system-wide setting. Changes persist outside Psyche.
+        Use remove_favorite for a synced favorite or catalog for a catalog favorite. Use edit_device_playlist for entries, order, name or description without deleting library songs. Use move_playlist for a folder move, playlist_cover to choose a cover, library_pins to pin, unpin or reorder.
+        """
         #else
         return "This build cannot delete library songs, albums or entire playlists. For manual removal, use review_in_music to locate songs and open Music if a link is available. Use favorites to locate a favorite for manual removal in Music. A handoff is not a deletion. Removing entries from a Psyche-created playlist does not remove library songs."
+        #endif
+    }
+
+    private static var sectionDescription: String {
+        let base = "Use playlists to review or edit a playlist, catalog for catalog actions, library_settings to check access and see how to change automatic additions in Apple Music settings. No action runs automatically."
+        #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
+        return base + " Use remove_songs with query when the user asks to delete library songs (do not use songs)."
+        #else
+        return base
         #endif
     }
 
@@ -197,7 +212,7 @@ enum LibraryReviewTool {
         description: "Open Apple Music library management. Browse songs, albums, artists, genres, downloads, favorites and play history. Compare versions and duplicates. Create playlists or folders, append tracks, or edit a Psyche-created playlist (rename, reorder, remove entries). Use catalog for search, adding to favorites, liking, suggesting less or clearing a rating. Use music-videos or stations for those catalog searches. Only status and counts are returned. \(deviceActions)",
         parameters: [
             "tool_title": AgentToolParam(type: .string, description: "Brief localized title."),
-            "section": AgentToolParam(type: .string, description: "Use playlists to review or edit a playlist, catalog for catalog actions, library_settings to check access and see how to change automatic additions in Apple Music settings. No action runs automatically.", enumValues: MusicSection.allCases.map(\.rawValue)),
+            "section": AgentToolParam(type: .string, description: sectionDescription, enumValues: MusicSection.allCases.map(\.rawValue)),
             "query": AgentToolParam(type: .string, description: "Search text from the user, e.g. a playlist name, or the proposed name for an explicit create request. For songs, use one per line. Never send IDs or authorization."),
             "track_query": AgentToolParam(type: .string, description: "For playlist browsing or editing only. Filter entries within the playlist the person chooses, one title or artist per line. Leave query for the playlist name. This selects nothing."),
             "repeated_only": AgentToolParam(type: .boolean, description: "For playlist browsing or editing only. Show all occurrences of repeated recordings for comparison. The user chooses which, if any, to remove.")

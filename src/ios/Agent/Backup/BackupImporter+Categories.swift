@@ -203,32 +203,15 @@ extension BackupImporter {
         if category == .providers {
             let live = ProviderConfigStore.configFileURLForBackup
             if fm.fileExists(atPath: live.path) {
-                let saved = staging.appendingPathComponent("providers-provider-config.json")
-                try? fm.removeItem(at: saved)
-                try fm.copyItem(at: live, to: saved)
-                // [review I4] Record the live target in a sidecar. Directory
-                // snapshots put a `.live-path` file INSIDE themselves, which a
-                // plain file cannot do — so without this, reconcileAtLaunch
-                // skipped the providers snapshot entirely and a crash mid
-                // provider-restore left it unrecoverable.
-                try Data(live.path.utf8).write(
-                    to: staging.appendingPathComponent(
-                        "providers-provider-config.json"
-                        + BackupRestoreJournal.fileSnapshotSidecarSuffix),
-                    options: .atomic)
+                let saved = try BackupRestoreJournal.commitSnapshot(
+                    of: live, named: BackupRestoreJournal.providerSnapshotName, in: staging)
                 snap.files.append((live: live, saved: saved))
             }
         }
 
         for live in liveDirs where fm.fileExists(atPath: live.path) {
-            let saved = staging.appendingPathComponent(
-                "\(category.rawValue)-\(live.lastPathComponent)", isDirectory: true)
-            try? fm.removeItem(at: saved)
-            try fm.copyItem(at: live, to: saved)
-            // Record where this came from, so a launch-time reconcile after a
-            // crash can restore it without re-deriving the mapping.
-            try Data(live.path.utf8).write(
-                to: saved.appendingPathComponent(".live-path"), options: .atomic)
+            let saved = try BackupRestoreJournal.commitSnapshot(
+                of: live, named: "\(category.rawValue)-\(live.lastPathComponent)", in: staging)
             snap.directories.append((live: live, saved: saved))
         }
         return snap

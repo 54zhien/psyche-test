@@ -3,6 +3,80 @@ import CryptoKit
 
 private let logger = AppLogger(category: "SyncCore")
 
+enum SessionFileSync {
+    static let temporaryPrefix = ".psyche-sync-tmp-"
+
+    enum ApplyResult { case applied, skipped, failed }
+
+    /// Only for matching local edits. Keep the original spelling on disk and on the wire.
+    static func pathKey(_ path: String) -> String {
+        let components = path.split(separator: "/").filter { $0 != "." }
+        return components.joined(separator: "/")
+            .folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+            .precomposedStringWithCanonicalMapping
+    }
+
+    static func allows(relativePath: String) -> Bool {
+        guard !relativePath.utf8.contains(0),
+              !BrowserArtifactPolicy.isPrivate(relativePath: relativePath, category: .chats)
+        else { return false }
+        return relativePath.split(separator: "/", omittingEmptySubsequences: false).allSatisfy {
+            !$0.isEmpty && $0 != "." && $0 != ".." && !$0.hasPrefix(temporaryPrefix)
+        }
+    }
+
+    static func safeURL(sessionId: String, relativePath: String) -> URL? {
+        guard !sessionId.isEmpty, !sessionId.contains("/"), sessionId != ".", sessionId != "..",
+              !sessionId.utf8.contains(0), SessionFileSync.allows(relativePath: relativePath) else {
+            return nil
+        }
+        // A benign-looking alias must not expose a private file or directory.
+        let root = ChatStore.shared.psycheBaseURL
+        var url = root
+        for component in [sessionId] + relativePath.split(separator: "/").map(String.init) {
+            url.appendPathComponent(component)
+            if (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true {
+                return nil
+            }
+        }
+        let base = root.appendingPathComponent(sessionId, isDirectory: true).standardizedFileURL.path
+        guard url.standardizedFileURL.path.hasPrefix(base + "/") else { return nil }
+        return url
+    }
+
+    /// Stage beside the destination so the final rename stays on one volume.
+    /// CloudKit owns the source, and even a failed copy can leave a partial file.
+    static func install(_ asset: PortableAsset, at destination: URL, sessionId: String,
+                        relativePath: String, remoteUpdatedAt: Date?) async throws -> Bool {
+        let fm = FileManager.default
+        let directory = destination.deletingLastPathComponent()
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let replacing = fm.fileExists(atPath: destination.path)
+        let staged = directory.appendingPathComponent(temporaryPrefix + UUID().uuidString)
+        defer { try? fm.removeItem(at: staged) }
+        try fm.copyItem(at: asset.fileURL, to: staged)
+        let attributes = try fm.attributesOfItem(atPath: staged.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
+              attributes[.size] as? Int == asset.size,
+              fm.isReadableFile(atPath: staged.path) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        if replacing {
+            // Check after staging as a local edit can arrive during the copy.
+            return try await ChatStore.shared.modifySessionFileIfClean(
+                sessionId: sessionId, relativePath: relativePath, at: destination,
+                remoteUpdatedAt: remoteUpdatedAt
+            ) {
+                _ = try fm.replaceItemAt(destination, withItemAt: staged)
+            }
+        }
+        guard await SessionFileChangeTracker.shared.pendingOperation(
+            sessionId: sessionId, relativePath: relativePath) == nil else { return false }
+        try fm.moveItem(at: staged, to: destination)
+        return true
+    }
+}
+
 /// Connects sync records to their local stores. Legacy EnvVarV2 records
 /// are accepted on import, while new changes use per-variable records.
 @MainActor
@@ -39,7 +113,7 @@ enum ChatStoreSyncHydrators {
         h.register(
             recordType: "SessionFileV2",
             builder: { id in await buildSessionFile(id: id) },
-            merger: { record in await mergeSessionFile(record: record) },
+            merger: { record in _ = await mergeSessionFile(record: record) },
             deletionApplier: { id in await applySessionFileDeletion(id: id) }
         )
         h.register(
@@ -389,16 +463,15 @@ enum ChatStoreSyncHydrators {
 
     /// SessionFile recordId is "sessionId:relativePath" (compositeKey).
     private static func buildSessionFile(id: String) async -> PortableRecord? {
-        let parts = id.split(separator: ":", maxSplits: 1)
+        let parts = id.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
         guard parts.count == 2 else { return nil }
         let sessionId = String(parts[0])
         let relativePath = String(parts[1])
-        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
-        let fileURL = library.appendingPathComponent("PsycheChat/psyche/\(sessionId)/\(relativePath)")
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
-        let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
-        let fileSize = (attrs?[.size] as? Int) ?? 0
-        let modDate = (attrs?[.modificationDate] as? Date) ?? Date()
+        guard let fileURL = SessionFileSync.safeURL(sessionId: sessionId, relativePath: relativePath),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+              attrs[.type] as? FileAttributeType == .typeRegular else { return nil }
+        let fileSize = (attrs[.size] as? Int) ?? 0
+        let modDate = (attrs[.modificationDate] as? Date) ?? Date()
         // Skip oversized files (single source of truth: UploadPolicy.maxFileSizeBytes).
         let maxSize = UploadPolicy.maxFileSizeBytes
         if fileSize > maxSize {
@@ -430,50 +503,38 @@ enum ChatStoreSyncHydrators {
         return portable
     }
 
-    private static func safeSessionFileURL(sessionId: String, relativePath: String) -> URL? {
-        let relComponents = relativePath.split(separator: "/").map(String.init)
-        guard !sessionId.isEmpty, !sessionId.contains("/"), sessionId != ".", sessionId != "..",
-              !relativePath.isEmpty, !relativePath.hasPrefix("/"), !relComponents.contains("..") else {
-            return nil
-        }
-        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
-        let baseURL = library.appendingPathComponent("PsycheChat/psyche", isDirectory: true)
-            .appendingPathComponent(sessionId, isDirectory: true)
-        let destURL = relComponents.reduce(baseURL) { $0.appendingPathComponent($1) }
-        let canonicalBase = baseURL.standardizedFileURL.path
-        let canonicalDest = destURL.standardizedFileURL.path
-        guard canonicalDest.hasPrefix(canonicalBase + "/") else { return nil }
-        return destURL
-    }
-
     private static func applySessionFileDeletion(id: String) async {
-        let parts = id.split(separator: ":", maxSplits: 1)
+        let parts = id.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
         guard parts.count == 2 else { return }
         let sessionId = String(parts[0])
         let relativePath = String(parts[1])
-        guard let destURL = safeSessionFileURL(sessionId: sessionId, relativePath: relativePath) else {
+        guard let destURL = SessionFileSync.safeURL(sessionId: sessionId, relativePath: relativePath) else {
             logger.warning("[SyncCore] applySessionFileDeletion: refusing unsafe path id=\(id.prefix(32))")
             return
         }
-        let fm = FileManager.default
-        if fm.fileExists(atPath: destURL.path) {
-            try? fm.removeItem(at: destURL)
-            logger.info("[SyncCore] deleted SessionFileV2: \(sessionId.prefix(8))/\(relativePath)")
+        guard FileManager.default.fileExists(atPath: destURL.path) else { return }
+        do {
+            _ = try await ChatStore.shared.modifySessionFileIfClean(
+                sessionId: sessionId, relativePath: relativePath, at: destURL, remoteUpdatedAt: nil
+            ) {
+                try FileManager.default.removeItem(at: destURL)
+            }
+        } catch {
+            logger.error("[SyncCore] session file deletion failed: \(error.localizedDescription)")
         }
     }
 
-    private static func mergeSessionFile(record: PortableRecord) async {
+    static func mergeSessionFile(record: PortableRecord) async -> SessionFileSync.ApplyResult {
         guard let sessionId = stringField(record, "sessionId"),
               let relativePath = stringField(record, "relativePath"),
               let asset = record.assets["asset"] else {
             logger.warning("[SyncCore] mergeSessionFile: missing asset for id=\(record.id.id.prefix(16))")
-            return
+            return .failed
         }
-        guard let destURL = safeSessionFileURL(sessionId: sessionId, relativePath: relativePath) else {
+        guard let destURL = SessionFileSync.safeURL(sessionId: sessionId, relativePath: relativePath) else {
             logger.warning("[SyncCore] mergeSessionFile: refusing unsafe path session='\(sessionId)' path='\(relativePath)'")
-            return
+            return .skipped
         }
-        let fm = FileManager.default
         let remoteFileUpdatedAt = dateField(record, "updatedAt") ?? record.updatedAt
         // [T-icloud-deleted-session-resurrection] Refuse to recreate a file
         // whose session was just deleted locally and isn't newer than the
@@ -484,7 +545,7 @@ enum ChatStoreSyncHydrators {
         // files so a deleted session's content doesn't reappear on disk.)
         if await ChatStore.shared.isResurrectionOfDeleted(sessionId, remoteUpdatedAt: remoteFileUpdatedAt) {
             logger.info("[SyncCore] mergeSessionFile SKIP (session recently deleted — resurrection blocked): \(sessionId.prefix(8))/\(relativePath)")
-            return
+            return .skipped
         }
         // Per-file delete tombstone guard so a recently deleted file isn't
         // resurrected by an older cloud snapshot before the delete propagates.
@@ -492,35 +553,16 @@ enum ChatStoreSyncHydrators {
         let deletedV1 = deletedV2 ? true : await ChatStore.shared.isRecentlyDeletedRecord(type: "SessionFile", id: record.id.id, remoteUpdatedAt: remoteFileUpdatedAt)
         if deletedV1 {
             logger.info("[SyncCore] mergeSessionFile SKIP (file recently deleted — tombstone guard): \(sessionId.prefix(8))/\(relativePath)")
-            return
-        }
-        // Local-newer guard. The
-        // inbound record carries `updatedAt` (= sender's file mtime), and
-        // SessionFile content is user-editable on disk. Without this check
-        // we unconditionally removeItem+copyItem below, so a stale cloud
-        // record landing during the window between a local edit and its
-        // push silently destroys the newer local file (issue #41 —
-        // "cloud overwrites local"). Mirror the LWW already used by
-        // mergeRemoteSession/mergeRemoteMessage: if the local file is
-        // newer than the remote record (+ slack for clock drift), keep
-        // local and skip the apply. A missing local file always applies.
-        if let localAttrs = try? fm.attributesOfItem(atPath: destURL.path),
-           let localMtime = localAttrs[.modificationDate] as? Date {
-            let slack: TimeInterval = 5
-            if localMtime.timeIntervalSince(remoteFileUpdatedAt) > slack {
-                logger.info("[SyncCore] mergeSessionFile SKIP (local newer): \(sessionId.prefix(8))/\(relativePath) localMtime=\(localMtime) remoteUpdatedAt=\(remoteFileUpdatedAt)")
-                return
-            }
+            return .skipped
         }
         do {
-            try fm.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if fm.fileExists(atPath: destURL.path) { try? fm.removeItem(at: destURL) }
-            try fm.copyItem(at: asset.fileURL, to: destURL)
-            // INFO→DEBUG: per-file apply trace,
-            // high-volume during batch sync; not actionable in production.
-            logger.debug("[SyncCore] applied SessionFileV2: \(sessionId.prefix(8))/\(relativePath) size=\(asset.size)")
+            let installed = try await SessionFileSync.install(
+                asset, at: destURL, sessionId: sessionId, relativePath: relativePath,
+                remoteUpdatedAt: remoteFileUpdatedAt)
+            return installed ? .applied : .skipped
         } catch {
             logger.error("[SyncCore] mergeSessionFile failed \(sessionId)/\(relativePath): \(error.localizedDescription)")
+            return .failed
         }
     }
 
@@ -1253,9 +1295,20 @@ enum ChatStoreSyncHydrators {
 
     // MARK: - V3 Provider sync (per-record)
 
+    /// The single-row getters also return nil on a failed read. Only a
+    /// complete snapshot can confirm absence after a nil build.
+    static func providerRowConfirmedMissing(_ id: SyncRecordID) async -> Bool {
+        guard let db = ProviderConfigStore.shared.db else { return false }
+        let rows: [[String: Any]]?
+        switch id.type {
+        case "ProviderInstanceV3": rows = await db.loadAllInstanceRows()
+        case "ProviderModelEntryV3": rows = await db.loadAllEntryRows()
+        default: return false
+        }
+        return rows?.contains { ($0["id"] as? String) == id.id } == false
+    }
+
     /// Build a SyncedProviderInstanceV3 portable record from the DB row.
-    /// Returns nil if no row exists (caller treats nil as "drop dirty,
-    /// nothing to push").
     private static func buildProviderInstanceV3(id: String) async -> PortableRecord? {
         guard let db = ProviderConfigStore.shared.db else { return nil }
         guard let row = await db.instanceRow(id: id) else { return nil }

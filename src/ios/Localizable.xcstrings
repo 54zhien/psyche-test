@@ -208,6 +208,98 @@
         }
       }
     },
+    "Discard damaged local recovery record" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Discard damaged local recovery record"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "丢弃损坏的本机恢复记录"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "捨棄損壞的本機復原記錄"
+          }
+        }
+      }
+    },
+    "The local recovery record cannot be read right now. Unlock your device and refresh." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The local recovery record cannot be read right now. Unlock your device and refresh."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂时无法读取本机恢复记录。请解锁设备后刷新。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暫時無法讀取本機復原記錄。請解鎖裝置後重新整理。"
+          }
+        }
+      }
+    },
+    "The local recovery record is damaged. Check your playlists in Music. Psyche cannot restore their saved order." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The local recovery record is damaged. Check your playlists in Music. Psyche cannot restore their saved order."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本机恢复记录已损坏，Psyche 无法恢复原来的曲目顺序。请在「音乐」中检查歌单。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本機復原記錄已損壞，Psyche 無法復原原本的曲目順序。請在「音樂」中檢查播放列表。"
+          }
+        }
+      }
+    },
+    "Your library changed. Review the updated selection. No songs were added." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your library changed. Review the updated selection. No songs were added."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "资料库已变化，请重新核对更新后的选择。本次没有添加歌曲。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "資料庫已變更，請重新檢查更新後的選取項目。此次沒有加入歌曲。"
+          }
+        }
+      }
+    },
     "Discard local recovery record" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -496,13 +588,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "删除后重建歌单条目"
+            "value" : "移除并重建歌单条目"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "刪除後重建播放列表項目"
+            "value" : "移除並重建播放列表項目"
           }
         }
       }
@@ -2182,6 +2274,98 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%ld 首歌曲"
+          }
+        }
+      }
+    },
+    "Add to playlist (%ld)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add to playlist (%ld)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "加入歌单 (%ld)"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "加入播放列表 (%ld)"
+          }
+        }
+      }
+    },
+    "Remove…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除…"
+          }
+        }
+      }
+    },
+    "1. Check your selection" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. Check your selection"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. 核对所选项目"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1. 核對所選項目"
+          }
+        }
+      }
+    },
+    "2. Review changes" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "2. Review changes"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "2. 核对更改"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "2. 核對更改"
           }
         }
       }

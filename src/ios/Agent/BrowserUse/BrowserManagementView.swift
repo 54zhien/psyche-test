@@ -488,6 +488,7 @@ struct BrowserManagementView: View {
     private func clearAllCookies() {
         let dataStore = WKWebsiteDataStore.default()
         let dataTypes = WKWebsiteDataStore.allWebsiteDataTypes()
+        CookieBackupStore.shared.beginClearAll()
         dataStore.removeData(ofTypes: dataTypes, modifiedSince: .distantPast) {
             cookies = []
             cookieCount = 0

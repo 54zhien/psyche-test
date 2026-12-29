@@ -35,10 +35,10 @@ enum KeychainCredentialWrite {
 
     enum Insertion { case saved, existing, failed }
 
-    /// Recovery never updates. An item appearing between the lookup and
+    /// Insert-only recovery. An item appearing between the lookup and
     /// insertion also wins over the incoming value.
     static func insertForRecovery(_ data: Data, service: String, account: String,
-                                  synchronizable: Bool) -> Insertion {
+                                  synchronizable: Bool, didInsert: () -> Void = {}) -> Insertion {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -59,7 +59,11 @@ enum KeychainCredentialWrite {
         item[kSecValueData as String] = data
         let status = SecItemAdd(item as CFDictionary, nil)
         if status == errSecDuplicateItem { return .existing }
-        guard status == errSecSuccess, SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess,
+        guard status == errSecSuccess else { return .failed }
+        // Verification may fail after a real mutation. The generation owner
+        // must still invalidate any login that began before the add.
+        didInsert()
+        guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess,
               (found as? Data) == data else { return .failed }
         return .saved
     }
@@ -111,14 +115,161 @@ enum ProviderKeychainHelper {
 
     static func restoreCredential(_ data: Data, instanceId: String,
                                   account: String) -> KeychainCredentialWrite.Insertion {
-        let result = KeychainCredentialWrite.insertForRecovery(data,
-            service: "com.psyche.app.provider.\(instanceId)", account: account, synchronizable: true)
-        if case .saved = result {
-            if account == "api-key" { stampAPIKeySavedAt(Date(), instanceId: instanceId) }
-            if account == "oauth-token" { clearOAuthNeedsReauth(instanceId: instanceId) }
-            notifyAuthChanged(instanceId: instanceId)
+        if account == "oauth-token", !validRecoveryToken(data, providerType: nil) { return .failed }
+        var result = KeychainCredentialWrite.Insertion.failed
+        OAuthCredentialState.shared.change(oauthInstanceIds(instanceId, account: account)) {
+            var changed = false
+            result = KeychainCredentialWrite.insertForRecovery(data,
+                service: "com.psyche.app.provider.\(instanceId)", account: account, synchronizable: true) {
+                    changed = true
+                }
+            if case .saved = result {
+                if account == "api-key" { stampAPIKeySavedAt(Date(), instanceId: instanceId) }
+                if account == "oauth-token" { clearOAuthNeedsReauth(instanceId: instanceId) }
+            }
+            if changed { notifyAuthChanged(instanceId: instanceId) }
+            return changed
         }
         return result
+    }
+
+    static func validRecoveryToken(_ data: Data, providerType: String?) -> Bool {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        // Copilot stores a permanent GitHub token. Its session token alone
+        // cannot be renewed. Old packages may omit providerType.
+        if providerType == "githubCopilot" || (providerType == nil && json["githubToken"] != nil) {
+            guard let token = try? JSONDecoder().decode(CopilotTokenStorage.self, from: data) else { return false }
+            return !token.githubToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return ["access_token", "accessToken", "refresh_token", "refreshToken"].contains {
+            guard let value = json[$0] as? String else { return false }
+            return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    /// B01 applies only to an explicit package restore. Sync and migration
+    /// continue to use the insert-only restoreCredential above.
+    static func restoreBackupCredentials(
+        _ fields: [(account: String, data: Data)], instanceId: String
+    ) -> [KeychainCredentialWrite.Insertion] {
+        var results: [KeychainCredentialWrite.Insertion] = []
+        OAuthCredentialState.shared.change([instanceId]) {
+            // A manual bearer masks the mark and a new token clears it.
+            // Decide for the entire login before changing either item.
+            let needsReauth = oauthNeedsReauth(instanceId: instanceId)
+            var changed = false
+            var skipMetadata = false
+            for (account, data) in fields {
+                let replace: Bool
+                switch account {
+                case "api-key", "manual-oauth-token": replace = true
+                case "oauth-token": replace = needsReauth
+                case "oauth-email", "oauth-gcp-project", "oauth-base-url":
+                    guard !skipMetadata else { continue }
+                    replace = needsReauth
+                default:
+                    results.append(.failed)
+                    continue
+                }
+                let result = restoreBackupValue(data, instanceId: instanceId, account: account,
+                                                replace: replace, changed: &changed)
+                results.append(result)
+                // A retained login must not pick up routing data from a
+                // different backup account, even if a local field is absent.
+                if account == "oauth-token" { skipMetadata = result != .saved }
+                guard case .saved = result else { continue }
+                if account == "api-key" { stampAPIKeySavedAt(Date(), instanceId: instanceId) }
+                if account == "oauth-token" { clearOAuthNeedsReauth(instanceId: instanceId) }
+            }
+            if changed { notifyAuthChanged(instanceId: instanceId) }
+            return changed
+        }
+        return results
+    }
+
+    /// Match the sync-first read order. Only update the item we could read,
+    /// never turn an unreadable or concurrently deleted item into an upsert.
+    private static func restoreBackupValue(
+        _ data: Data, instanceId: String, account: String, replace: Bool, changed: inout Bool
+    ) -> KeychainCredentialWrite.Insertion {
+        let service = "com.psyche.app.provider.\(instanceId)"
+        var existing: [String: Any]?
+        if replace || account == "oauth-token" {
+            for sync in [true, false] {
+                var query: [String: Any] = [
+                    kSecClass as String: kSecClassGenericPassword,
+                    kSecAttrService as String: service,
+                    kSecAttrAccount as String: account,
+                    kSecAttrSynchronizable as String: sync,
+                    kSecReturnData as String: true
+                ]
+                var found: AnyObject?
+                let status = SecItemCopyMatching(query as CFDictionary, &found)
+                if status == errSecItemNotFound { continue }
+                guard status == errSecSuccess, let local = found as? Data else { return .failed }
+                guard replace, local != data else { return .existing }
+                query.removeValue(forKey: kSecReturnData as String)
+                existing = query
+                break
+            }
+        }
+        // Clear old routing before exposing another account's token. If the
+        // token write itself fails, put back only the items we removed.
+        var removed: [[String: Any]] = []
+        var mutated = false
+        defer {
+            if mutated {
+                changed = true
+                if account == "oauth-token" {
+                    for key in recoveryMetadataAccounts {
+                        KeychainCredentialWrite.suppressLegacyImport(service: service, account: key)
+                    }
+                }
+            } else {
+                for item in removed {
+                    // Insert-only: never replace a concurrent Keychain edit.
+                    if SecItemAdd(item as CFDictionary, nil) != errSecSuccess { changed = true }
+                }
+            }
+        }
+        if account == "oauth-token" {
+            guard detachRecoveryMetadata(service: service, removed: &removed) else { return .failed }
+        }
+        if let existing {
+            let changes = [kSecValueData as String: data]
+            guard SecItemUpdate(existing as CFDictionary, changes as CFDictionary) == errSecSuccess
+                else { return .failed }
+            mutated = true
+            return .saved
+        }
+        return KeychainCredentialWrite.insertForRecovery(
+            data, service: service, account: account, synchronizable: true) { mutated = true }
+    }
+
+    private static let recoveryMetadataAccounts = ["oauth-email", "oauth-gcp-project", "oauth-base-url"]
+
+    private static func detachRecoveryMetadata(service: String, removed: inout [[String: Any]]) -> Bool {
+        for account in recoveryMetadataAccounts {
+            for sync in [true, false] {
+                var query: [String: Any] = [
+                    kSecClass as String: kSecClassGenericPassword,
+                    kSecAttrService as String: service,
+                    kSecAttrAccount as String: account,
+                    kSecAttrSynchronizable as String: sync,
+                    kSecReturnData as String: true
+                ]
+                var item: AnyObject?
+                let status = SecItemCopyMatching(query as CFDictionary, &item)
+                if status == errSecItemNotFound { continue }
+                guard status == errSecSuccess, let bytes = item as? Data else { return false }
+                query.removeValue(forKey: kSecReturnData as String)
+                guard SecItemDelete(query as CFDictionary) == errSecSuccess else { return false }
+                query[kSecValueData as String] = bytes
+                query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+                removed.append(query)
+            }
+        }
+        return true
     }
 
     /// Add the synchronizable item before removing a legacy item, and update an
@@ -313,30 +464,13 @@ enum ProviderKeychainHelper {
     /// `saveOAuthToken`/`loadOAuthToken` pair.
     @discardableResult
     static func saveRawOAuthToken(_ data: Data, instanceId: String, caller: String = #function) -> Bool {
-        let service = "com.psyche.app.provider.\(instanceId)"
-        let acct = "oauth-token"
-        guard storeSynchronizableCredentialData(data, service: service, account: acct,
-                                                instanceId: instanceId, kind: "rawOAuthToken", caller: caller) else {
-            return false
+        OAuthCredentialState.shared.change([instanceId]) {
+            storeOAuthData(data, instanceId: instanceId, caller: caller)
         }
-        clearOAuthNeedsReauth(instanceId: instanceId)
-        notifyAuthChanged(instanceId: instanceId)
-        return true
     }
 
     static func loadRawOAuthToken(instanceId: String) -> Data? {
-        let service = "com.psyche.app.provider.\(instanceId)"
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: "oauth-token",
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        query[kSecAttrSynchronizable as String] = kSecAttrSynchronizableAny
-        var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
-        return result as? Data
+        oauthData(instanceId: instanceId, caller: #function)
     }
 
     @discardableResult
@@ -345,6 +479,56 @@ enum ProviderKeychainHelper {
             AppLogger(category: "Keychain").warning("write oauthToken instanceId=\(instanceId.prefix(8)) ENCODE FAILED caller=\(caller)")
             return false
         }
+        return saveRawOAuthToken(data, instanceId: instanceId, caller: caller)
+    }
+
+    /// Interactive login is conditional. An import or a logout while the
+    /// browser was open must win even if the new token has identical bytes.
+    @discardableResult
+    static func saveOAuthToken<T: Codable>(
+        _ token: T, for login: OAuthCredentialState.Login, resetMetadata: Bool = false,
+        caller: String = #function
+    ) throws -> OAuthRefreshIdentity {
+        let data = try JSONEncoder().encode(token)
+        return try OAuthCredentialState.shared.commitLogin(login, data: data) {
+            guard storeOAuthData(data, instanceId: login.instanceId, caller: caller) else { return false }
+            if resetMetadata { clearOAuthMetadata(instanceId: login.instanceId) }
+            return true
+        }
+    }
+
+    static func saveOAuthMetadata(
+        for identity: OAuthRefreshIdentity, email: String? = nil, project: String? = nil, baseURL: String? = nil
+    ) throws {
+        try identity.saveMetadata(read: { loadRawOAuthToken(instanceId: $0) }) {
+            let id = identity.instanceId
+            if let email, !saveOAuthString(email, instanceId: id, account: "oauth-email") { return false }
+            if let project, !saveOAuthString(project, instanceId: id, account: "oauth-gcp-project") { return false }
+            if let baseURL, !saveOAuthString(baseURL, instanceId: id, account: "oauth-base-url") {
+                // Undo only this discovery's project, while the identity is still locked.
+                if project != nil {
+                    deleteOAuthString(instanceId: id, account: "oauth-gcp-project")
+                }
+                return false
+            }
+            return true
+        }
+    }
+
+    // These keys are metadata only. Their writers do not acquire the
+    // credential lock or advance the generation of the enclosing operation.
+    @discardableResult
+    private static func clearOAuthMetadata(instanceId: String) -> Bool {
+        var cleared = true
+        for account in ["oauth-email", "oauth-gcp-project", "oauth-base-url"] {
+            if !deleteOAuthString(instanceId: instanceId, account: account) { cleared = false }
+        }
+        return cleared
+    }
+
+    // Called only while holding the credential lock, either by an external
+    // change above or by a validated refresh (which keeps its generation).
+    fileprivate static func storeOAuthData(_ data: Data, instanceId: String, caller: String) -> Bool {
         let service = "com.psyche.app.provider.\(instanceId)"
         let acct = "oauth-token"
         guard storeSynchronizableCredentialData(data, service: service, account: acct,
@@ -358,6 +542,16 @@ enum ProviderKeychainHelper {
     }
 
     static func loadOAuthToken<T: Codable>(instanceId: String, as type: T.Type, caller: String = #function) -> T? {
+        guard let data = oauthData(instanceId: instanceId, caller: caller) else { return nil }
+        guard let decoded = try? JSONDecoder().decode(type, from: data) else {
+            AppLogger(category: "Keychain").error("read oauthToken instanceId=\(instanceId.prefix(8)) FOUND BUT UNDECODABLE as \(type) blobLen=\(data.count) caller=\(caller)")
+            return nil
+        }
+        return decoded
+    }
+
+    // Raw and typed readers must agree when a legacy item also exists.
+    private static func oauthData(instanceId: String, caller: String) -> Data? {
         let service = "com.psyche.app.provider.\(instanceId)"
         let acct = "oauth-token"
         // Try synchronizable first
@@ -371,17 +565,10 @@ enum ProviderKeychainHelper {
         ]
         var result: AnyObject?
         let syncStatus = SecItemCopyMatching(syncQuery as CFDictionary, &result)
-        if syncStatus == errSecSuccess, let data = result as? Data {
-            let decoded = try? JSONDecoder().decode(type, from: data)
-            // Silent on the successful fast path, as for
-            // apiKey above. A DECODE failure is kept and raised to error: the
-            // blob was found but does not fit the expected Codable, which is the
-            // shape of a schema change or a corrupted entry — and it presents to
-            // the caller as "not signed in", so it needs to be greppable.
-            if decoded == nil {
-                AppLogger(category: "Keychain").error("read oauthToken instanceId=\(instanceId.prefix(8)) src=sync FOUND BUT UNDECODABLE as \(type) blobLen=\(data.count) caller=\(caller)")
-            }
-            return decoded
+        if syncStatus == errSecSuccess { return result as? Data }
+        guard syncStatus == errSecItemNotFound else {
+            AppLogger(category: "Keychain").error("read oauthToken instanceId=\(instanceId.prefix(8)) syncStatus=\(syncStatus) caller=\(caller)")
+            return nil
         }
         // Fallback to legacy
         let query: [String: Any] = [
@@ -401,27 +588,22 @@ enum ProviderKeychainHelper {
             AppLogger(category: "Keychain").info("read oauthToken instanceId=\(instanceId.prefix(8)) hit=false syncStatus=\(syncStatus) legacyStatus=\(legacyStatus) caller=\(caller)")
             return nil
         }
-        let decoded = try? JSONDecoder().decode(type, from: data)
-        AppLogger(category: "Keychain").info("read oauthToken instanceId=\(instanceId.prefix(8)) src=legacy hit=true decoded=\(decoded != nil) syncStatus=\(syncStatus) caller=\(caller)")
-        return decoded
+        AppLogger(category: "Keychain").info("read oauthToken instanceId=\(instanceId.prefix(8)) src=legacy hit=true caller=\(caller)")
+        return data
     }
 
-    static func deleteOAuthToken(instanceId: String, caller: String = #function) {
-        let service = "com.psyche.app.provider.\(instanceId)"
-        let acct = "oauth-token"
-        KeychainCredentialWrite.suppressLegacyImport(service: service, account: acct)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: acct,
-        ]
-        let s1 = SecItemDelete(query as CFDictionary)
-        var syncQuery = query
-        syncQuery[kSecAttrSynchronizable as String] = true
-        let s2 = SecItemDelete(syncQuery as CFDictionary)
-        AppLogger(category: "Keychain").info("delete oauthToken instanceId=\(instanceId.prefix(8)) legacyStatus=\(s1) syncStatus=\(s2) caller=\(caller)")
-        clearOAuthNeedsReauth(instanceId: instanceId)
-        notifyAuthChanged(instanceId: instanceId)
+    @discardableResult
+    static func deleteOAuthToken(instanceId: String, clearMetadata: Bool = false, caller: String = #function) -> Bool {
+        var cleared = false
+        OAuthCredentialState.shared.change([instanceId]) {
+            cleared = deleteOAuthItem(instanceId: instanceId, account: "oauth-token", caller: caller)
+            if clearMetadata, !clearOAuthMetadata(instanceId: instanceId) { cleared = false }
+            clearOAuthNeedsReauth(instanceId: instanceId)
+            notifyAuthChanged(instanceId: instanceId)
+            // Logout invalidates in-flight work even if Keychain cleanup failed.
+            return true
+        }
+        return cleared
     }
 
     // MARK: - OAuth "needs re-login" mark
@@ -481,18 +663,25 @@ enum ProviderKeychainHelper {
         UserDefaults.standard.removeObject(forKey: oauthNeedsReauthUDKey(instanceId: instanceId))
     }
 
+    // Email, project and routing metadata do not replace a login.
+    private static func oauthInstanceIds(_ instanceId: String, account: String) -> [String] {
+        account == "oauth-token" || account == "manual-oauth-token" ? [instanceId] : []
+    }
+
     // MARK: - OAuth Strings (per-instance, e.g. email, project ID)
 
     @discardableResult
     static func saveOAuthString(_ value: String, instanceId: String, account: String, caller: String = #function) -> Bool {
-        let service = "com.psyche.app.provider.\(instanceId)"
-        guard storeSynchronizableCredentialData(Data(value.utf8), service: service, account: account,
-                                                instanceId: instanceId, kind: "oauthString", caller: caller) else {
-            return false
+        OAuthCredentialState.shared.change(oauthInstanceIds(instanceId, account: account)) {
+            let service = "com.psyche.app.provider.\(instanceId)"
+            guard storeSynchronizableCredentialData(Data(value.utf8), service: service, account: account,
+                                                    instanceId: instanceId, kind: "oauthString", caller: caller) else {
+                return false
+            }
+            AppLogger(category: "Keychain").info("write oauthString instanceId=\(instanceId.prefix(8)) acct=\(account) valLen=\(value.count) caller=\(caller)")
+            notifyAuthChanged(instanceId: instanceId)
+            return true
         }
-        AppLogger(category: "Keychain").info("write oauthString instanceId=\(instanceId.prefix(8)) acct=\(account) valLen=\(value.count) caller=\(caller)")
-        notifyAuthChanged(instanceId: instanceId)
-        return true
     }
 
     static func loadOAuthString(instanceId: String, account: String, caller: String = #function) -> String? {
@@ -537,28 +726,51 @@ enum ProviderKeychainHelper {
         return s
     }
 
-    static func deleteOAuthString(instanceId: String, account: String, caller: String = #function) {
+    private static func deleteOAuthItem(instanceId: String, account: String, caller: String) -> Bool {
         let service = "com.psyche.app.provider.\(instanceId)"
         KeychainCredentialWrite.suppressLegacyImport(service: service, account: account)
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        let s1 = SecItemDelete(query as CFDictionary)
-        var syncQuery = query
-        syncQuery[kSecAttrSynchronizable as String] = true
-        let s2 = SecItemDelete(syncQuery as CFDictionary)
-        AppLogger(category: "Keychain").info("delete oauthString instanceId=\(instanceId.prefix(8)) acct=\(account) legacyStatus=\(s1) syncStatus=\(s2) caller=\(caller)")
-        notifyAuthChanged(instanceId: instanceId)
+        let legacy = SecItemDelete(query as CFDictionary)
+        query[kSecAttrSynchronizable as String] = true
+        let sync = SecItemDelete(query as CFDictionary)
+        let cleared = (legacy == errSecSuccess || legacy == errSecItemNotFound) &&
+                      (sync == errSecSuccess || sync == errSecItemNotFound)
+        let logger = AppLogger(category: "Keychain")
+        let result = "delete OAuth instanceId=\(instanceId.prefix(8)) acct=\(account) legacyStatus=\(legacy) syncStatus=\(sync) caller=\(caller)"
+        if cleared { logger.info(result) } else { logger.error(result) }
+        return cleared
+    }
+
+    @discardableResult
+    static func deleteOAuthString(instanceId: String, account: String, caller: String = #function) -> Bool {
+        var cleared = false
+        OAuthCredentialState.shared.change(oauthInstanceIds(instanceId, account: account)) {
+            cleared = deleteOAuthItem(instanceId: instanceId, account: account, caller: caller)
+            notifyAuthChanged(instanceId: instanceId)
+            return true
+        }
+        return cleared
     }
 
     static func deleteProviderCredentials(instanceId: String, caller: String = #function) {
         deleteAPIKey(instanceId: instanceId, caller: caller)
-        deleteOAuthToken(instanceId: instanceId, caller: caller)
-        deleteOAuthString(instanceId: instanceId, account: "oauth-email", caller: caller)
-        deleteOAuthString(instanceId: instanceId, account: "oauth-gcp-project", caller: caller)
-        deleteOAuthString(instanceId: instanceId, account: "oauth-base-url", caller: caller)
+        deleteOAuthToken(instanceId: instanceId, clearMetadata: true, caller: caller)
         deleteOAuthString(instanceId: instanceId, account: "manual-oauth-token", caller: caller)
+    }
+}
+
+extension OAuthRefreshContext {
+    static func load(instanceId: String) -> Self? {
+        load(
+            instanceId: instanceId,
+            read: { ProviderKeychainHelper.loadRawOAuthToken(instanceId: $0) },
+            write: { id, data in
+                ProviderKeychainHelper.storeOAuthData(data, instanceId: id, caller: "OAuth refresh")
+            }
+        )
     }
 }

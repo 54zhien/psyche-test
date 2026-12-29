@@ -249,6 +249,8 @@ extension AIChatViewModel {
             if raw.role == .user && raw.isToolResultOnly {
                 // Tool-result user messages: apply results to the current assistant's tool blocks
                 if let assistant = currentAssistant {
+                    assistant.recordToolRow(raw)
+                    assistant.lastSourceSortOrder = raw.sortOrder
                     nextToolBlock = Self.applyToolResults(
                         from: raw, to: assistant, mediaResolver: resolver, startingAt: nextToolBlock
                     )
@@ -258,6 +260,12 @@ extension AIChatViewModel {
             }
 
             if raw.role == .assistant {
+                // A retry clears error_info in place. Keep its row aligned
+                // with the DB in loadedHistory, but don't render a blank bubble.
+                if raw.parts.isEmpty,
+                   raw.errorInfo?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                    continue
+                }
                 if let assistant = currentAssistant {
                     assistant.historySourceIds.insert(raw.id)
                     // Continuation of an agent loop — append new blocks to
@@ -327,6 +335,9 @@ extension AIChatViewModel {
                     nextToolBlock = 0
                     loadedUIMessages.append(msg)
                 }
+                if raw.parts.contains(where: { if case .toolUse = $0 { return true }; return false }) {
+                    currentAssistant?.recordToolRow(raw)
+                }
                 continue
             }
 
@@ -351,6 +362,10 @@ extension AIChatViewModel {
                msg.attachments.isEmpty,
                msg.blocks.isEmpty {
                 if let assistant = currentAssistant {
+                    if raw.parts.contains(where: { if case .toolResult = $0 { return true }; return false }) {
+                        assistant.recordToolRow(raw)
+                        assistant.lastSourceSortOrder = raw.sortOrder
+                    }
                     nextToolBlock = Self.applyToolResults(
                         from: raw, to: assistant, mediaResolver: resolver, startingAt: nextToolBlock
                     )

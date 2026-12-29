@@ -18,7 +18,9 @@ import os.log
 /// Arguments are now picked, first non-empty wins:
 ///   1. `arguments` on the `output_item.done` item (authoritative full value),
 ///   2. `arguments` on `function_call_arguments.done`,
-///   3. the concatenated deltas.
+///   3. the concatenated deltas, or the initial value if no delta arrived.
+/// A newer delta invalidates any earlier snapshot. The response's final
+/// output can still supply the full value for an item with empty arguments.
 /// Each item completes at most once; calls still open at `response.completed`
 /// are flushed from the response's `output` array. Pure value type (Foundation
 /// only) so a standalone test compiles this exact block.
@@ -28,7 +30,7 @@ struct ResponsesFunctionCallAssembler {
         let callId: String
         let name: String
         let json: String
-        /// "item", "argumentsDone" or "deltas" — where `json` came from.
+        /// "item", "argumentsDone", "deltas" or "initial" — where `json` came from.
         let source: String
         /// False when no `output_item.added` announced this call, so the caller
         /// still owes the UI its block start.
@@ -39,6 +41,7 @@ struct ResponsesFunctionCallAssembler {
         let callId: String
         let name: String
         let announced: Bool
+        var initialArguments: String?
         var deltas = ""
         var argumentsDone: String?
     }
@@ -56,9 +59,11 @@ struct ResponsesFunctionCallAssembler {
         return notes
     }
 
-    mutating func added(itemId: String, callId: String, name: String, outputIndex: Int?) {
+    mutating func added(itemId: String, callId: String, name: String, outputIndex: Int?,
+                        initialArguments: String? = nil) {
         guard pending[itemId] == nil, !completedIds.contains(itemId) else { return }
-        pending[itemId] = Pending(callId: callId, name: name, announced: true)
+        pending[itemId] = Pending(callId: callId, name: name, announced: true,
+                                  initialArguments: initialArguments)
         order.append(itemId)
         if let outputIndex { itemIdByOutputIndex[outputIndex] = itemId }
     }
@@ -83,6 +88,9 @@ struct ResponsesFunctionCallAssembler {
         if id != itemId, rerouteNoted.insert(itemId ?? "nil").inserted {
             notes.append("arguments delta item_id=\(itemId ?? "nil") matches no call; routed to \(id)")
         }
+        // A partial newer stream must never fall back to an older valid object.
+        pending[id]?.initialArguments = nil
+        pending[id]?.argumentsDone = nil
         pending[id]?.deltas.append(delta)
         guard let entry = pending[id] else { return nil }
         return (entry.name, entry.deltas, entry.callId, id)
@@ -141,6 +149,7 @@ struct ResponsesFunctionCallAssembler {
         let json: String, source: String
         if let a = nonEmpty(itemArguments) { (json, source) = (a, "item") }
         else if let a = nonEmpty(entry.argumentsDone) { (json, source) = (a, "argumentsDone") }
+        else if let a = nonEmpty(entry.initialArguments) { (json, source) = (a, "initial") }
         else { (json, source) = (entry.deltas, "deltas") }
         // Only worth a line when the deltas alone would have produced a different call.
         if source != "deltas", json != entry.deltas {

@@ -46,7 +46,7 @@ final class KimiOAuthManager: ObservableObject {
 
     /// One in-flight refresh Task per instanceId — concurrent callers await the
     /// same refresh instead of each firing a token POST (dedup by instance).
-    private var inFlightRefresh: [String: Task<KimiTokenStorage, Error>] = [:]
+    private let refreshSingleFlight = OAuthRefreshSingleFlight<KimiTokenStorage>()
 
     // MARK: - Status accessors (never log token material)
 
@@ -61,8 +61,6 @@ final class KimiOAuthManager: ObservableObject {
     }
 
     func logout(instanceId: String) {
-        inFlightRefresh[instanceId]?.cancel()
-        inFlightRefresh[instanceId] = nil
         ProviderKeychainHelper.deleteOAuthToken(instanceId: instanceId)
     }
 
@@ -86,6 +84,7 @@ final class KimiOAuthManager: ObservableObject {
         guard isLoginAvailable else {
             throw LLMError.invalidAPIKey(detail: "Kimi: OAuth client ID not configured — login unavailable")
         }
+        let login = OAuthCredentialState.shared.beginLogin(instanceId: instanceId)
         let auth = try await requestDeviceAuthorization()
         logger.info("Kimi device authorization OK — userCode=\(auth.userCode)")
         present(.init(userCode: auth.userCode, verificationURL: auth.openURL))
@@ -100,7 +99,7 @@ final class KimiOAuthManager: ObservableObject {
             deviceId: deviceId,
             lastRefresh: Date()
         )
-        ProviderKeychainHelper.saveOAuthToken(storage, instanceId: instanceId)
+        try ProviderKeychainHelper.saveOAuthToken(storage, for: login)
         logger.info("Kimi device login complete (instance: \(instanceId))")
     }
 
@@ -168,53 +167,33 @@ final class KimiOAuthManager: ObservableObject {
     // MARK: - On-demand access token (with single-flight refresh)
 
     func validAccessToken(instanceId: String) async throws -> String {
-        guard let storage = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: KimiTokenStorage.self) else {
+        guard let context = OAuthRefreshContext<KimiTokenStorage>.load(instanceId: instanceId) else {
             throw LLMError.invalidAPIKey(detail: "Kimi: no OAuth token found for instance \(instanceId)")
         }
-        let needsRefresh = storage.refreshToken != nil
-            && (storage.expireDate.map { $0.timeIntervalSinceNow <= refreshBuffer } ?? false)
-        guard needsRefresh else {
-            guard !storage.accessToken.isEmpty else {
-                throw LLMError.invalidAPIKey(detail: "Kimi: access token is empty for instance \(instanceId)")
+        var storage = context.token
+        if let refreshToken = storage.refreshToken,
+           let expiry = storage.expireDate, expiry.timeIntervalSinceNow <= refreshBuffer {
+            storage = try await refreshSingleFlight.run(context) { [weak self] in
+                guard let self else { throw LLMError.cancelled }
+                self.logger.info("Refreshing Kimi token on-demand (instance: \(instanceId))...")
+                return try await self.performRefresh(refreshToken: refreshToken, deviceId: context.token.deviceId)
+            } recover: { [weak self] error in
+                try KimiOAuthRefreshCoordinator.resolveAfterRefreshFailure(
+                    staleRefreshToken: refreshToken,
+                    existingStorage: context.token,
+                    error: error,
+                    isFatal: KimiOAuthRefreshCoordinator.isRefreshTokenInvalid,
+                    loadCurrent: { context.token },
+                    markNeedsReauth: { ProviderKeychainHelper.markOAuthNeedsReauth(instanceId: instanceId) },
+                    log: { self?.logger.info($0) }
+                )
             }
-            return storage.accessToken
         }
-        let refreshed = try await refreshSingleFlight(instanceId: instanceId, current: storage)
-        return refreshed.accessToken
-    }
 
-    /// Dedup concurrent refreshes for the same instance to a single Task.
-    private func refreshSingleFlight(instanceId: String, current: KimiTokenStorage) async throws -> KimiTokenStorage {
-        if let existing = inFlightRefresh[instanceId] {
-            return try await existing.value
+        guard !storage.accessToken.isEmpty else {
+            throw LLMError.invalidAPIKey(detail: "Kimi: access token is empty for instance \(instanceId)")
         }
-        let task = Task<KimiTokenStorage, Error> { [weak self] in
-            guard let self else { throw LLMError.cancelled }
-            return try await self.performRefreshResolved(instanceId: instanceId, current: current)
-        }
-        inFlightRefresh[instanceId] = task
-        defer { inFlightRefresh[instanceId] = nil }
-        return try await task.value
-    }
-
-    private func performRefreshResolved(instanceId: String, current: KimiTokenStorage) async throws -> KimiTokenStorage {
-        let staleRefresh = current.refreshToken ?? ""
-        do {
-            let refreshed = try await performRefresh(refreshToken: staleRefresh, deviceId: current.deviceId)
-            ProviderKeychainHelper.saveOAuthToken(refreshed, instanceId: instanceId)
-            return refreshed
-        } catch {
-            // Route through the pure compare-before-delete coordinator.
-            return try KimiOAuthRefreshCoordinator.resolveAfterRefreshFailure(
-                staleRefreshToken: staleRefresh,
-                existingStorage: current,
-                error: error,
-                isFatal: KimiOAuthRefreshCoordinator.isRefreshTokenInvalid,
-                loadCurrent: { ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: KimiTokenStorage.self) },
-                markNeedsReauth: { ProviderKeychainHelper.markOAuthNeedsReauth(instanceId: instanceId) },
-                log: { [weak self] in self?.logger.info($0) }
-            )
-        }
+        return storage.accessToken
     }
 
     private func performRefresh(refreshToken: String, deviceId: String) async throws -> KimiTokenStorage {

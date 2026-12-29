@@ -377,6 +377,8 @@ final class SyncCore {
     /// record, so batches apply strictly in hand-off order. See
     /// `processInbound` for why.
     private var inboundTail: Task<Void, Never>?
+    // Only the last slice of a poll carries the cursor commit callback.
+    private var failedFileFetches: Set<String> = []
     private var isSending = false
 
     /// recordIds we just successfully pushed to a transport. When the
@@ -699,16 +701,22 @@ final class SyncCore {
                 messageBytes += PsycheMessagePayload.inlineSize(outbound)
                 if messageBytes >= 8 * 1024 * 1024 { break }
             }
-            // If buildPortable returned nil there are two distinct cases:
+            // If buildPortable returned nil, check registration and provider read failures:
             //   (a) no builder is registered for this recordType — KEEP
             //       the dirty row so a future patch with a registered
             //       builder can pick it up. Clearing it here would lose
             //       data silently (audit C3).
-            //   (b) builder is registered but returned nil — local row
-            //       is gone, clear the dirty so we don't loop trying to
-            //       rebuild a missing record.
+            //   (b) a nil provider build is ambiguous until absence is confirmed.
             else if !SyncCoreHydrators.shared.hasBuilder(recordType: row.recordType) {
                 logger.warning("[SyncSchema] noBuilderForType: \(row.recordType):\(row.recordId.prefix(8)) — keeping dirty for future builder")
+            } else if row.recordType == "ProviderInstanceV3" || row.recordType == "ProviderModelEntryV3" {
+                guard await ChatStoreSyncHydrators.providerRowConfirmedMissing(recordId) else {
+                    logger.warning("[SyncCore] keeping dirty: could not confirm missing \(row.recordType)")
+                    continue
+                }
+                await ChatStore.shared.clearDirtyRecord(recordName: recordId.description,
+                    ifOperation: row.operation, ifCreatedAtAtMost: row.createdAt)
+                removedStaleRows = true
             } else {
                 logger.info("[SyncCore] dropping stale dirty: \(row.recordType):\(row.recordId.prefix(8)) (no local row)")
                 await ChatStore.shared.clearDirtyRecord(recordName: "\(row.recordType):\(row.recordId)")
@@ -959,6 +967,15 @@ final class SyncCore {
         }.map(\.element)
     }
 
+    private func finishInbound(_ onApplied: (() -> Void)?, from transport: String) {
+        guard let onApplied else { return }
+        if failedFileFetches.remove(transport) != nil {
+            logger.error("[SyncCore] retaining \(transport) fetch cursor after session file failure")
+            return
+        }
+        onApplied()
+    }
+
     func processInbound(_ batch: SyncInboundBatch, from transport: String, countAsReceived: Bool = true) {
         // [T-icloud-inbound-serial-apply] Batches apply strictly in the order
         // processInbound is called. Transports hand a fetch over in 50-record
@@ -988,10 +1005,10 @@ final class SyncCore {
             // An empty batch has nothing to apply, but its completion must
             // still wait for every batch handed over before it.
             guard let onApplied = batch.onApplied else { return }
-            guard let previous else { onApplied(); return }
-            inboundTail = Task { @MainActor in
+            guard let previous else { finishInbound(onApplied, from: transport); return }
+            inboundTail = Task { @MainActor [weak self] in
                 await previous.value
-                onApplied()
+                self?.finishInbound(onApplied, from: transport)
             }
             return
         }
@@ -1086,6 +1103,18 @@ final class SyncCore {
                         }
                     }
                     guard UploadPolicy.allowsRecordType(record.id.type) else { skipped += 1; continue }
+                    // The generic merger returns Void. File I/O needs an explicit
+                    // outcome so a failed replacement cannot advance the poll cursor.
+                    if record.id.type == "SessionFileV2" {
+                        switch await ChatStoreSyncHydrators.mergeSessionFile(record: record) {
+                        case .applied: applied += 1
+                        case .skipped: skipped += 1
+                        case .failed:
+                            self?.failedFileFetches.insert(transport)
+                            skipped += 1
+                        }
+                        continue
+                    }
                     do {
                         let ready = try await PsycheMessagePayload.expanded(record)
                         await SyncCoreHydrators.shared.mergeRemote(ready)
@@ -1139,12 +1168,8 @@ final class SyncCore {
             if applied > 0 {
                 NotificationCenter.default.post(name: .cloudSyncDidFetchChanges, object: nil)
             }
-            // [T-icloud-sync-tier1-cursor-after-apply] Every record above is
-            // now written (or deliberately skipped). Tell the transport so it
-            // can commit its cursor. Runs after the notification on purpose:
-            // the cursor is bookkeeping, the data is what matters.
-            batch.onApplied?()
-            _ = self
+            // Commit only after every slice has applied or deliberately skipped its records.
+            self?.finishInbound(batch.onApplied, from: transport)
         }
     }
 
@@ -1280,34 +1305,30 @@ final class SyncCore {
             psycheBaseURL: baseURL)
         guard !snapshot.isEmpty else { return }
 
-        var totalUpsert = 0, totalDelete = 0
+        var persisted: [String: Set<String>] = [:]
+        var totalUpsert = 0, totalDelete = 0, failed = 0
         var sampleRecordId: String? = nil
         for (sid, files) in snapshot {
             for (rel, change) in files {
                 let recordId = "\(sid):\(rel)"
+                guard await ChatStore.shared.markDirty(
+                    recordType: "SessionFile", recordId: recordId,
+                    operation: change.op == .upsert ? "upsert" : "delete", priority: 0
+                ) else {
+                    failed += 1
+                    continue
+                }
+                persisted[sid, default: []].insert(rel)
                 if sampleRecordId == nil { sampleRecordId = recordId }
                 switch change.op {
-                case .upsert:
-                    totalUpsert += 1
-                    await ChatStore.shared.markDirty(
-                        recordType: "SessionFile",
-                        recordId: recordId,
-                        operation: "upsert",
-                        priority: 0
-                    )
-                case .delete:
-                    totalDelete += 1
-                    await ChatStore.shared.markDirty(
-                        recordType: "SessionFile",
-                        recordId: recordId,
-                        operation: "delete",
-                        priority: 0
-                    )
+                case .upsert: totalUpsert += 1
+                case .delete: totalDelete += 1
                 }
             }
         }
+        await SessionFileChangeTracker.shared.finishFlush(persisted: persisted)
         let totalFiles = totalUpsert + totalDelete
         let sampleStr = sampleRecordId.map { String($0.prefix(80)) } ?? "?"
-        logger.info("[SyncCore] file-tracker → markDirty: sessions=\(snapshot.count) files=\(totalFiles) (upsert=\(totalUpsert) delete=\(totalDelete)) sample=\(sampleStr) — these will be pushed in this cycle")
+        logger.info("[SyncCore] file-tracker → markDirty: sessions=\(snapshot.count) files=\(totalFiles) (upsert=\(totalUpsert) delete=\(totalDelete)) failed=\(failed) sample=\(sampleStr)")
     }
 }

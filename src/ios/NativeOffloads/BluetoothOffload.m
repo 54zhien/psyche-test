@@ -51,14 +51,48 @@ static NSString *const HELP_TEXT =
 
 // MARK: - BLE Delegate Helper
 
+// One completion per command. The worker can expire it while the main queue
+// is still waiting to submit the request or receive a delegate callback.
+@interface BLEOperation : NSObject
+@property (nonatomic, assign) uint64_t operationID;
+@property (nonatomic, strong) NSUUID *peripheralID;
+@property (nonatomic, strong) CBUUID *characteristicID;
+@property (nonatomic, strong) CBCharacteristic *target;
+@property (nonatomic, assign) BOOL writing;
+@property (nonatomic, strong) dispatch_semaphore_t semaphore;
+@property (nonatomic, assign) BOOL expired;
+@property (nonatomic, assign) BOOL submitted;
+@property (nonatomic, strong) NSData *readValue;
+@property (nonatomic, assign) BOOL writeSuccess;
+@property (nonatomic, copy) NSString *errorMessage;
+@end
+
+@implementation BLEOperation
+
+- (void)finishWithValue:(NSData *)value errorMessage:(NSString *)message {
+    @synchronized (self) {
+        if (self.expired) return;
+        self.errorMessage = message;
+        self.readValue = value;
+        self.writeSuccess = self.writing && message == nil;
+        dispatch_semaphore_signal(self.semaphore);
+    }
+}
+
+@end
+
 /// Synchronous wrapper around CoreBluetooth async delegate callbacks.
 @interface BLEHelper : NSObject <CBCentralManagerDelegate, CBPeripheralDelegate>
 @property (nonatomic, strong) CBCentralManager *central;
 @property (nonatomic, strong) NSMutableArray<CBPeripheral *> *discovered;
 @property (nonatomic, strong) CBPeripheral *connectedPeripheral;
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *discoveredInfo;
-@property (nonatomic, strong) NSData *readValue;
-@property (nonatomic, assign) BOOL writeSuccess;
+/// Protected by @synchronized(self), including expiration on the worker.
+@property (nonatomic, assign) uint64_t nextOperationID;
+@property (nonatomic, strong) NSMutableArray<BLEOperation *> *pendingOperations;
+/// No operation or peripheral is retained during the late-reply window.
+@property (nonatomic, strong) NSMapTable<CBCharacteristic *, NSNumber *> *readRetryAfter;
+@property (nonatomic, strong) NSMapTable<CBCharacteristic *, NSNumber *> *writeRetryAfter;
 @property (nonatomic, strong) NSString *errorMessage;
 @property (nonatomic, strong) dispatch_semaphore_t semaphore;
 @property (nonatomic, assign) CBManagerState managerState;
@@ -76,11 +110,12 @@ static NSString *const HELP_TEXT =
 /// callback and drained from the helper thread when duration expires.
 @property (nonatomic, strong) NSLock *notifyBufferLock;
 /// Separate semaphore for `didUpdateNotificationStateForCharacteristic`
-/// signalling, so the read/write/discover semaphore stays uncoupled.
+/// signalling, separate from discovery and characteristic operations.
 @property (nonatomic, strong) dispatch_semaphore_t notifyStateSem;
 @end
 
 static const NSTimeInterval kAutoDisconnectTimeout = 300.0; // 5 minutes
+static const NSTimeInterval kLateReplyWindow = 1.0;
 
 // Forward declarations for helpers used by the BLEHelper delegate methods
 // below. Implementations live further down in the file.
@@ -93,6 +128,9 @@ static NSString *dataToHex(NSData *data);
     if (self) {
         _discovered = [NSMutableArray new];
         _discoveredInfo = [NSMutableArray new];
+        _pendingOperations = [NSMutableArray new];
+        _readRetryAfter = [NSMapTable weakToStrongObjectsMapTable];
+        _writeRetryAfter = [NSMapTable weakToStrongObjectsMapTable];
         _semaphore = dispatch_semaphore_create(0);
         _notifyBuffer = [NSMutableArray new];
         _notifyBufferLock = [NSLock new];
@@ -197,12 +235,122 @@ didFailToConnectPeripheral:(CBPeripheral *)peripheral
 - (void)centralManager:(CBCentralManager *)central
 didDisconnectPeripheral:(CBPeripheral *)peripheral
                  error:(NSError *)error {
+    @synchronized (self) {
+        for (BLEOperation *operation in [self.pendingOperations copy]) {
+            if (![operation.peripheralID isEqual:peripheral.identifier]) continue;
+            [self.pendingOperations removeObjectIdenticalTo:operation];
+            [operation finishWithValue:nil errorMessage:@"Peripheral disconnected."];
+        }
+    }
+    if (self.connectedPeripheral && self.connectedPeripheral != peripheral) return;
     self.connectedPeripheral = nil;
     [self cancelDisconnectTimer];
     dispatch_semaphore_signal(self.semaphore);
 }
 
 // MARK: CBPeripheralDelegate
+
+// Match the discovered object as well as its UUID: different services (and
+// new connections after rediscovery) can expose the same characteristic UUID.
+- (BLEOperation *)pendingForPeripheral:(CBPeripheral *)peripheral
+                        characteristic:(CBCharacteristic *)characteristic
+                               writing:(BOOL)writing {
+    @synchronized (self) {
+        for (BLEOperation *operation in self.pendingOperations) {
+            if (operation.writing == writing && operation.target == characteristic &&
+                [operation.peripheralID isEqual:peripheral.identifier] &&
+                [operation.characteristicID isEqual:characteristic.UUID]) {
+                return operation;
+            }
+        }
+    }
+    return nil;
+}
+
+- (void)expireOperation:(BLEOperation *)operation {
+    @synchronized (self) {
+        operation.expired = YES;
+        if (![self.pendingOperations containsObject:operation]) return;
+        [self.pendingOperations removeObjectIdenticalTo:operation];
+        if (operation.submitted) {
+            NSMapTable *deadlines = operation.writing ? self.writeRetryAfter : self.readRetryAfter;
+            [deadlines setObject:@(NSProcessInfo.processInfo.systemUptime + kLateReplyWindow)
+                          forKey:operation.target];
+        }
+    }
+}
+
+// A delegate reply carries no request ID. Reserve a retry immediately but
+// don't issue it until the bounded drain window ends. Never discard the
+// first reply *after* submission: the previous request may have been lost.
+- (void)submitOperationID:(uint64_t)operationID peripheral:(CBPeripheral *)peripheral
+           characteristic:(CBCharacteristic *)target writeData:(NSData *)writeData {
+    @synchronized (self) {
+        BLEOperation *operation = [self pendingForPeripheral:peripheral characteristic:target writing:(writeData != nil)];
+        if (!operation || operation.operationID != operationID || operation.submitted) return;
+        if (peripheral != self.connectedPeripheral || peripheral.state != CBPeripheralStateConnected) {
+            [self.pendingOperations removeObjectIdenticalTo:operation];
+            [operation finishWithValue:nil errorMessage:@"Peripheral disconnected."];
+            return;
+        }
+        [(writeData ? self.writeRetryAfter : self.readRetryAfter) removeObjectForKey:target];
+        operation.submitted = YES;
+        if (writeData) {
+            [peripheral writeValue:writeData forCharacteristic:target type:CBCharacteristicWriteWithResponse];
+        } else {
+            [peripheral readValueForCharacteristic:target];
+        }
+    }
+}
+
+- (void)runOperation:(BLEOperation *)operation peripheral:(CBPeripheral *)peripheral
+           writeData:(NSData *)writeData writeType:(CBCharacteristicWriteType)writeType {
+    // Serialize submission with timeout, including a timeout before the
+    // main queue even starts running this block.
+    @synchronized (self) {
+        if (operation.expired) return;
+        operation.operationID = ++self.nextOperationID;
+        CBCharacteristic *target = operation.target;
+        if (peripheral != self.connectedPeripheral || peripheral.state != CBPeripheralStateConnected) {
+            [operation finishWithValue:nil errorMessage:@"Peripheral disconnected."];
+            return;
+        }
+        if ([self pendingForPeripheral:peripheral characteristic:target writing:operation.writing]) {
+            [operation finishWithValue:nil errorMessage:@"Another request is active on this characteristic."];
+            return;
+        }
+        peripheral.delegate = self;
+        if (!operation.writing && (target.isNotifying || self.notifyChar == target)) {
+            [operation finishWithValue:nil errorMessage:@"Cannot read while subscribed to this characteristic."];
+            return;
+        }
+        if (writeData && writeType == CBCharacteristicWriteWithoutResponse) {
+            // No callback exists for this type. Report only local submission,
+            // after checking that CoreBluetooth can accept the entire write.
+            if (!(target.properties & CBCharacteristicPropertyWriteWithoutResponse) ||
+                !peripheral.canSendWriteWithoutResponse ||
+                writeData.length > [peripheral maximumWriteValueLengthForType:writeType]) {
+                [operation finishWithValue:nil errorMessage:@"Cannot submit write without response."];
+                return;
+            }
+            [peripheral writeValue:writeData forCharacteristic:target type:writeType];
+            [operation finishWithValue:nil errorMessage:nil];
+            return;
+        }
+        [self.pendingOperations addObject:operation];
+        NSMapTable *deadlines = operation.writing ? self.writeRetryAfter : self.readRetryAfter;
+        NSTimeInterval delay = [[deadlines objectForKey:target] doubleValue] - NSProcessInfo.processInfo.systemUptime;
+        uint64_t operationID = operation.operationID;
+        if (delay > 0) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                [self submitOperationID:operationID peripheral:peripheral characteristic:target writeData:writeData];
+            });
+        } else {
+            [self submitOperationID:operationID peripheral:peripheral characteristic:target writeData:writeData];
+        }
+    }
+}
 
 - (void)peripheral:(CBPeripheral *)peripheral didDiscoverServices:(NSError *)error {
     if (error) {
@@ -257,13 +405,14 @@ didUpdateValueForCharacteristic:(CBCharacteristic *)characteristic
         [self.notifyBufferLock unlock];
         return;
     }
-    // Synchronous read path (cmd_read).
-    if (error) {
-        self.errorMessage = error.localizedDescription;
-    } else {
-        self.readValue = characteristic.value;
+    if (characteristic.isNotifying) return;
+    @synchronized (self) {
+        BLEOperation *operation = [self pendingForPeripheral:peripheral characteristic:characteristic writing:NO];
+        if (!operation || !operation.submitted) return;
+        [self.pendingOperations removeObjectIdenticalTo:operation];
+        [operation finishWithValue:error ? nil : characteristic.value
+                      errorMessage:error ? (error.localizedDescription ?: @"Read failed.") : nil];
     }
-    dispatch_semaphore_signal(self.semaphore);
 }
 
 - (void)peripheral:(CBPeripheral *)peripheral
@@ -278,13 +427,12 @@ didUpdateNotificationStateForCharacteristic:(CBCharacteristic *)characteristic
 - (void)peripheral:(CBPeripheral *)peripheral
 didWriteValueForCharacteristic:(CBCharacteristic *)characteristic
              error:(NSError *)error {
-    if (error) {
-        self.errorMessage = error.localizedDescription;
-        self.writeSuccess = NO;
-    } else {
-        self.writeSuccess = YES;
+    @synchronized (self) {
+        BLEOperation *operation = [self pendingForPeripheral:peripheral characteristic:characteristic writing:YES];
+        if (!operation || !operation.submitted) return;
+        [self.pendingOperations removeObjectIdenticalTo:operation];
+        [operation finishWithValue:nil errorMessage:error ? (error.localizedDescription ?: @"Write failed.") : nil];
     }
-    dispatch_semaphore_signal(self.semaphore);
 }
 
 @end
@@ -300,34 +448,7 @@ static BLEHelper *sharedBLE(void) {
     return helper;
 }
 
-// Drop stale tokens from the shared BLE semaphore
-// before issuing a new request.
-//
-// BLEHelper is a process-wide singleton (above) and `semaphore` is created ONCE
-// with a count of 0, yet it is signalled from seven different delegate
-// callbacks (didUpdateState / didConnect / didFailToConnect / didDisconnect /
-// didDiscoverServices / didDiscoverCharacteristics / didUpdateValue /
-// didWriteValue). A dispatch semaphore COUNTS: when a call times out and gives
-// up, a CoreBluetooth callback that arrives afterwards — routine with a slow or
-// flaky peripheral — still signals, raising the count to 1 where it stays
-// forever.
-//
-// The next command's wait then returns immediately on that leftover token
-// rather than on its own callback, and the code proceeds to read state the
-// callback never set: a characteristic read returns the PREVIOUS read's value,
-// a write reports success it never got. That is a silent wrong answer, which is
-// worse than the timeout it masquerades as.
-//
-// The same hazard was already recognised for `notifyStateSem`, which drains
-// exactly like this before use (see the notify path). This generalises that fix
-// to the main semaphore, which had no such protection.
-//
-// Deliberately called just before the async request is issued, NOT immediately
-// before the wait: the request must be in flight only after the counter is
-// clean, otherwise a genuine fast callback could be drained away.
-//
-// `errorMessage` is already reset at each of these sites, so error state was
-// never the gap — only the semaphore counter.
+// Only power, connection and discovery still share this semaphore.
 static void drainStaleBLESignals(BLEHelper *ble) {
     NSUInteger drained = 0;
     while (dispatch_semaphore_wait(ble.semaphore, DISPATCH_TIME_NOW) == 0)
@@ -742,6 +863,31 @@ static CBCharacteristic *findCharacteristic(CBPeripheral *peripheral, NSString *
     return nil;
 }
 
+// A nil result means the deadline expired. Only the command's own completion
+// can release its wait, even when another command uses the same peripheral.
+static BLEOperation *waitForCharacteristic(BLEHelper *ble, CBPeripheral *peripheral,
+                                           CBCharacteristic *characteristic, NSString *requestedUUID,
+                                           NSData *writeData, CBCharacteristicWriteType writeType) {
+    BLEOperation *operation = [BLEOperation new];
+    operation.peripheralID = peripheral.identifier;
+    operation.characteristicID = characteristic.UUID;
+    operation.target = characteristic;
+    operation.writing = writeData != nil;
+    operation.semaphore = dispatch_semaphore_create(0);
+    if (requestedUUID && ![operation.peripheralID isEqual:[[NSUUID alloc] initWithUUIDString:requestedUUID]]) {
+        operation.errorMessage = @"Requested peripheral is not connected.";
+        return operation;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [ble runOperation:operation peripheral:peripheral writeData:writeData writeType:writeType];
+    });
+    if (dispatch_semaphore_wait(operation.semaphore, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) != 0) {
+        [ble expireOperation:operation];
+        return nil;
+    }
+    return operation;
+}
+
 static int cmd_read(int argc, char **argv, int stdout_fd, BOOL compact, BOOL quiet) {
     NSString *serviceStr = noff_find_arg(argc, argv, "--service");
     NSString *charStr = noff_find_arg(argc, argv, "--characteristic");
@@ -771,26 +917,18 @@ static int cmd_read(int argc, char **argv, int stdout_fd, BOOL compact, BOOL qui
         return NOFF_EXIT_ERROR;
     }
 
-    ble.readValue = nil;
-    ble.errorMessage = nil;
-    peripheral.delegate = ble;
-    // The read path is the clearest case for this: without the drain, a stale
-    // token returns the wait instantly and `readValue` is whatever the PREVIOUS
-    // read left behind.
-    drainStaleBLESignals(ble);
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [peripheral readValueForCharacteristic:characteristic];
-    });
-    dispatch_semaphore_wait(ble.semaphore, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
-
-    if (ble.errorMessage) {
+    BLEOperation *operation = waitForCharacteristic(ble, peripheral, characteristic,
+        noff_find_arg(argc, argv, "--uuid"), nil, CBCharacteristicWriteWithResponse);
+    if (!operation || operation.errorMessage || !operation.readValue) {
+        NSString *message = !operation ? @"Bluetooth read timed out."
+            : (operation.errorMessage ?: @"Bluetooth read returned no value.");
         noff_emit_json(stdout_fd,
-            noff_json_error(TOOL_NAME, @"read", NOFF_ERR_INTERNAL_ERROR, ble.errorMessage),
+            noff_json_error(TOOL_NAME, @"read", NOFF_ERR_INTERNAL_ERROR, message),
             compact, quiet);
         return NOFF_EXIT_ERROR;
     }
 
-    NSData *value = ble.readValue ?: [NSData data];
+    NSData *value = operation.readValue;
     NSString *utf8 = [[NSString alloc] initWithData:value encoding:NSUTF8StringEncoding];
 
     NSDictionary *data = @{
@@ -850,31 +988,18 @@ static int cmd_write(int argc, char **argv, int stdout_fd, BOOL compact, BOOL qu
         return NOFF_EXIT_ERROR;
     }
 
-    ble.writeSuccess = NO;
-    ble.errorMessage = nil;
-    peripheral.delegate = ble;
-
     CBCharacteristicWriteType writeType =
         (characteristic.properties & CBCharacteristicPropertyWrite)
             ? CBCharacteristicWriteWithResponse
             : CBCharacteristicWriteWithoutResponse;
 
-    drainStaleBLESignals(ble);
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [peripheral writeValue:writeData forCharacteristic:characteristic type:writeType];
-    });
-
-    if (writeType == CBCharacteristicWriteWithResponse) {
-        dispatch_semaphore_wait(ble.semaphore, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
-    } else {
-        // No response expected — assume success after short delay
-        usleep(100000);
-        ble.writeSuccess = YES;
-    }
-
-    if (ble.errorMessage) {
+    BLEOperation *operation = waitForCharacteristic(ble, peripheral, characteristic,
+        noff_find_arg(argc, argv, "--uuid"), writeData, writeType);
+    if (!operation || operation.errorMessage || !operation.writeSuccess) {
+        NSString *message = !operation ? @"Bluetooth write timed out."
+            : (operation.errorMessage ?: @"Bluetooth write failed.");
         noff_emit_json(stdout_fd,
-            noff_json_error(TOOL_NAME, @"write", NOFF_ERR_INTERNAL_ERROR, ble.errorMessage),
+            noff_json_error(TOOL_NAME, @"write", NOFF_ERR_INTERNAL_ERROR, message),
             compact, quiet);
         return NOFF_EXIT_ERROR;
     }
@@ -884,6 +1009,7 @@ static int cmd_write(int argc, char **argv, int stdout_fd, BOOL compact, BOOL qu
         @"characteristic": charStr,
         @"bytes_written": @(writeData.length),
         @"write_type": writeType == CBCharacteristicWriteWithResponse ? @"with_response" : @"without_response",
+        @"acknowledged": @(writeType == CBCharacteristicWriteWithResponse),
     };
     [ble resetDisconnectTimer];
     noff_emit_json(stdout_fd, noff_json_envelope(TOOL_NAME, @"write", data), compact, quiet);
@@ -995,6 +1121,11 @@ static int cmd_notify(int argc, char **argv, int stdout_fd, BOOL compact, BOOL q
     while (dispatch_semaphore_wait(ble.notifyStateSem, DISPATCH_TIME_NOW) == 0) { /* drain */ }
 
     dispatch_async(dispatch_get_main_queue(), ^{
+        if ([ble pendingForPeripheral:peripheral characteristic:characteristic writing:NO]) {
+            ble.errorMessage = @"A read is still pending on this characteristic. Retry later or reconnect.";
+            dispatch_semaphore_signal(ble.notifyStateSem);
+            return;
+        }
         [peripheral setNotifyValue:YES forCharacteristic:characteristic];
     });
     // Wait for didUpdateNotificationStateForCharacteristic confirmation.

@@ -81,10 +81,11 @@ final class ProviderConfigStore: ObservableObject {
     /// but we'd rather degrade to JSON-only than crash).
     private(set) var db: ProviderConfigDB?
 
-    /// Snapshot of the config the last time `save()` ran, used to diff
-    /// against the current `config` for per-record v3 markDirty emission.
-    /// `nil` until the first save() runs after init.
-    var lastSavedSnapshot: ProviderConfig?
+    let snapshotWriter = ProviderSnapshotWriter()
+    var lastSavedSnapshot: ProviderConfig? {
+        get { snapshotWriter.lastSavedSnapshot }
+        set { snapshotWriter.lastSavedSnapshot = newValue }
+    }
 
     /// [T-provider-entry-composite-key] legacyUuid → compositeKey map.
     /// Populated by migration (every old entry's uuid → its composite key) and
@@ -166,7 +167,7 @@ final class ProviderConfigStore: ObservableObject {
                     UserDefaults.standard.set(true, forKey: "cloudSync.providerV3.migrationCompleted")
                     logger.info("[ProviderLoad] init: V3 DB is authoritative via inbound sync (no local JSON migration) — stamping migrationCompleted")
                 }
-                let fresh = await db.dumpProviderConfig()
+                guard let fresh = await db.dumpProviderConfig() else { return }
                 // [T-icloud-provider-sync-consistency] Heal any cross-device
                 // duplicate entries already on disk at load time (e.g. a DB
                 // that accumulated dup rows before this fix shipped). The fold
@@ -174,7 +175,15 @@ final class ProviderConfigStore: ObservableObject {
                 // deleted + tombstoned so they don't resurrect.
                 let (deduped, prunedAtLoad) = Self.dedupeEntriesByModel(fresh)
                 self.config = deduped
-                self.lastSavedSnapshot = deduped
+                if prunedAtLoad.isEmpty {
+                    self.lastSavedSnapshot = fresh
+                } else {
+                    // Enqueue before normalization or template repair can save a
+                    // newer config. bulkReplace deletes the pruned rows atomically.
+                    snapshotWriter.enqueue(deduped, db: db) { _ in
+                        await Self.markPrunedEntriesDirty(prunedAtLoad)
+                    }
+                }
                 var localPairs: [String: String] = [:]
                 for e in deduped.modelEntries where e.uuid != e.compositeKey {
                     localPairs[e.uuid] = e.compositeKey
@@ -182,23 +191,15 @@ final class ProviderConfigStore: ObservableObject {
                 for (u, ck) in localPairs where self.legacyUuidToCompositeKey[u] != ck {
                     self.legacyUuidToCompositeKey[u] = ck
                 }
-                if self.normalizeReferences() {
-                    self.lastSavedSnapshot = self.config
-                    self.save()
-                }
+                if self.normalizeReferences() { self.save() }
                 self.ensureVoiceTemplateModels()
                 self.objectWillChange.send()
-                if !prunedAtLoad.isEmpty {
-                    let snapshot = deduped
-                    let toDelete = prunedAtLoad
-                    Task.detached {
-                        await db.bulkReplace(from: snapshot)
-                        for eid in toDelete { await db.deleteEntryRow(id: eid) }
-                    }
-                    for eid in prunedAtLoad {
-                        Task { await ChatStore.shared.markDirty(recordType: "ProviderModelEntryV3", recordId: eid, operation: "delete") }
-                    }
-                }
+    }
+
+    static func markPrunedEntriesDirty(_ ids: [String]) async {
+        for id in ids {
+            await ChatStore.shared.markDirty(recordType: "ProviderModelEntryV3", recordId: id, operation: "delete")
+        }
     }
 
     /// [T-new-session-hang-credential-cache] L2 invalidation hook #3: iCloud
@@ -521,13 +522,12 @@ final class ProviderConfigStore: ObservableObject {
         //    (< 1MB total) full-replace per mutate is < 1ms inside a
         //    single transaction; not a hot path.
         let snapshot = config
-        let prior = lastSavedSnapshot
-        lastSavedSnapshot = snapshot
         if let db {
-            Task.detached {
-                await db.bulkReplace(from: snapshot)
+            snapshotWriter.enqueue(snapshot, db: db) { prior in
                 await Self.emitV3MarkDirty(prior: prior, current: snapshot)
             }
+        } else {
+            lastSavedSnapshot = snapshot
         }
 
         // The legacy whole-file
@@ -550,6 +550,10 @@ final class ProviderConfigStore: ObservableObject {
     /// lets a peer's recently-deleted guard accept them as a genuine re-create.
     func markRestoredRecordsDirty(prior: ProviderConfig) async {
         let current = config
+        if db != nil {
+            if let pending = snapshotWriter.pending, !(await pending.value) { return }
+            guard lastSavedSnapshot == current else { return }
+        }
         await Self.emitV3MarkDirty(prior: prior, current: current)
     }
 
@@ -661,7 +665,7 @@ final class ProviderConfigStore: ObservableObject {
             }
         }
         if let db, dbAuthoritative {
-            let fresh = await db.dumpProviderConfig()
+            guard let fresh = await db.dumpProviderConfig() else { return }
             config = fresh
             lastSavedSnapshot = fresh
             objectWillChange.send()

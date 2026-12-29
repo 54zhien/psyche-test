@@ -221,7 +221,7 @@ enum MusicCloudLibrary {
         }
     }
 
-    private static func request(_ url: URL, method: String = "GET", body: [String: Any]? = nil) async throws -> Data {
+    private static func makeRequest(_ url: URL, method: String, body: [String: Any]?) throws -> URLRequest {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         req.httpMethod = method
         if let body {
@@ -229,6 +229,14 @@ enum MusicCloudLibrary {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         try Task.checkCancellation()
+        return req
+    }
+
+    private static func request(_ url: URL, method: String = "GET", body: [String: Any]? = nil) async throws -> Data {
+        try await send(makeRequest(url, method: method, body: body))
+    }
+
+    private static func send(_ req: URLRequest) async throws -> Data {
         let response: MusicDataResponse
         do {
             response = try await MusicDataRequest(urlRequest: req).response()
@@ -341,11 +349,27 @@ enum MusicCloudLibrary {
         return membership
     }
 
+    struct AppendNotApplied: Error {
+        let cause: Error
+    }
+
     static func appendForRebuild(_ ids: [String], playlist: String) async throws {
-        guard valid(playlist), !ids.isEmpty, Set(ids).count == ids.count,
-              ids.allSatisfy(LocalMusicRebuild.validProduct) else { throw MusicProblem.changed }
-        let url = try endpoint("library/playlists/\(playlist)/tracks")
-        _ = try await request(url, method: "POST", body: ["data": ids.map { ["id": $0, "type": "songs"] }])
+        let req: URLRequest
+        do {
+            guard valid(playlist), !ids.isEmpty, Set(ids).count == ids.count,
+                  ids.allSatisfy(LocalMusicRebuild.validProduct) else { throw MusicProblem.changed }
+            let url = try endpoint("library/playlists/\(playlist)/tracks")
+            req = try makeRequest(url, method: "POST", body: ["data": ids.map { ["id": $0, "type": "songs"] }])
+        } catch {
+            // Includes cancellation at the final check before dispatch.
+            throw AppendNotApplied(cause: error)
+        }
+        do {
+            _ = try await send(req)
+        } catch let error as ResponseError where [400, 401, 403, 404, 405, 413, 415, 422].contains(error.status) {
+            throw AppendNotApplied(cause: error)
+        }
+        // Even cancellation inside response() can be too late to prevent a write.
     }
 
     static func verifyEmptyFolder(id: String, name: String) async throws {

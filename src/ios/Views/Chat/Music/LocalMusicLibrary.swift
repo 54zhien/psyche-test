@@ -3,15 +3,42 @@ import Foundation
 import MediaPlayer
 import MusicKit
 
-// A MusicKit library ID need not be a MediaPlayer persistent ID. Metadata
-// narrows the list only. The person still picks the exact device records.
+// A MusicKit library ID need not be a MediaPlayer persistent ID.
+// Keep the broad display filter separate from the identity used for selection.
 struct LocalMusicCandidate: Hashable {
-    let title: String
-    let artist: String
-    let album: String
+    struct Metadata: Hashable {
+        let title: String
+        let artist: String
+        let album: String
+    }
 
-    init(_ song: Song) { title = song.title; artist = song.artistName; album = song.albumTitle ?? "" }
-    init(_ song: LocalMusicSong) { title = song.title; artist = song.artist; album = song.album }
+    let metadata: Metadata
+    let storeID: String?
+    let duration: Int?
+    let trackNumber: Int?
+    let discNumber: Int?
+
+    init(_ song: Song) {
+        metadata = Metadata(title: song.title, artist: song.artistName, album: song.albumTitle ?? "")
+        storeID = MusicSongIdentity(song).storeID
+        duration = song.duration.flatMap { Int(exactly: $0.rounded()) }
+        trackNumber = song.trackNumber
+        discNumber = song.discNumber
+    }
+
+    func verifies(_ song: LocalMusicSong) -> Bool {
+        guard let storeID, !storeID.isEmpty else { return false }
+        return storeID == song.storeID
+    }
+
+    var reviewDetail: String {
+        var parts = [metadata.title, metadata.album]
+        if let duration, duration > 0 { parts.append(String(format: "%d:%02d", duration / 60, duration % 60)) }
+        if let trackNumber {
+            parts.append(discNumber.map { "#\($0).\(trackNumber)" } ?? "#\(trackNumber)")
+        }
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 }
 
 struct LocalMusicSong: Identifiable, Equatable {
@@ -161,7 +188,8 @@ actor LocalMusicLibrary {
         }
         var tracks = try songs().map(LocalMusicSong.init)
         if let candidates {
-            tracks = tracks.filter { candidates.contains(LocalMusicCandidate($0)) }
+            let metadata = Set(candidates.map(\.metadata))
+            tracks = tracks.filter { metadata.contains(.init(title: $0.title, artist: $0.artist, album: $0.album)) }
         }
         guard Set(tracks.map(\.id)).count == tracks.count else { throw MusicProblem.incomplete }
         return (tracks.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }, [])

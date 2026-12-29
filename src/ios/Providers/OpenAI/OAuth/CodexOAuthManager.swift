@@ -66,6 +66,7 @@ final class CodexOAuthManager: NSObject, ObservableObject {
         // Defensive cleanup: stop any leftover server from a previous failed attempt
         callbackServer?.stop()
         callbackServer = nil
+        let login = OAuthCredentialState.shared.beginLogin(instanceId: instanceId)
         isAuthenticating = true
         defer {
             isAuthenticating = false
@@ -119,7 +120,7 @@ final class CodexOAuthManager: NSObject, ObservableObject {
         let token = try await exchangeCode(result.code, verifier: verifier)
         logger.info("Token exchange successful")
 
-        ProviderKeychainHelper.saveOAuthToken(token, instanceId: instanceId)
+        try ProviderKeychainHelper.saveOAuthToken(token, for: login)
         logger.info("=== Codex OAuth login complete (instance: \(instanceId)) ===")
     }
 
@@ -129,15 +130,29 @@ final class CodexOAuthManager: NSObject, ObservableObject {
     }
 
     func validAccessToken(instanceId: String) async throws -> String {
-        guard var storage = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: CodexTokenStorage.self) else {
+        guard let context = OAuthRefreshContext<CodexTokenStorage>.load(instanceId: instanceId) else {
             throw LLMError.invalidAPIKey(detail: "Codex: no OAuth token found for instance \(instanceId)")
         }
 
-        let needsRefresh = storage.refreshToken != nil
-            && (storage.expireDate.map({ $0.timeIntervalSinceNow <= refreshBuffer }) ?? false)
-
-        if needsRefresh {
-            storage = try await refreshTokenGuarded(instanceId: instanceId, existingStorage: storage)
+        var storage = context.token
+        if let refreshToken = storage.refreshToken,
+           let expiry = storage.expireDate, expiry.timeIntervalSinceNow <= refreshBuffer {
+            storage = try await refreshSingleFlight.run(context) { [weak self] in
+                guard let self else { throw LLMError.cancelled }
+                logger.info("Refreshing Codex token on-demand (instance: \(instanceId))...")
+                return try await self.performRefresh(refreshToken: refreshToken)
+            } recover: { error in
+                try OAuthRefreshCoordinator.resolveAfterRefreshFailure(
+                    providerName: "Codex",
+                    staleRefreshToken: refreshToken,
+                    existingStorage: context.token,
+                    error: error,
+                    isFatal: { [weak self] in self?.isRefreshTokenInvalid($0) ?? false },
+                    loadCurrent: { context.token },
+                    markNeedsReauth: { ProviderKeychainHelper.markOAuthNeedsReauth(instanceId: instanceId) },
+                    log: { logger.info($0) }
+                )
+            }
         }
 
         guard let token = Optional(storage.accessToken), !token.isEmpty else {
@@ -160,33 +175,6 @@ final class CodexOAuthManager: NSObject, ObservableObject {
             fatalErrorCodes: ["invalid_grant", "invalid_token", "invalid_request",
                               "unauthorized_client", "refresh_token_reused"]
         )
-    }
-
-    /// [T-oauth-refresh-race] Refresh under instance-level single-flight, with a
-    /// compare-before-delete backstop on failure so a stale concurrent refresh
-    /// never wipes a token another caller just rotated. Mirrors ClaudeOAuthManager.
-    private func refreshTokenGuarded(instanceId: String, existingStorage: CodexTokenStorage) async throws -> CodexTokenStorage {
-        let staleRefreshToken = existingStorage.refreshToken!
-        do {
-            return try await refreshSingleFlight.run(instanceId: instanceId) { [weak self] in
-                guard let self else { throw LLMError.providerError(message: "OAuth manager deallocated") }
-                logger.info("Refreshing Codex token on-demand (instance: \(instanceId))...")
-                let refreshed = try await self.performRefresh(refreshToken: staleRefreshToken)
-                ProviderKeychainHelper.saveOAuthToken(refreshed, instanceId: instanceId)
-                return refreshed
-            }
-        } catch {
-            return try OAuthRefreshCoordinator.resolveAfterRefreshFailure(
-                providerName: "Codex",
-                staleRefreshToken: staleRefreshToken,
-                existingStorage: existingStorage,
-                error: error,
-                isFatal: { [weak self] in self?.isRefreshTokenInvalid($0) ?? false },
-                loadCurrent: { ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: CodexTokenStorage.self) },
-                markNeedsReauth: { ProviderKeychainHelper.markOAuthNeedsReauth(instanceId: instanceId) },
-                log: { logger.info($0) }
-            )
-        }
     }
 
     // MARK: - Legacy singleton Keychain (for migration)

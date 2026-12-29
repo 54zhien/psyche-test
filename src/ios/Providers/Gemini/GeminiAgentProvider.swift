@@ -39,31 +39,20 @@ final class GeminiAgentProvider: AgentProvider {
             throw provider.mapError(error)
         }
 
-        return AsyncThrowingStream { continuation in
+        return Self.agentStream(stream, mapError: provider.mapError)
+    }
+
+    /// Gemini and Antigravity share this protocol. EOF is not a finishReason.
+    static func agentStream(
+        _ stream: AsyncThrowingStream<GeminiStreamEvent, Error>,
+        mapError: @escaping (Error) -> LLMError
+    ) -> AsyncThrowingStream<AgentStreamEvent, Error> {
+        AsyncThrowingStream { continuation in
             let task = Task {
                 var emittedTextStart = false
-                var hasToolCalls = false
-                // Gemini streams thoughts as
-                // `.thinkingDelta` only, which paints the UI block but is never
-                // persisted: `reasoning_content` (the column ChatStore rebuilds
-                // the thinking block from on reload) is fed exclusively by
-                // `.reasoningContent`. Without this the thinking text was
-                // visible live and gone after a restart. Accumulate the turn's
-                // thoughts and emit them ONCE at the terminal event, mirroring
-                // how OpenAIAgentProvider emits at `[DONE]` / `response.completed`.
+                var pendingCalls: [AgentStreamEvent] = []
+                var finishReason: String?
                 var reasoningAccumulator = ""
-                var emittedReasoning = false
-
-                // Emit before `.done` so the consumer has the full reasoning on
-                // the same turn it finalises. Idempotent: several terminal paths
-                // exist (`.finishReason`, `.done`, and plain stream end), and a
-                // duplicate emit would overwrite `result.reasoningContent` with
-                // the same text at best, or double it at worst.
-                func flushReasoning() {
-                    guard !emittedReasoning, !reasoningAccumulator.isEmpty else { return }
-                    emittedReasoning = true
-                    continuation.yield(.reasoningContent(reasoningAccumulator))
-                }
 
                 do {
                     for try await event in stream {
@@ -82,13 +71,15 @@ final class GeminiAgentProvider: AgentProvider {
                         case .functionCall(let name, let args, let thoughtSignature):
                             // Reset text tracking — next text delta will start a new block
                             emittedTextStart = false
-                            hasToolCalls = true
+                            guard finishReason == nil else {
+                                throw LLMError.providerError(message: "Function call after Gemini finishReason")
+                            }
 
                             let id = UUID().uuidString
                             let metadata = thoughtSignature.map { ToolCallMetadata(thoughtSignature: $0) }
                             continuation.yield(.contentBlockStart(.toolUse(id: id, name: name)))
                             // Gemini delivers complete function calls at once (no streaming partial JSON)
-                            continuation.yield(.toolCallComplete(id: id, name: name, args: args, metadata: metadata))
+                            pendingCalls.append(.toolCallComplete(id: id, name: name, args: args, metadata: metadata))
 
                         case .usage(let u):
                             continuation.yield(.usage(u))
@@ -97,32 +88,34 @@ final class GeminiAgentProvider: AgentProvider {
                             continuation.yield(.responseModel(m))
 
                         case .finishReason(let reason):
-                            // Gemini sends STOP even when function calls are present,
-                            // so override to .toolUse if any tool calls were emitted.
-                            let mapped: AgentStopReason
-                            if hasToolCalls {
-                                mapped = .toolUse
-                            } else {
-                                mapped = switch reason {
-                                case "max_tokens": .maxTokens
-                                default: .endTurn
-                                }
+                            // A safety or truncation decision is final even if a
+                            // relay later appends a generic STOP chunk.
+                            if finishReason == nil || finishReason == "STOP" {
+                                finishReason = reason
                             }
-                            flushReasoning()
-                            continuation.yield(.done(stopReason: mapped))
-
-                        case .done:
-                            flushReasoning()
-                            continuation.yield(.done(stopReason: hasToolCalls ? .toolUse : .endTurn))
                         }
                     }
-                    // Stream ended without a terminal event (server closed the
-                    // connection after the last chunk): the thoughts so far are
-                    // still real and must not be dropped.
-                    flushReasoning()
+                    try Task.checkCancellation()
+                    if !reasoningAccumulator.isEmpty {
+                        continuation.yield(.reasoningContent(reasoningAccumulator))
+                    }
+                    switch finishReason {
+                    case "STOP":
+                        for call in pendingCalls { continuation.yield(call) }
+                        continuation.yield(.done(stopReason: pendingCalls.isEmpty ? .endTurn : .toolUse))
+                    case "MAX_TOKENS":
+                        continuation.yield(.done(stopReason: .maxTokens))
+                    case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII",
+                         "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION":
+                        continuation.yield(.done(stopReason: .refusal))
+                    case nil:
+                        break // Preserve a missing stop reason for the interruption UI.
+                    case let reason?:
+                        throw LLMError.providerError(message: "Gemini stopped: \(reason)")
+                    }
                     continuation.finish()
                 } catch {
-                    continuation.finish(throwing: self.provider.mapError(error))
+                    continuation.finish(throwing: mapError(error))
                 }
             }
             continuation.onTermination = { _ in task.cancel() }

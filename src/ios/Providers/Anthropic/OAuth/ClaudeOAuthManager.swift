@@ -36,17 +36,7 @@ final class ClaudeOAuthManager: NSObject, ObservableObject {
     private var callbackServer: OAuthCallbackServer?
     private weak var safariVC: SFSafariViewController?
 
-    /// [T-oauth-refresh-race] Single-flight dedup: at most one in-flight refresh
-    /// per provider instance. Anthropic rotates the refresh token on every
-    /// refresh, so two concurrent refreshes (e.g. parallel tool calls in one
-    /// turn) would fire with the SAME refresh token — the first rotates it and
-    /// writes new credentials, the second then hits `invalid_grant` on the now-
-    /// stale token and (pre-fix) deleted the freshly-written token, logging the
-    /// user out ~45 min after login. Concurrent callers await/reuse the same
-    /// Task here instead. Keyed by instanceId; entry cleared when the task
-    /// settles. Safe without a lock: @MainActor serializes the check-and-insert
-    /// (both happen before the first `await`).
-    private var inFlightRefreshes: [String: Task<ClaudeTokenStorage, Error>] = [:]
+    private let refreshSingleFlight = OAuthRefreshSingleFlight<ClaudeTokenStorage>()
 
     private override init() {
         super.init()
@@ -82,6 +72,7 @@ final class ClaudeOAuthManager: NSObject, ObservableObject {
         // Defensive cleanup: stop any leftover server from a previous failed attempt
         callbackServer?.stop()
         callbackServer = nil
+        let login = OAuthCredentialState.shared.beginLogin(instanceId: instanceId)
         isAuthenticating = true
         defer {
             isAuthenticating = false
@@ -138,7 +129,7 @@ final class ClaudeOAuthManager: NSObject, ObservableObject {
         #endif
         logger.info("Has refresh_token: \(token.refreshToken != nil), expires: \(String(describing: token.expireDate))")
 
-        ProviderKeychainHelper.saveOAuthToken(token, instanceId: instanceId)
+        try ProviderKeychainHelper.saveOAuthToken(token, for: login)
         logger.info("=== OAuth login complete (instance: \(instanceId)) ===")
     }
 
@@ -151,113 +142,34 @@ final class ClaudeOAuthManager: NSObject, ObservableObject {
         guard AnthropicProvider.claudeCodeSystemPrompt != nil else {
             throw LLMError.providerError(message: AppLocalized("Claude OAuth is unavailable in this build. Your credentials are unchanged."))
         }
-        guard var storage = ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: ClaudeTokenStorage.self) else {
+        guard let context = OAuthRefreshContext<ClaudeTokenStorage>.load(instanceId: instanceId) else {
             throw LLMError.invalidAPIKey(detail: "Claude: no OAuth token found for instance \(instanceId)")
         }
 
-        let needsRefresh = storage.refreshToken != nil
-            && (storage.expireDate.map({ $0.timeIntervalSinceNow <= refreshBuffer }) ?? false)
-
-        if needsRefresh {
-            storage = try await refreshSingleFlight(
-                instanceId: instanceId,
-                staleRefreshToken: storage.refreshToken!,
-                existingStorage: storage,
-                perform: { [weak self] token in
-                    guard let self else { throw LLMError.providerError(message: "OAuth manager deallocated") }
-                    return try await self.performRefresh(refreshToken: token)
-                }
-            )
+        var storage = context.token
+        if let refreshToken = storage.refreshToken,
+           let expiry = storage.expireDate, expiry.timeIntervalSinceNow <= refreshBuffer {
+            storage = try await refreshSingleFlight.run(context) { [weak self] in
+                guard let self else { throw LLMError.cancelled }
+                logger.info("Refreshing Claude token on-demand (instance: \(instanceId))...")
+                return try await self.performRefresh(refreshToken: refreshToken)
+            } recover: { error in
+                try ClaudeOAuthRefreshCoordinator.resolveAfterRefreshFailure(
+                    staleRefreshToken: refreshToken,
+                    existingStorage: context.token,
+                    error: error,
+                    isFatal: { [weak self] in self?.isRefreshTokenInvalid($0) ?? false },
+                    loadCurrent: { context.token },
+                    markNeedsReauth: { ProviderKeychainHelper.markOAuthNeedsReauth(instanceId: instanceId) },
+                    log: { logger.info($0) }
+                )
+            }
         }
 
         guard let token = Optional(storage.accessToken), !token.isEmpty else {
             throw LLMError.invalidAPIKey(detail: "Claude: access token is empty for instance \(instanceId)")
         }
         return token
-    }
-
-    /// [T-oauth-refresh-race] Runs the refresh under instance-level single-flight
-    /// and applies compare-before-delete on `invalid_grant`. Extracted so the
-    /// concurrency + delete-guard logic is unit-testable with an injected
-    /// `perform` (no real network / no URLSession.shared dependency).
-    ///
-    /// - `staleRefreshToken`: the refresh token this caller observed as current.
-    /// - `existingStorage`: the caller's already-loaded storage (used to decide
-    ///   whether a still-valid access token can survive a transient failure).
-    /// - `perform`: does the actual token-endpoint round trip for a refresh token.
-    ///
-    /// Returns the storage to use going forward (freshly rotated, or — when a
-    /// concurrent winner already rotated — whatever is now persisted).
-    func refreshSingleFlight(
-        instanceId: String,
-        staleRefreshToken: String,
-        existingStorage: ClaudeTokenStorage,
-        perform: @escaping (String) async throws -> ClaudeTokenStorage
-    ) async throws -> ClaudeTokenStorage {
-        // Join an existing in-flight refresh for this instance if one is running,
-        // so N concurrent callers only ever fire ONE network refresh. The
-        // check-and-insert below is atomic on the MainActor (no await between).
-        if let existing = inFlightRefreshes[instanceId] {
-            logger.info("Joining in-flight refresh (instance: \(instanceId))")
-            do {
-                return try await existing.value
-            } catch {
-                // The winner failed; fall through to re-evaluate from current
-                // persisted state (it may still have written a usable token, or
-                // the failure may be genuinely fatal — handled uniformly below).
-                return try Self.resolveAfterRefreshFailure(
-                    instanceId: instanceId,
-                    staleRefreshToken: staleRefreshToken,
-                    existingStorage: existingStorage,
-                    error: error,
-                    isFatal: { [weak self] in self?.isRefreshTokenInvalid($0) ?? false }
-                )
-            }
-        }
-
-        logger.info("Refreshing token on-demand (instance: \(instanceId))...")
-        let task = Task<ClaudeTokenStorage, Error> {
-            let refreshed = try await perform(staleRefreshToken)
-            ProviderKeychainHelper.saveOAuthToken(refreshed, instanceId: instanceId)
-            return refreshed
-        }
-        inFlightRefreshes[instanceId] = task
-        defer { inFlightRefreshes[instanceId] = nil }
-
-        do {
-            return try await task.value
-        } catch {
-            return try Self.resolveAfterRefreshFailure(
-                instanceId: instanceId,
-                staleRefreshToken: staleRefreshToken,
-                existingStorage: existingStorage,
-                error: error,
-                isFatal: { [weak self] in self?.isRefreshTokenInvalid($0) ?? false }
-            )
-        }
-    }
-
-    /// [T-oauth-refresh-race] Thin wrapper over the pure
-    /// `ClaudeOAuthRefreshCoordinator.resolveAfterRefreshFailure` (compare-before-
-    /// delete). Wires the real keychain I/O and this manager's logger; the
-    /// decision logic itself lives in the UIKit-free coordinator so it's unit-
-    /// tested directly.
-    private static func resolveAfterRefreshFailure(
-        instanceId: String,
-        staleRefreshToken: String,
-        existingStorage: ClaudeTokenStorage,
-        error: Error,
-        isFatal: (LLMError) -> Bool
-    ) throws -> ClaudeTokenStorage {
-        try ClaudeOAuthRefreshCoordinator.resolveAfterRefreshFailure(
-            staleRefreshToken: staleRefreshToken,
-            existingStorage: existingStorage,
-            error: error,
-            isFatal: isFatal,
-            loadCurrent: { ProviderKeychainHelper.loadOAuthToken(instanceId: instanceId, as: ClaudeTokenStorage.self) },
-            markNeedsReauth: { ProviderKeychainHelper.markOAuthNeedsReauth(instanceId: instanceId) },
-            log: { logger.info($0) }
-        )
     }
 
     /// Returns true when the refresh error indicates the refresh token itself
