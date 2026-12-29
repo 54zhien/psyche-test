@@ -12,6 +12,8 @@ final class TerminalBuffer {
 
     /// The character grid (rows × cols)
     var grid: [[TerminalCell]]
+    /// Blank lines share storage until the first write to each row.
+    private var blankRow: [TerminalCell]
 
     /// Scrollback history (oldest first)
     var scrollback: Deque<[TerminalCell]> = []
@@ -55,13 +57,10 @@ final class TerminalBuffer {
     init(cols: Int, rows: Int, maxScrollback: Int = 2000) {
         self.cols = cols
         self.rows = rows
-        self.maxScrollback = maxScrollback
+        self.maxScrollback = max(0, maxScrollback)
         self.scrollBottom = rows - 1
-        self.grid = Self.makeGrid(cols: cols, rows: rows)
-    }
-
-    private static func makeGrid(cols: Int, rows: Int) -> [[TerminalCell]] {
-        Array(repeating: Array(repeating: TerminalCell.blank, count: cols), count: rows)
+        self.blankRow = Array(repeating: .blank, count: cols)
+        self.grid = Array(repeating: blankRow, count: rows)
     }
 
     /// Clear scrollback and reset the head index so renderers drop their
@@ -123,7 +122,11 @@ final class TerminalBuffer {
 
     /// Write a character at the cursor position with the given style
     func writeChar(_ char: Character, style: CursorStyle, autoWrap: Bool) {
-        let charWidth = Self.characterWidth(char)
+        var cell = style.makeCell(character: char)
+        // A one-column window still needs to make progress on a wide glyph.
+        let singleWidth = cols == 1 || (cell.glyph.first < 0x1100 && cell.glyph.rest.isEmpty)
+        let charWidth = singleWidth ? 1 : Self.characterWidth(cell.glyph)
+        cell.width = UInt8(charWidth)
 
         // Handle wrap-pending state
         if wrapPending {
@@ -146,19 +149,8 @@ final class TerminalBuffer {
             }
         }
 
-        // Write the cell
-        if cursorRow >= 0 && cursorRow < rows && cursorCol >= 0 && cursorCol < cols {
-            grid[cursorRow][cursorCol] = style.makeCell(character: char, width: UInt8(charWidth))
-
-            if charWidth == 2 && cursorCol + 1 < cols {
-                // Write trailing cell for wide character
-                var trailer = TerminalCell.blank
-                trailer.isWideTrailer = true
-                trailer.foreground = style.foreground
-                trailer.background = style.background
-                trailer.attributes = style.attributes
-                grid[cursorRow][cursorCol + 1] = trailer
-            }
+        if grid.indices.contains(cursorRow) && cursorCol >= 0 && cursorCol < cols {
+            Self.put(cell, at: cursorCol, in: &grid[cursorRow])
         }
 
         // Advance cursor
@@ -166,6 +158,23 @@ final class TerminalBuffer {
         if cursorCol >= cols {
             cursorCol = cols - 1
             wrapPending = true
+        }
+    }
+
+    /// A cursor can address either half of an existing wide glyph. Mutate
+    /// the row once even when the write spans several cells.
+    private static func put(_ cell: TerminalCell, at col: Int, in row: inout [TerminalCell]) {
+        let end = col + Int(cell.width)
+        if col > 0 && row[col].isWideTrailer { row[col - 1] = .blank }
+        if end < row.count && row[end - 1].width == 2 { row[end] = .blank }
+        row[col] = cell
+        if cell.width == 2 {
+            var trailer = TerminalCell.blank
+            trailer.isWideTrailer = true
+            trailer.foreground = cell.foreground
+            trailer.background = cell.background
+            trailer.attributes = cell.attributes
+            row[col + 1] = trailer
         }
     }
 
@@ -200,25 +209,44 @@ final class TerminalBuffer {
 
     /// Scroll the scroll region up by n lines (content moves up, new blank lines at bottom)
     func scrollUp(_ n: Int) {
-        for _ in 0..<n {
-            if scrollbackEnabled {
+        guard n > 0 else { return }
+        let count = min(n, scrollBottom - scrollTop + 1)
+        if scrollbackEnabled {
+            // Keep exactly the same tail as n single scrolls. A CSI parameter
+            // can be much larger than both the viewport and the history.
+            let kept = min(n, maxScrollback)
+            let skipped = n - kept
+            let dropped = max(0, scrollback.count - (maxScrollback - kept))
+            if dropped > 0 { scrollback.removeFirst(dropped) }
+            scrollbackHeadIndex += dropped + skipped
+            if n == 1 && kept == 1 {
                 scrollback.append(grid[scrollTop])
-                if scrollback.count > maxScrollback {
-                    scrollback.removeFirst()
-                    scrollbackHeadIndex += 1
+            } else {
+                if skipped < count {
+                    scrollback.append(contentsOf: grid[(scrollTop + skipped)..<(scrollTop + count)])
+                }
+                if n > count {
+                    scrollback.append(contentsOf: repeatElement(blankRow, count: min(kept, n - count)))
                 }
             }
-            grid.remove(at: scrollTop)
-            grid.insert(blankLine(), at: scrollBottom)
         }
+        shiftUp(from: scrollTop, count: count)
     }
 
     /// Scroll the scroll region down by n lines (content moves down, new blank lines at top)
     func scrollDown(_ n: Int) {
-        for _ in 0..<n {
-            grid.remove(at: scrollBottom)
-            grid.insert(blankLine(), at: scrollTop)
-        }
+        guard n > 0 else { return }
+        shiftDown(from: scrollTop, count: min(n, scrollBottom - scrollTop + 1))
+    }
+
+    private func shiftUp(from row: Int, count: Int) {
+        grid.removeSubrange(row..<(row + count))
+        grid.insert(contentsOf: repeatElement(blankRow, count: count), at: scrollBottom + 1 - count)
+    }
+
+    private func shiftDown(from row: Int, count: Int) {
+        grid.removeSubrange((scrollBottom + 1 - count)...scrollBottom)
+        grid.insert(contentsOf: repeatElement(blankRow, count: count), at: row)
     }
 
     // MARK: - Erase Operations
@@ -234,26 +262,17 @@ final class TerminalBuffer {
             // Cursor to end: clear rest of current line, then all lines below
             eraseInLine(0)
             for r in (cursorRow + 1)..<rows {
-                grid[r] = blankLine()
+                grid[r] = blankRow
             }
         case 1:
             // Start to cursor: clear beginning of current line, then all lines above
             eraseInLine(1)
             for r in 0..<cursorRow {
-                grid[r] = blankLine()
+                grid[r] = blankRow
             }
-        case 2:
-            // Entire display
-            for r in 0..<rows {
-                grid[r] = blankLine()
-            }
-        case 3:
-            // Entire display + scrollback
-            for r in 0..<rows {
-                grid[r] = blankLine()
-            }
-            scrollback.removeAll()
-            scrollbackHeadIndex = 0
+        case 2, 3:
+            grid = Array(repeating: blankRow, count: rows)
+            if mode == 3 { clearScrollback() }
         default:
             break
         }
@@ -267,15 +286,11 @@ final class TerminalBuffer {
         guard cursorRow >= 0 && cursorRow < rows else { return }
         switch mode {
         case 0:
-            for c in cursorCol..<cols {
-                grid[cursorRow][c] = .blank
-            }
+            erase(cursorCol..<cols)
         case 1:
-            for c in 0...min(cursorCol, cols - 1) {
-                grid[cursorRow][c] = .blank
-            }
+            erase(0..<min(cursorCol + 1, cols))
         case 2:
-            grid[cursorRow] = blankLine()
+            grid[cursorRow] = blankRow
         default:
             break
         }
@@ -283,55 +298,61 @@ final class TerminalBuffer {
 
     /// Erase n characters from cursor position
     func eraseCharacters(_ n: Int) {
-        guard cursorRow >= 0 && cursorRow < rows else { return }
-        let end = min(cursorCol + n, cols)
-        for c in cursorCol..<end {
-            grid[cursorRow][c] = .blank
+        guard n > 0, grid.indices.contains(cursorRow) else { return }
+        erase(cursorCol..<(cursorCol + min(n, cols - cursorCol)))
+    }
+
+    /// An edit cutting through a two-cell glyph must also clear the half
+    /// outside the range. Only the two boundaries need to be examined.
+    private func clearSplitGlyph(at col: Int) {
+        if col > 0 && col < cols && grid[cursorRow][col].isWideTrailer {
+            grid[cursorRow][col - 1] = .blank
+            grid[cursorRow][col] = .blank
         }
+    }
+
+    private func erase(_ range: Range<Int>) {
+        if range.count == cols {
+            grid[cursorRow] = blankRow
+            return
+        }
+        clearSplitGlyph(at: range.lowerBound)
+        clearSplitGlyph(at: range.upperBound)
+        grid[cursorRow].replaceSubrange(range, with: blankRow[range])
     }
 
     // MARK: - Insert/Delete Lines
 
     /// Insert n blank lines at cursor row, scrolling down within scroll region
     func insertLines(_ n: Int) {
-        guard cursorRow >= scrollTop && cursorRow <= scrollBottom else { return }
-        let count = min(n, scrollBottom - cursorRow + 1)
-        for _ in 0..<count {
-            if scrollBottom < rows {
-                grid.remove(at: scrollBottom)
-            }
-            grid.insert(blankLine(), at: cursorRow)
-        }
+        guard n > 0, cursorRow >= scrollTop && cursorRow <= scrollBottom else { return }
+        shiftDown(from: cursorRow, count: min(n, scrollBottom - cursorRow + 1))
     }
 
     /// Delete n lines at cursor row, scrolling up within scroll region
     func deleteLines(_ n: Int) {
-        guard cursorRow >= scrollTop && cursorRow <= scrollBottom else { return }
-        let count = min(n, scrollBottom - cursorRow + 1)
-        for _ in 0..<count {
-            grid.remove(at: cursorRow)
-            grid.insert(blankLine(), at: scrollBottom)
-        }
+        guard n > 0, cursorRow >= scrollTop && cursorRow <= scrollBottom else { return }
+        shiftUp(from: cursorRow, count: min(n, scrollBottom - cursorRow + 1))
     }
 
     /// Insert n blank characters at cursor, shifting existing characters right
     func insertCharacters(_ n: Int) {
-        guard cursorRow >= 0 && cursorRow < rows else { return }
+        guard n > 0, grid.indices.contains(cursorRow) else { return }
         let count = min(n, cols - cursorCol)
-        for _ in 0..<count {
-            grid[cursorRow].removeLast()
-            grid[cursorRow].insert(.blank, at: cursorCol)
-        }
+        clearSplitGlyph(at: cursorCol)
+        clearSplitGlyph(at: cols - count)
+        grid[cursorRow].removeLast(count)
+        grid[cursorRow].insert(contentsOf: blankRow.prefix(count), at: cursorCol)
     }
 
     /// Delete n characters at cursor, shifting remaining characters left
     func deleteCharacters(_ n: Int) {
-        guard cursorRow >= 0 && cursorRow < rows else { return }
+        guard n > 0, grid.indices.contains(cursorRow) else { return }
         let count = min(n, cols - cursorCol)
-        for _ in 0..<count {
-            grid[cursorRow].remove(at: cursorCol)
-            grid[cursorRow].append(.blank)
-        }
+        clearSplitGlyph(at: cursorCol)
+        clearSplitGlyph(at: cursorCol + count)
+        grid[cursorRow].removeSubrange(cursorCol..<(cursorCol + count))
+        grid[cursorRow].append(contentsOf: blankRow.prefix(count))
     }
 
     // MARK: - Scroll Region
@@ -357,19 +378,20 @@ final class TerminalBuffer {
     func resize(newCols: Int, newRows: Int) {
         guard newCols > 0 && newRows > 0 else { return }
 
-        // Create new grid
-        var newGrid = Self.makeGrid(cols: newCols, rows: newRows)
-
-        // Copy existing content
-        let copyRows = min(rows, newRows)
-        let copyCols = min(cols, newCols)
-        for r in 0..<copyRows {
-            for c in 0..<copyCols {
-                newGrid[r][c] = grid[r][c]
+        if newRows < rows { grid.removeLast(rows - newRows) }
+        if newCols != cols {
+            blankRow = Array(repeating: .blank, count: newCols)
+            for r in grid.indices {
+                if newCols > cols {
+                    grid[r].append(contentsOf: blankRow[cols...])
+                } else {
+                    grid[r].removeLast(cols - newCols)
+                    if grid[r][newCols - 1].width == 2 { grid[r][newCols - 1] = .blank }
+                }
             }
         }
+        if newRows > rows { grid.append(contentsOf: repeatElement(blankRow, count: newRows - rows)) }
 
-        grid = newGrid
         cols = newCols
         rows = newRows
         scrollTop = 0
@@ -390,10 +412,6 @@ final class TerminalBuffer {
 
     // MARK: - Helpers
 
-    private func blankLine() -> [TerminalCell] {
-        Array(repeating: TerminalCell.blank, count: cols)
-    }
-
     private func clampCol(_ c: Int) -> Int {
         max(0, min(c, cols - 1))
     }
@@ -402,25 +420,18 @@ final class TerminalBuffer {
         max(0, min(r, rows - 1))
     }
 
-    /// Determine character display width (1 for most, 2 for CJK/emoji fullwidth)
-    static func characterWidth(_ char: Character) -> Int {
-        guard let scalar = char.unicodeScalars.first else { return 1 }
-        let v = scalar.value
-
-        // Emoji: multi-scalar sequences (ZWJ, skin tone, etc.) are always wide
-        if char.unicodeScalars.count > 1 {
-            // Check if it's an emoji presentation (has VS16 or ZWJ)
-            for s in char.unicodeScalars {
-                if s.value == 0xFE0F || // Variation Selector-16 (emoji presentation)
-                   s.value == 0x200D {   // Zero Width Joiner
-                    return 2
-                }
-            }
-            // Multi-scalar characters in emoji ranges are wide
-            if v >= 0x1F000 {
+    /// Share the renderer's scalar extraction. A normal printable character
+    /// needs no second walk over Unicode storage to determine its width.
+    private static func characterWidth(_ glyph: TerminalCell.Glyph) -> Int {
+        let v = glyph.first
+        if !glyph.rest.isEmpty {
+            // Emoji presentation sequences (VS16, ZWJ and skin tones).
+            if v >= 0x1F000 || v == 0xFE0F || v == 0x200D ||
+                glyph.rest.contains(where: { $0 == 0xFE0F || $0 == 0x200D }) {
                 return 2
             }
         }
+        if v < 0x1100 { return 1 }
 
         // Emoji ranges (single codepoint emoji are also width 2)
         if (v >= 0x231A && v <= 0x231B) ||     // Watch, Hourglass
