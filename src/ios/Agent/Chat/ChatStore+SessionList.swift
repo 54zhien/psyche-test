@@ -368,6 +368,37 @@ extension ChatStore {
         return sessions
     }
 
+    /// A bounded move picker must count eligible destinations, not raw
+    /// rows. A busy room can create a whole page of hidden workers.
+    func recentMoveSessions(limit: Int, excluding ids: Set<String>) -> [ChatSession] {
+        let cap = max(1, limit)
+        if !sessionListNeedsFullRebuild, dirtySessionIds.isEmpty, let cache = sessionListCache {
+            return Array(cache.lazy.filter { !$0.isChild && !$0.isRoomWorker && !ids.contains($0.id) }.prefix(cap))
+        }
+        // Walk the updated_at index only until the picker fills. The lock
+        // set stays in memory, including when it exceeds SQLite's bind limit.
+        let sql = Self.sessionListSQL(whereClause: " WHERE \(Self.moveTargetPredicate)")
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        var rows: [ChatSession] = []
+        while rows.count < cap, !Task.isCancelled {
+            switch sqlite3_step(stmt) {
+            case SQLITE_ROW:
+                let id = Self.colText(stmt, 0)
+                guard !id.isEmpty, !ids.contains(id) else { continue }
+                rows.append(decodeSessionRow(stmt, id: id).session)
+            case SQLITE_DONE: return rows
+            default: return []
+            }
+        }
+        return rows
+    }
+
+    static let moveTargetPredicate = """
+        s.parent_session_id IS NULL AND s.source IS NOT 'room' AND s.id NOT GLOB '\(BotRoom.workerPrefix)*'
+        """
+
     private func sessionSnapshotAfterReadFailure(_ result: Int32, limit: Int?) -> [ChatSession] {
         // An interrupted SELECT can return zero or several rows before failing.
         // Only a completed SELECT can replace the last known sidebar snapshot.

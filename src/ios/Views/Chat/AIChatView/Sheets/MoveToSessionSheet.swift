@@ -5,38 +5,45 @@ import SwiftUI
 
 // MARK: - Move To Session Sheet
 
+/// A result belongs to one query and one protection snapshot. Nil rows
+/// mean the current search is still pending, including its debounce.
+struct MoveSessionQuery: Equatable {
+    let text: String
+    let excluded: Set<String>
+
+    init(text: String, current: String?, protected: Set<String>) {
+        self.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var ids = protected
+        if let current { ids.insert(current) }
+        excluded = ids
+    }
+
+    func rows(recent: [ChatSession], results: (query: Self, sessions: [ChatSession])?) -> [ChatSession]? {
+        let source: [ChatSession]
+        if text.isEmpty {
+            source = recent
+        } else {
+            guard let results, results.query == self else { return nil }
+            source = results.sessions
+        }
+        return source.filter { !excluded.contains($0.id) && !$0.isChild && !$0.isRoomWorker }
+    }
+}
+
 struct MoveToSessionSheet: View {
     let currentSessionId: String?
     let onSelect: (String) -> Void
-    /// [T-ios-moveto-perf] Rows to show immediately, before the sheet's own
-    /// query returns. The caller already holds a loaded list, so the common
-    /// case renders populated on the first frame instead of empty-then-filled;
-    /// `.task` still runs and replaces this with the authoritative result.
-    var initialSessions: [ChatSession] = []
+    @ObservedObject private var locks = SessionLockStore.shared
     @Environment(\.dismiss) private var dismiss
     @State private var sessions: [ChatSession]
     @State private var searchText = ""
-    /// [T-ios-moveto-perf] Search results as full rows, not a set of ids.
-    ///
-    /// This used to be `Set<String>` that `displayedSessions` INTERSECTED with
-    /// `sessions`. That was fine while `sessions` was every session, but the
-    /// recent-list is now capped — and an intersection would have silently
-    /// reduced search to "matches among the newest N", losing the older
-    /// sessions that are exactly what someone searches for. Holding the rows
-    /// keeps `searchSessions` full-corpus, which is what it always was.
-    @State private var searchResults: [ChatSession]?
-    @State private var searchTask: Task<Void, Never>?
-
-    /// How many recent sessions the picker loads up front. Search reaches the
-    /// whole corpus regardless, so this only bounds the unsearched "Recent"
-    /// list — far more than fits on screen, and cheap to fetch.
-    private static let recentLimit = 50
+    // Full rows keep a match outside the bounded Recent list reachable.
+    @State private var searchResults: (query: MoveSessionQuery, sessions: [ChatSession])?
 
     init(currentSessionId: String?,
          initialSessions: [ChatSession] = [],
          onSelect: @escaping (String) -> Void) {
         self.currentSessionId = currentSessionId
-        self.initialSessions = initialSessions
         self.onSelect = onSelect
         _sessions = State(initialValue: initialSessions)
     }
@@ -44,18 +51,13 @@ struct MoveToSessionSheet: View {
     /// Prefix used by ContentView for draft session IDs.
     private static let newSessionPrefix = "__new__"
 
-    private var isSearching: Bool { !searchText.isEmpty }
-
-    private var displayedSessions: [ChatSession] {
-        // [T-ios-moveto-perf] While searching, show the search's OWN rows —
-        // see `searchResults`. Only the current session and child sessions are
-        // filtered out, the same exclusions the recent list applies.
-        let source = searchResults ?? sessions
-        return source.filter { $0.id != currentSessionId && !$0.isChild && !$0.isRoomWorker }
-    }
-
     var body: some View {
-        NavigationStack {
+        let query = MoveSessionQuery(text: searchText, current: currentSessionId,
+                                     protected: locks.protectedSessionIds)
+        let isSearching = !query.text.isEmpty
+        let displayed = query.rows(recent: sessions, results: searchResults)
+        let terms = SearchKeywords.terms(query.text)
+        return NavigationStack {
             List {
                 if !isSearching {
                     Section {
@@ -79,9 +81,16 @@ struct MoveToSessionSheet: View {
                 }
 
                 Section {
-                    ForEach(displayedSessions) { session in
+                    if displayed == nil {
+                        ProgressView().frame(maxWidth: .infinity)
+                    } else if isSearching, displayed?.isEmpty == true {
+                        Text(AppLocalized("No matches"))
+                            .foregroundStyle(PsycheColors.textSecondary)
+                    }
+                    ForEach(displayed ?? []) { session in
                         let icon = sessionCategoryIcon(for: session.category)
                         Button {
+                            guard !locks.protectedSessionIds.contains(session.id) else { return }
                             dismiss()
                             onSelect(session.id)
                         } label: {
@@ -90,13 +99,13 @@ struct MoveToSessionSheet: View {
                                 VStack(alignment: .leading, spacing: PsycheSpacing.xxs) {
                                     highlightedText(
                                         session.title ?? AppLocalized("New Chat"),
-                                        font: PsycheTypography.titleSmall,
+                                        terms: terms, font: PsycheTypography.titleSmall,
                                         color: PsycheColors.textPrimary
                                     )
                                     .lineLimit(1)
                                     highlightedText(
                                         session.lastMessage ?? AppLocalized("No messages yet"),
-                                        font: PsycheTypography.bodyMedium,
+                                        terms: terms, font: PsycheTypography.bodyMedium,
                                         color: PsycheColors.textSecondary
                                     )
                                     .lineLimit(1)
@@ -120,7 +129,6 @@ struct MoveToSessionSheet: View {
             .sessionMenuCanvas()
             .psychePanelPresentation([.fraction(0.68), .large])
             .searchable(text: $searchText, prompt: AppLocalized("Search chats..."))
-            .onChange(of: searchText) { _ in scheduleSearch() }
             .navigationTitle(AppLocalized("Move to…"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -130,59 +138,36 @@ struct MoveToSessionSheet: View {
                 }
             }
         }
-        .task {
-            // Agent child sessions are hidden from the
-            // main list; they must not be offered as move targets either.
-            //
-            // [T-ios-moveto-perf] Bounded: this runs on the ChatStore actor and
-            // queues behind whatever else holds it (background sync, a
-            // streaming turn writing messages), which is what made the sheet
-            // sit on a spinner. A capped query does strictly less work in that
-            // slot; `initialSessions` covers the wait itself.
-            sessions = await ChatStore.shared.listSessions(limit: Self.recentLimit)
-                .filter { !$0.isChild }
-        }
-    }
-
-    // MARK: - Search
-
-    private func scheduleSearch() {
-        searchTask?.cancel()
-        let query = searchText.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else {
-            searchResults = nil
-            return
-        }
-        searchTask = Task {
-            try? await Task.sleep(nanoseconds: 300_000_000)
+        .task(id: query.excluded) {
+            // The seed draws immediately. Refresh only the bounded Recent
+            // list and let search cover the full database independently.
+            let rows = await ChatStore.shared.recentMoveSessions(
+                limit: ViewModelCache.MoveToSeedLimit, excluding: query.excluded
+            )
             guard !Task.isCancelled else { return }
-            let results = await ChatStore.shared.searchSessions(query: query)
-            if !Task.isCancelled {
-                searchResults = results.map(\.session)
+            sessions = rows
+        }
+        .task(id: query) {
+            guard isSearching else {
+                searchResults = nil
+                return
             }
+            do { try await Task.sleep(nanoseconds: 300_000_000) } catch { return }
+            let hits = await ChatStore.shared.searchSessions(query: query.text, excluding: query.excluded)
+            guard !Task.isCancelled else { return }
+            searchResults = (query, hits.map(\.session))
         }
     }
 
     // MARK: - Highlight
 
-    @ViewBuilder
-    private func highlightedText(_ text: String, font: Font, color: Color) -> some View {
-        if isSearching, let query = Optional(searchText.trimmingCharacters(in: .whitespaces)),
-           !query.isEmpty, SearchKeywords.firstHit(in: text, terms: SearchKeywords.terms(query)) != nil {
-            buildHighlighted(text, query: query, font: font, color: color)
-        } else {
-            Text(text).font(font).foregroundStyle(color)
-        }
-    }
-
-    private func buildHighlighted(_ text: String, query: String, font: Font, color: Color) -> Text {
-        // Every keyword of the query, as in the
-        // home list's rows. Ranges are taken on `text` itself (they used to
-        // come from a lowercased copy, whose indices need not line up).
+    private func highlightedText(_ text: String, terms: [String], font: Font, color: Color) -> Text {
+        let ranges = SearchKeywords.hitRanges(in: text, terms: terms)
+        guard !ranges.isEmpty else { return Text(text).font(font).foregroundColor(color) }
         var result = Text("")
         var current = text.startIndex
 
-        for range in SearchKeywords.hitRanges(in: text, terms: SearchKeywords.terms(query)) {
+        for range in ranges {
             if current < range.lowerBound {
                 result = result + Text(text[current..<range.lowerBound])
                     .font(font).foregroundColor(color)

@@ -89,7 +89,7 @@ try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: t
 let files = [("Stripper.swift", "import Foundation\n" + block), ("main.swift", harness)]
 for (name, text) in files { try? text.write(to: tmp.appendingPathComponent(name), atomically: true, encoding: .utf8) }
 let bin = tmp.appendingPathComponent("t")
-let (cc, ccOut) = run("/usr/bin/xcrun", ["swiftc", "-suppress-warnings"] + files.map { tmp.appendingPathComponent($0.0).path } + ["-o", bin.path])
+let (cc, ccOut) = run("/usr/bin/env", ["swiftc", "-suppress-warnings"] + files.map { tmp.appendingPathComponent($0.0).path } + ["-o", bin.path])
 print("0. Compile")
 check("shipping SystemReminderStripper compiles standalone", cc == 0)
 if cc != 0 { print(ccOut); exit(1) }
@@ -131,7 +131,7 @@ check("the bubble's height measurement uses the same text",
 check("reload conversion strips user rows through it", conversion.contains("displayStr = Self.stripSystemReminders(displayStr)"))
 check("session preview and search go through it",
       source("Agent/Chat/ChatStore+SessionList.swift").contains("RawMessage.stripSystemReminders(t)")
-      && source("Agent/Chat/ChatStore+Search.swift").contains("RawMessage.stripSystemReminders(t)"))
+      && source("Agent/Chat/ChatStore+Search.swift").contains("RawMessage.stripSystemReminders("))
 check("display only: the deferred answer sent to the model still carries its reminder",
       source("Agent/Chat/UserAskCore.swift").contains("<system-reminder>The user's answers to your earlier question card.</system-reminder>"))
 

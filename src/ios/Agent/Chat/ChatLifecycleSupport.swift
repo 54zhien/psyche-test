@@ -1201,10 +1201,10 @@ final class ViewModelCache {
     private(set) static var recentSessionsSeed: [ChatSession] = []
 
     /// Record a freshly-loaded list as the seed. Callers pass whatever they
-    /// just fetched; the child-session filter is applied here so every writer
-    /// cannot forget it (child sessions are never move targets).
+    /// just fetched. Filter hidden work before taking the prefix so it
+    /// cannot crowd normal conversations out of the picker.
     static func noteSessionsLoaded(_ sessions: [ChatSession]) {
-        let visible = Array(sessions.lazy.filter { !$0.isChild }.prefix(MoveToSeedLimit))
+        let visible = Array(sessions.lazy.filter { !$0.isChild && !$0.isRoomWorker }.prefix(MoveToSeedLimit))
         guard !visible.isEmpty else { return }   // never replace a good seed with nothing
         recentSessionsSeed = visible
     }
