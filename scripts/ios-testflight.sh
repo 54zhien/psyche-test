@@ -16,6 +16,7 @@ case "$PSYCHE_EXPERIMENTAL_MUSIC" in
   false) echo "Using documented Apple Music APIs only" ;;
   *) echo "Invalid music configuration"; exit 1 ;;
 esac
+python3 -I scripts/gen_ps_music_secrets.py --check
 tmp="$(mktemp -d "$RUNNER_TEMP/psyche-export.XXXXXXXX")"
 keychain="$tmp/distribution.keychain-db"
 cleanup() {
@@ -194,12 +195,14 @@ for path in [app, *sorted((app / "PlugIns").glob("*.appex"))]:
         assert e["com.apple.developer.icloud-container-environment"] == "Production"
         assert info["NSAppleMusicUsageDescription"] and info["NSPhotoLibraryUsageDescription"]
         binary = (app / info["CFBundleExecutable"]).read_bytes()
-        for marker in (b"remove_rebuild_playlists",
-                       b"demoteMediaLibraryItemsToPlaylistOnlyTracks:removeOption:",
-                       b"setCloudAddToPlaylistBehavior:completionHandler:",
-                       b"setCloudFavoriteSongAddToLibraryBehavior:completionHandler:"):
+        for marker in (b"remove_rebuild_playlists", b"Psyche.Music.LocalChanges"):
             assert (marker in binary) == experimental, "Apple Music configuration mismatch"
-        print("Verified Apple Music mode:", "experimental" if experimental else "public")
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, str(Path.cwd() / "scripts"))
+        import gen_ps_music_secrets as music_secrets
+        leaks = music_secrets.binary_leaks(binary)
+        assert not leaks, "Private Music identifiers found in binary: " + ", ".join(leaks)
+        print("Verified Apple Music mode:", "experimental (encrypted runtime lookup)" if experimental else "public")
     found.append(bid)
     print(f"Signed {bid} {version}({build})")
 assert sorted(found) == sorted(options["provisioningProfiles"])

@@ -704,11 +704,11 @@
 		CF0C17C9F03663B27DE180D8 /* PhotoLibraryScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15D30767B2CE3005F46FF127 /* PhotoLibraryScanner.swift */; };
 		E3690EE30CF71FF6C79C1059 /* PhotoLibraryReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD88E427B88090F17EC7C4F7 /* PhotoLibraryReviewView.swift */; };
 		7213E1BCBBA480803FC7429F /* LibraryReviewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6175D8054B2ADA33AA9621D /* LibraryReviewSheet.swift */; };
-		A931DF111A980027720B0102 /* LocalMusicBridge.m in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B0002 /* LocalMusicBridge.m */; };
+		A931DF111A980027720B0102 /* LocalMusicBridge.m in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B0002 /* LocalMusicBridge.m */; settings = {COMPILER_FLAGS = "-fobjc-arc-exceptions"; }; };
 		A931DF111A980027720B0103 /* LocalMusicLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B0003 /* LocalMusicLibrary.swift */; };
 		A931DF111A980027720B0104 /* LocalMusicReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B0004 /* LocalMusicReviewView.swift */; };
 		A931DF111A980027720B010D /* LocalPlaylistEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B000D /* LocalPlaylistEditor.swift */; };
-		A931DF111A980027720B010E /* LocalMusicModels.m in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B000E /* LocalMusicModels.m */; };
+		A931DF111A980027720B010E /* LocalMusicModels.m in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B000E /* LocalMusicModels.m */; settings = {COMPILER_FLAGS = "-fobjc-arc-exceptions"; }; };
 		A931DF111A980027720B010F /* LocalMusicFolders.swift in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B000F /* LocalMusicFolders.swift */; };
 		A931DF111A980027720B0110 /* LocalMusicPins.swift in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B0010 /* LocalMusicPins.swift */; };
 		A931DF111A980027720B0111 /* LocalMusicRebuild.swift in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B0011 /* LocalMusicRebuild.swift */; };

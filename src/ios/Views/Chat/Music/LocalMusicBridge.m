@@ -1,40 +1,36 @@
 #import "LocalMusicBridge.h"
 
 #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
+#import "PSMusicSecrets.h"
 #include <string.h>
 
-extern NSString * const MPMediaPlaylistPropertyIsFolder __attribute__((weak_import));
-extern NSString * const MPMediaPlaylistPropertyIsDeletable __attribute__((weak_import));
-extern NSString * const MPMediaPlaylistPropertyIsEditable __attribute__((weak_import));
-extern NSString * const MPMediaPlaylistPropertyIsCollaborative __attribute__((weak_import));
-extern NSString * const MPMediaPlaylistPropertyParentPersistentID __attribute__((weak_import));
-extern NSString * const MPMediaPlaylistPropertyCloudUniversalLibraryID __attribute__((weak_import));
-
-@protocol PSFavoriteLibrary <NSObject>
-- (id)favoriteSongsPlaylist;
-- (BOOL)isFavoriteSongsPlaylist;
-@end
+// Names are resolved from encrypted strings at runtime. No private symbol is
+// imported, and no private class, selector or property name is stored in clear
+// text in the image.
 
 static NSNumber *favoriteFlag(MPMediaPlaylist *playlist) {
-    SEL selector = @selector(isFavoriteSongsPlaylist);
-    if (![playlist respondsToSelector:selector]) {
+    SEL selector = PSMSecretSelector(PSMSelIsFavoriteSongsPlaylist);
+    if (!selector || ![playlist respondsToSelector:selector]) {
         if (@available(iOS 17.2, *)) return nil;
         return @NO;
     }
     NSMethodSignature *sig = [playlist methodSignatureForSelector:selector];
-    if (sig.numberOfArguments != 2 || strcmp(sig.methodReturnType, @encode(BOOL))) return nil;
-    return @([(id<PSFavoriteLibrary>)playlist isFavoriteSongsPlaylist]);
+    if (!sig || sig.numberOfArguments != 2 || strcmp(sig.methodReturnType, @encode(BOOL))) return nil;
+    BOOL favorite = NO;
+    if (!PSMSendBool(playlist, selector, &favorite)) return nil;
+    return @(favorite);
 }
 
 MPMediaPlaylist *PSLocalFavoriteSongs(void) {
     @try {
         if (MPMediaLibrary.authorizationStatus != MPMediaLibraryAuthorizationStatusAuthorized) return nil;
         MPMediaLibrary *library = MPMediaLibrary.defaultMediaLibrary;
-        SEL selector = @selector(favoriteSongsPlaylist);
-        if (![library respondsToSelector:selector]) return nil;
+        SEL selector = PSMSecretSelector(PSMSelFavoriteSongsPlaylist);
+        if (!selector || ![library respondsToSelector:selector]) return nil;
         NSMethodSignature *sig = [library methodSignatureForSelector:selector];
-        if (sig.numberOfArguments != 2 || strcmp(sig.methodReturnType, @encode(id))) return nil;
-        id value = [(id<PSFavoriteLibrary>)library favoriteSongsPlaylist];
+        if (!sig || sig.numberOfArguments != 2 || strcmp(sig.methodReturnType, @encode(id))) return nil;
+        id value = nil;
+        if (!PSMSendId(library, selector, &value)) return nil;
         if (![value isKindOfClass:MPMediaPlaylist.class] || !favoriteFlag(value).boolValue) return nil;
         return value;
     } @catch (__unused NSException *exception) {
@@ -42,10 +38,11 @@ MPMediaPlaylist *PSLocalFavoriteSongs(void) {
     }
 }
 
-static NSNumber *flag(MPMediaPlaylist *playlist, NSString * const *property) {
+static NSNumber *flag(MPMediaPlaylist *playlist, PSMKey property) {
     @try {
-        if (!property || !*property) return nil;
-        id value = [playlist valueForProperty:*property];
+        NSString *key = PSMSecretString(property);
+        if (!key) return nil;
+        id value = [playlist valueForProperty:key];
         return [value isKindOfClass:NSNumber.class] ? value : nil;
     } @catch (__unused NSException *exception) {
         return nil;
@@ -54,9 +51,9 @@ static NSNumber *flag(MPMediaPlaylist *playlist, NSString * const *property) {
 
 static SEL mutation(PSLocalMusicAction action) {
     switch (action) {
-        case PSLocalMusicActionRemoveSongs: return @selector(deleteItems:);
-        case PSLocalMusicActionKeepPlaylists: return @selector(demoteMediaLibraryItemsToPlaylistOnlyTracks:removeOption:);
-        case PSLocalMusicActionRemovePlaylist: return @selector(removePlaylist:);
+        case PSLocalMusicActionRemoveSongs: return PSMSecretSelector(PSMSelDeleteItems);
+        case PSLocalMusicActionKeepPlaylists: return PSMSecretSelector(PSMSelDemoteItems);
+        case PSLocalMusicActionRemovePlaylist: return PSMSecretSelector(PSMSelRemovePlaylist);
     }
     return NULL;
 }
@@ -87,7 +84,7 @@ BOOL PSLocalMusicAvailable(PSLocalMusicAction action) {
 }
 
 static BOOL collaborationExcluded(MPMediaPlaylist *playlist) {
-    NSNumber *collaborative = flag(playlist, &MPMediaPlaylistPropertyIsCollaborative);
+    NSNumber *collaborative = flag(playlist, PSMStrIsCollaborative);
     if (@available(iOS 17.3, *)) return collaborative && !collaborative.boolValue;
     return !collaborative.boolValue;
 }
@@ -97,7 +94,7 @@ BOOL PSLocalRegularPlaylist(MPMediaPlaylist *playlist) {
         NSNumber *favorite = favoriteFlag(playlist);
         if (!playlist.persistentID || !favorite || favorite.boolValue ||
             (playlist.playlistAttributes & (MPMediaPlaylistAttributeSmart | MPMediaPlaylistAttributeGenius))) return NO;
-        NSNumber *folder = flag(playlist, &MPMediaPlaylistPropertyIsFolder);
+        NSNumber *folder = flag(playlist, PSMStrIsFolder);
         return folder && !folder.boolValue && collaborationExcluded(playlist);
     } @catch (__unused NSException *exception) {
         return NO;
@@ -105,26 +102,27 @@ BOOL PSLocalRegularPlaylist(MPMediaPlaylist *playlist) {
 }
 
 BOOL PSLocalCanDeletePlaylist(MPMediaPlaylist *playlist) {
-    return PSLocalRegularPlaylist(playlist) && flag(playlist, &MPMediaPlaylistPropertyIsDeletable).boolValue;
+    return PSLocalRegularPlaylist(playlist) && flag(playlist, PSMStrIsDeletable).boolValue;
 }
 
 BOOL PSLocalFolder(MPMediaPlaylist *playlist) {
-    return playlist.persistentID && flag(playlist, &MPMediaPlaylistPropertyIsFolder).boolValue;
+    return playlist.persistentID && flag(playlist, PSMStrIsFolder).boolValue;
 }
 
 BOOL PSLocalCanDeleteFolder(MPMediaPlaylist *folder) {
-    return PSLocalFolder(folder) && flag(folder, &MPMediaPlaylistPropertyIsDeletable).boolValue &&
+    return PSLocalFolder(folder) && flag(folder, PSMStrIsDeletable).boolValue &&
            collaborationExcluded(folder);
 }
 
 NSNumber *PSLocalParent(MPMediaPlaylist *playlist) {
-    return flag(playlist, &MPMediaPlaylistPropertyParentPersistentID);
+    return flag(playlist, PSMStrParentPersistentID);
 }
 
 NSString *PSLocalCloudID(MPMediaPlaylist *playlist) {
     @try {
-        if (!&MPMediaPlaylistPropertyCloudUniversalLibraryID || !MPMediaPlaylistPropertyCloudUniversalLibraryID) return nil;
-        id value = [playlist valueForProperty:MPMediaPlaylistPropertyCloudUniversalLibraryID];
+        NSString *key = PSMSecretString(PSMStrCloudPlaylistUniversalLibraryID);
+        if (!key) return nil;
+        id value = [playlist valueForProperty:key];
         return [value isKindOfClass:NSString.class] ? value : nil;
     } @catch (__unused NSException *exception) {
         return nil;
@@ -132,7 +130,7 @@ NSString *PSLocalCloudID(MPMediaPlaylist *playlist) {
 }
 
 BOOL PSLocalCanOrganize(MPMediaPlaylist *playlist) {
-    return PSLocalRegularPlaylist(playlist) && flag(playlist, &MPMediaPlaylistPropertyIsEditable).boolValue;
+    return PSLocalRegularPlaylist(playlist) && flag(playlist, PSMStrIsEditable).boolValue;
 }
 
 static BOOL sameTracks(NSArray<MPMediaItem *> *items, NSArray<NSNumber *> *expected) {
@@ -180,9 +178,9 @@ BOOL PSLocalMusicSubmit(PSLocalMusicAction action, NSArray<MPMediaItem *> *songs
 static SEL playlistMutation(PSLocalPlaylistAction action) {
     switch (action) {
         case PSLocalPlaylistActionRename:
-        case PSLocalPlaylistActionDetails: return @selector(setValue:forProperty:);
-        case PSLocalPlaylistActionReorder: return @selector(moveItemFromIndex:toIndex:completionBlock:);
-        case PSLocalPlaylistActionRemoveEntries: return @selector(removeItems:atFilteredIndexes:completionBlock:);
+        case PSLocalPlaylistActionDetails: return PSMSecretSelector(PSMSelSetValueForProperty);
+        case PSLocalPlaylistActionReorder: return PSMSecretSelector(PSMSelMoveItem);
+        case PSLocalPlaylistActionRemoveEntries: return PSMSecretSelector(PSMSelRemoveItems);
     }
     return NULL;
 }
@@ -195,7 +193,7 @@ BOOL PSLocalPlaylistAvailable(MPMediaPlaylist *playlist, PSLocalPlaylistAction a
     @try {
         if (MPMediaLibrary.authorizationStatus != MPMediaLibraryAuthorizationStatusAuthorized) return NO;
         if (!PSLocalRegularPlaylist(playlist)) return NO;
-        BOOL editable = flag(playlist, &MPMediaPlaylistPropertyIsEditable).boolValue;
+        BOOL editable = flag(playlist, PSMStrIsEditable).boolValue;
         SEL selector = playlistMutation(action);
         if (!editable || !selector || ![playlist respondsToSelector:selector]) return NO;
         NSMethodSignature *sig = [playlist methodSignatureForSelector:selector];
