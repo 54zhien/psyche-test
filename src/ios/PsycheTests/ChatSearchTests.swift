@@ -179,4 +179,107 @@ final class ChatSearchTests: XCTestCase {
         let ranges = SearchKeywords.hitRanges(in: word, terms: ["ana"])
         XCTAssertEqual(ranges.map { String(word[$0]) }, ["anana"])
     }
+
+    func testCLISearchFindsContentBeyondTheListPreviewAndIgnoresJSONKeys() async throws {
+        let padding = String(repeating: "🙂文本", count: 900)
+        try insert(1, [.text(padding + " rare-token"), .text("second piece")])
+        try insert(2, [.text("should not match"), .text("<system-reminder>rare-token</system-reminder>")])
+        try insert(3, [.text("another message")])
+        let matches = await store.searchMessages(keywords: ["rare-token", "second"])
+        XCTAssertEqual(matches.map(\.messageId), ["m1"])
+        XCTAssertTrue(matches.first?.snippet.contains("rare-token") == true)
+        XCTAssertTrue(matches.first?.snippet.contains("second piece") == true)
+        XCTAssertLessThanOrEqual(matches.first?.snippet.count ?? 601, 600)
+        XCTAssertEqual(matches.first?.sessionTitle, "Roadmap")
+        for keywords in [["type"], ["value"], ["should", "rare-token"]] {
+            let results = await store.searchMessages(keywords: keywords)
+            XCTAssertTrue(results.isEmpty)
+        }
+    }
+
+    func testCLISnippetKeepsAllNearbyHitsIncludingLongKeywords() async throws {
+        let padding = String(repeating: "🙂", count: 750)
+        let long = String(repeating: "中", count: 440)
+        try insert(1, [.text(padding + "start " + long + " end" + padding)])
+        let matches = await store.searchMessages(keywords: ["end", long, "start"])
+        let snippet = try XCTUnwrap(matches.first?.snippet)
+        XCTAssertTrue(snippet.hasPrefix("…") && snippet.hasSuffix("…"))
+        XCTAssertTrue(snippet.contains("start " + long + " end"))
+        XCTAssertLessThanOrEqual(snippet.count, 600)
+    }
+
+    func testCLISearchLimitsVisibleHitsAndKeepsInclusiveDatesAndLiteralTerms() async throws {
+        let address = "https://docs.example.org/a_b"
+        try insert(1, [.text("100% \(address)")])
+        try insert(2, [.text("1000 https://docs.example.org/axb")])
+        for i in 3...12 {
+            try insert(i, [.text("<system-reminder>100% \(address)</system-reminder>")])
+        }
+        let literal = await store.searchMessages(sessionIds: ["chat"], keywords: ["100%", address], limit: 1)
+        XCTAssertEqual(literal.map(\.messageId), ["m1"])
+        let day = Date(timeIntervalSince1970: 1)
+        let filtered = await store.searchMessages(sessionIds: ["chat"], keywords: ["100%"],
+                                                  startDate: day, endDate: day)
+        XCTAssertEqual(filtered.map(\.messageId), ["m1"])
+        let other = await store.searchMessages(sessionIds: ["elsewhere"], keywords: ["100%"])
+        XCTAssertTrue(other.isEmpty)
+        let empty = await store.searchMessages(keywords: ["100"], limit: 0)
+        XCTAssertTrue(empty.isEmpty)
+    }
+
+    func testCLIListCombinesTermsAcrossTitleAndDifferentVisibleMessages() async throws {
+        try insert(1, [.text("First note")])
+        try insert(2, [.text("See https://docs.example.org/a_b")])
+        try insert(3, [.text("<system-reminder>internal</system-reminder>")])
+        let matches = await store.querySessionsMeta(keywords: ["roadmap", "note", "https://docs.example.org/a_b"])
+        XCTAssertEqual(matches.map(\.id), ["chat"])
+        XCTAssertEqual(matches.first?.messageCount, 3)
+        XCTAssertEqual(matches.first?.preview, "First note")
+        for keyword in ["internal", "type", "a%b"] {
+            let rejected = await store.querySessionsMeta(keywords: [keyword])
+            XCTAssertTrue(rejected.isEmpty, keyword)
+        }
+    }
+
+    func testCLIPagePreservesToolPayloadsAndGraphemeSafeTruncation() async throws {
+        let call = ToolUse(toolUseId: "call", name: "shell", input: #"{"cmd":"echo hello"}"#,
+                           description: nil, thoughtSignature: nil)
+        let output = ToolResult(toolUseId: "call", output: "hello", success: true,
+                                mediaRef: nil, snapshot: nil, pageURL: nil, status: nil)
+        try insert(1, [.text("👩‍💻第一行"), .toolUse(call)], role: "assistant")
+        try insert(2, [.toolResult(output)])
+        try insert(3, [.text("exact")])
+        let page = await store.loadMessagePage(sessionId: "chat", maxChars: 3, includeTools: true)
+        XCTAssertEqual(page.map(\.messageId), ["m1", "m2", "m3"])
+        XCTAssertEqual(page.first?.text, "👩‍💻第一")
+        XCTAssertTrue(page.first?.truncated == true)
+        XCTAssertEqual(page.first?.toolUses, [call])
+        XCTAssertEqual(page.dropFirst().first?.toolResults, [output])
+        let last = await store.loadMessagePage(sessionId: "chat", offset: 2, limit: 1, maxChars: 5)
+        XCTAssertEqual(last.first?.text, "exact")
+        XCTAssertFalse(last.first?.truncated ?? true)
+        let noTools = await store.loadMessagePage(sessionId: "chat")
+        XCTAssertTrue(noTools.allSatisfy { $0.toolUses.isEmpty && $0.toolResults.isEmpty })
+    }
+
+    func testCLIPageOmitsMultipleAttachmentEnvelopesAndKeepsMediaPlaceholders() async throws {
+        let file = MediaRef(id: "i", relativePath: "file.png", mimeType: "image/png", originalFileName: "file.png")
+        try insert(1, [.mediaRef(file)])
+        try insert(2, [.text("before<user-attached-files>a</user-attached-files> and "
+                              + "<user-attached-files>b</user-attached-files>after")])
+        let page = await store.loadMessagePage(sessionId: "chat")
+        XCTAssertEqual(page.map(\.text), ["[Image]", "before and after"])
+        let whole = await store.searchMessages(keywords: ["after"])
+        XCTAssertEqual(whole.map(\.snippet), ["before and after"])
+    }
+
+    func testToolTitleReminderIsNotSearchableButActualOutputIsPreserved() async throws {
+        let result = ToolResult(toolUseId: "id", output: ToolTitleReminder.appending(to: "正常结果"),
+                                success: true, mediaRef: nil, snapshot: nil, pageURL: nil, status: nil)
+        try insert(1, [.toolResult(result)])
+        let hidden = await store.searchSessions(query: ToolTitleReminder.marker)
+        XCTAssertTrue(hidden.isEmpty)
+        let shown = await store.searchSessions(query: "正常")
+        XCTAssertEqual(shown.first?.matchSnippet, "🔧 正常结果")
+    }
 }

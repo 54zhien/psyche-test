@@ -167,22 +167,24 @@ private let logger = AppLogger(category: "SessionsOffload")
                 if m.truncated { dict["truncated"] = true }
                 if tools {
                     dict["tool_calls"] = m.toolUses.map { tu -> [String: Any] in
+                        let input = ChatStore.cappedMessageText(tu.input, maxChars: maxChars)
                         var call: [String: Any] = [
                             "tool_use_id": tu.toolUseId,
                             "name": tu.name,
-                            "input": String(tu.input.prefix(maxChars)),
+                            "input": input.text,
                         ]
-                        if tu.input.count > maxChars { call["input_truncated"] = true }
+                        if input.truncated { call["input_truncated"] = true }
                         return call
                     }
                     dict["tool_results"] = m.toolResults.map { tr -> [String: Any] in
+                        let output = ChatStore.cappedMessageText(tr.output, maxChars: maxChars)
                         var res: [String: Any] = [
                             "tool_use_id": tr.toolUseId,
                             "success": tr.success,
-                            "output": String(tr.output.prefix(maxChars)),
+                            "output": output.text,
                         ]
                         if let status = tr.status { res["status"] = status }
-                        if tr.output.count > maxChars { res["output_truncated"] = true }
+                        if output.truncated { res["output_truncated"] = true }
                         return res
                     }
                 }

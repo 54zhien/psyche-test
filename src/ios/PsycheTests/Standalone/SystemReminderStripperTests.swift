@@ -72,6 +72,8 @@ let cases: [(String, String)] = [
   ("lookalike", "<system-reminders>not ours</system-reminders> <system-remind>x</system-remind>"),
   ("empty_after", "<system-reminder>only a note</system-reminder>"),
   ("attached", "<user-attached-files>\n<file path=\"/a.png\"/>\n</user-attached-files>\nlook at this\n<system-reminder>n</system-reminder>"),
+  ("multiple_files", "one<user-attached-files>1</user-attached-files>two<user-attached-files>2</user-attached-files>three"),
+  ("stray_close_files", "</user-attached-files>start<user-attached-files>hidden"),
   ("cjk_around", "前<system-reminder>中</system-reminder>后🙂"),
 ]
 for (k, s) in cases {
@@ -82,6 +84,11 @@ for (k, s) in cases {
     print("R \(k).bubble=\(enc(b))")
     print("R \(k).same=\(a == s)")
 }
+var bodies: [String] = []
+let source = "a<user-attached-files>1</user-attached-files>b<user-attached-files>2</user-attached-files>c<user-attached-files>3"
+let display = SystemReminderStripper.stripAttachedFiles(source) { bodies.append(String($0)) }
+print("R fileDisplay=\(display)")
+print("R fileBodies=\(bodies.joined(separator: ","))")
 """#
 
 let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("reminder-strip-\(UUID().uuidString)")
@@ -118,6 +125,11 @@ check("no tag: returned unchanged (same string)", r["none.same"] == "true")
 check("look-alike tags (system-reminders, system-remind) are not touched", r["lookalike.same"] == "true")
 check("a message that is only a note shows nothing", r["empty_after.bubble"] == "")
 check("the attached-files block and the note both go", r["attached.bubble"] == "look at this")
+check("all attached-files blocks are removed", r["multiple_files.bubble"] == "onetwothree")
+check("a stray close never duplicates or exposes a truncated block",
+      r["stray_close_files.bubble"] == "</user-attached-files>start")
+check("reload receives every complete attachment body in order", r["fileBodies"] == "1,2")
+check("reload and display omit the same metadata", r["fileDisplay"] == "abc")
 check("non-ASCII around tags survives intact", r["cjk_around.strip"] == "前后🙂")
 
 print("\n2. One implementation, every display path")

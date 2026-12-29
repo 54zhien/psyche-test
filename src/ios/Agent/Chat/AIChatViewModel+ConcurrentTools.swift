@@ -58,7 +58,9 @@ enum ToolTitleReminder {
     /// The tool output as the user should see it: this note removed, nothing
     /// else touched (other reminders, e.g. a cancel notice, stay).
     static func stripForDisplay(_ text: String) -> String {
-        guard text.contains(marker) else { return text }
+        // A long output normally has no reminder at all. Check for the
+        // opening delimiter in UTF-8 before doing a Unicode substring search.
+        guard text.utf8.contains(UInt8(ascii: "<")), text.contains(marker) else { return text }
         let ns = text as NSString
         return displayRe.stringByReplacingMatches(
             in: text, range: NSRange(location: 0, length: ns.length), withTemplate: "")

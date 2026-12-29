@@ -674,9 +674,7 @@ extension ChatStore {
     /// ceiling and sets the "truncated" flag. System-reminder and
     /// attachment-marker noise is still stripped; media-only and mid-tool
     /// messages keep the same placeholder fallbacks as the preview path.
-    func extractFullTextFromPartsJSON(_ json: String) -> String? {
-        guard let data = json.data(using: .utf8),
-              let parts = try? JSONDecoder().decode([ContentPart].self, from: data) else { return nil }
+    func fullMessageText(from parts: [ContentPart]) -> String? {
         var texts: [String] = []
         var hasMedia = false
         var toolUses: [ToolUse] = []
@@ -691,11 +689,7 @@ extension ChatStore {
                 toolResults.append(tr)
             case .text(var t) where !t.isEmpty:
                 t = RawMessage.stripSystemReminders(t)
-                if let start = t.range(of: "<user-attached-files>") {
-                    let end = t.range(of: "</user-attached-files>")
-                    let endBound = end?.upperBound ?? t.endIndex
-                    t = String(t[t.startIndex..<start.lowerBound] + t[endBound...])
-                }
+                t = SystemReminderStripper.stripAttachedFiles(t)
                 t = RawMessage.stripAttachmentMarkers(t)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !t.isEmpty else { continue }
@@ -783,12 +777,7 @@ extension ChatStore {
                     lastTextPreview = String(cb.previewLine.prefix(100))
                     continue
                 }
-                if let start = t.range(of: "<user-attached-files>") {
-                    let end = t.range(of: "</user-attached-files>")
-                    let endBound = end?.upperBound ?? t.endIndex
-                    t = String(t[t.startIndex..<start.lowerBound] + t[endBound...])
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                }
+                t = SystemReminderStripper.stripAttachedFiles(t)
                 t = RawMessage.stripAttachmentMarkers(t)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !t.isEmpty else { continue }

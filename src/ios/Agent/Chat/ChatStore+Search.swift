@@ -229,7 +229,7 @@ extension ChatStore {
 
     // Mirror loadMessages' ordering, including ties imported from another
     // device. This runs only for actual hits, on the session/role index.
-    private static let priorPromptSQL = """
+    static let priorPromptSQL = """
         SELECT parts_json FROM messages
         WHERE session_id = ?1 AND role = 'user'
           AND (sort_order, created_at, id) < (?2, ?3, ?4)
@@ -259,11 +259,11 @@ extension ChatStore {
 
     /// The SELECT layout is shared by Home's row lookup and the session
     /// cursor. The last four values bind directly to priorPromptSQL.
-    private static let searchColumns = "m.parts_json, m.role, m.session_id, m.sort_order, m.created_at, m.id"
+    static let searchColumns = "m.parts_json, m.role, m.session_id, m.sort_order, m.created_at, m.id"
 
-    private static func searchSnippet(
-        row: OpaquePointer?, prompt: OpaquePointer?, decoder: JSONDecoder, terms: [String], home: Bool
-    ) -> String? {
+    static func searchableParts(
+        row: OpaquePointer?, prompt: OpaquePointer?, decoder: JSONDecoder
+    ) -> [ContentPart]? {
         guard let parts = decodeJSONColumn([ContentPart].self, from: row, at: 0, using: decoder) else { return nil }
         let needsPrompt: Bool
         if colText(row, 1) == "user" {
@@ -275,21 +275,24 @@ extension ChatStore {
         } else {
             needsPrompt = true
         }
-        guard let snippet = searchSnippet(parts: parts, terms: terms, home: home) else { return nil }
         if needsPrompt, isPeerReply(row, prompt: prompt, decoder: decoder) { return nil }
-        return snippet
+        return parts
     }
 
-    private static func searchSnippet(parts: [ContentPart], terms: [String], home: Bool) -> String? {
+    static func visibleSearchText(_ raw: String) -> String? {
+        var text = SystemReminderStripper.stripAttachedFiles(RawMessage.stripSystemReminders(raw))
+        if text.utf8.contains(UInt8(ascii: "[")) { text = RawMessage.stripAttachmentMarkers(text) }
+        let clean = trimmedSearchText(text)
+        guard !clean.isEmpty, !isInternalSearchText(clean), BotHandoffLedger.peerPromptKind(clean) == nil else { return nil }
+        return clean
+    }
+
+    private static func searchSnippet(
+        row: OpaquePointer?, prompt: OpaquePointer?, decoder: JSONDecoder, terms: [String], home: Bool
+    ) -> String? {
+        guard let parts = searchableParts(row: row, prompt: prompt, decoder: decoder) else { return nil }
         for case .text(let raw) in parts {
-            var text = RawMessage.stripSystemReminders(raw)
-            while text.utf8.contains(UInt8(ascii: "<")), let start = text.range(of: "<user-attached-files>") {
-                let end = text.range(of: "</user-attached-files>", range: start.upperBound..<text.endIndex)
-                text.removeSubrange(start.lowerBound..<(end?.upperBound ?? text.endIndex))
-            }
-            if text.utf8.contains(UInt8(ascii: "[")) { text = RawMessage.stripAttachmentMarkers(text) }
-            let clean = trimmedSearchText(text)
-            guard !isInternalSearchText(clean), BotHandoffLedger.peerPromptKind(clean) == nil else { continue }
+            guard let clean = visibleSearchText(raw) else { continue }
             if let line = searchHitLine(in: clean, terms: terms, maxLength: home ? 60 : 90, lead: home ? 7 : 18) {
                 return readableSnippet(line, terms: terms)
             }
@@ -303,7 +306,8 @@ extension ChatStore {
             }
         }
         for case .toolResult(let result) in parts {
-            if let line = searchHitLine(in: result.output, terms: terms) { return "🔧 \(line)" }
+            let output = ToolTitleReminder.stripForDisplay(result.output)
+            if let line = searchHitLine(in: output, terms: terms) { return "🔧 \(line)" }
         }
         return nil
     }
@@ -332,7 +336,7 @@ extension ChatStore {
     }
     // END toolInputStrings
 
-    private func bindSearchPatterns(_ patterns: [String], to stmt: OpaquePointer?) {
+    func bindSearchPatterns(_ patterns: [String], to stmt: OpaquePointer?) {
         for (i, pattern) in patterns.enumerated() {
             bindText(stmt, index: Int32(i + 1), value: pattern)
         }

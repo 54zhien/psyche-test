@@ -91,69 +91,57 @@ extension RawMessage {
                 // Extract structured attachment metadata from <user-attached-files> XML
                 // and strip it from user-visible display text
                 var displayStr = s
-                if role == .user, s.contains("<user-attached-files>") {
-                    let openTag = "<user-attached-files>"
-                    let closeTag = "</user-attached-files>"
-                    if let range = s.range(of: openTag) {
-                        let endBound: String.Index
-                        if let endRange = s.range(of: closeTag) {
-                            endBound = endRange.upperBound
-                            let body = String(s[range.upperBound..<endRange.lowerBound])
-
-                            if body.contains("<file ") {
-                                // New XML format: <file path="..." url="..." size="..." modified="..." />
-                                let nsBody = body as NSString
-                                let matches = Self.attachmentFileRegex?.matches(in: body, range: NSRange(location: 0, length: nsBody.length)) ?? []
-                                for match in matches {
-                                    let path = match.range(at: 1).location != NSNotFound ? nsBody.substring(with: match.range(at: 1)) : ""
-                                    let sizeStr = match.range(at: 3).location != NSNotFound ? nsBody.substring(with: match.range(at: 3)) : "0"
-                                    let modStr = match.range(at: 4).location != NSNotFound ? nsBody.substring(with: match.range(at: 4)) : ""
-                                    if !path.isEmpty {
-                                        userAttachments.append(AttachmentMeta(
-                                            path: path,
-                                            size: Int(sizeStr) ?? 0,
-                                            modified: Self.attachmentISO8601Formatter.date(from: modStr) ?? self.createdAt
-                                        ))
-                                    }
-                                }
-                            } else {
-                                // Legacy YAML format: - path: ...
-                                var currentPath: String?
-                                var currentSize: Int?
-                                var currentModified: Date?
-                                for line in body.components(separatedBy: "\n") {
-                                    let trimmed = line.trimmingCharacters(in: .whitespaces)
-                                    if trimmed.hasPrefix("- path: ") {
-                                        if let path = currentPath {
-                                            userAttachments.append(AttachmentMeta(
-                                                path: path,
-                                                size: currentSize ?? 0,
-                                                modified: currentModified ?? self.createdAt
-                                            ))
-                                        }
-                                        currentPath = String(trimmed.dropFirst("- path: ".count))
-                                        currentSize = nil
-                                        currentModified = nil
-                                    } else if trimmed.hasPrefix("size: ") {
-                                        currentSize = Int(trimmed.dropFirst("size: ".count))
-                                    } else if trimmed.hasPrefix("modified: ") {
-                                        currentModified = Self.attachmentISO8601Formatter.date(from: String(trimmed.dropFirst("modified: ".count)))
-                                    }
-                                }
-                                if let path = currentPath {
+                if role == .user {
+                    displayStr = SystemReminderStripper.stripAttachedFiles(s) { block in
+                        let body = String(block)
+                        if body.contains("<file ") {
+                            // New XML format: <file path="..." url="..." size="..." modified="..." />
+                            let nsBody = body as NSString
+                            let matches = Self.attachmentFileRegex?.matches(in: body, range: NSRange(location: 0, length: nsBody.length)) ?? []
+                            for match in matches {
+                                let path = match.range(at: 1).location != NSNotFound ? nsBody.substring(with: match.range(at: 1)) : ""
+                                let sizeStr = match.range(at: 3).location != NSNotFound ? nsBody.substring(with: match.range(at: 3)) : "0"
+                                let modStr = match.range(at: 4).location != NSNotFound ? nsBody.substring(with: match.range(at: 4)) : ""
+                                if !path.isEmpty {
                                     userAttachments.append(AttachmentMeta(
                                         path: path,
-                                        size: currentSize ?? 0,
-                                        modified: currentModified ?? self.createdAt
+                                        size: Int(sizeStr) ?? 0,
+                                        modified: Self.attachmentISO8601Formatter.date(from: modStr) ?? self.createdAt
                                     ))
                                 }
                             }
                         } else {
-                            // No closing tag — strip from opening tag to end
-                            endBound = s.endIndex
+                            // Legacy YAML format: - path: ...
+                            var currentPath: String?
+                            var currentSize: Int?
+                            var currentModified: Date?
+                            for line in body.components(separatedBy: "\n") {
+                                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                                if trimmed.hasPrefix("- path: ") {
+                                    if let path = currentPath {
+                                        userAttachments.append(AttachmentMeta(
+                                            path: path,
+                                            size: currentSize ?? 0,
+                                            modified: currentModified ?? self.createdAt
+                                        ))
+                                    }
+                                    currentPath = String(trimmed.dropFirst("- path: ".count))
+                                    currentSize = nil
+                                    currentModified = nil
+                                } else if trimmed.hasPrefix("size: ") {
+                                    currentSize = Int(trimmed.dropFirst("size: ".count))
+                                } else if trimmed.hasPrefix("modified: ") {
+                                    currentModified = Self.attachmentISO8601Formatter.date(from: String(trimmed.dropFirst("modified: ".count)))
+                                }
+                            }
+                            if let path = currentPath {
+                                userAttachments.append(AttachmentMeta(
+                                    path: path,
+                                    size: currentSize ?? 0,
+                                    modified: currentModified ?? self.createdAt
+                                ))
+                            }
                         }
-                        displayStr = String(s[s.startIndex..<range.lowerBound] + s[endBound...])
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
                     }
                 }
                 // Strip model-facing attachment markers from user-visible text.
@@ -539,13 +527,26 @@ enum SystemReminderStripper {
     /// metadata block and every reminder, trimmed. The bubble and its height
     /// measurement both use this, so they cannot disagree.
     static func userBubbleText(_ content: String) -> String {
-        var text = content
-        if let start = text.range(of: "<user-attached-files>") {
-            let end = text.range(of: "</user-attached-files>")
-            let endBound = end?.upperBound ?? text.endIndex
-            text = String(text[text.startIndex..<start.lowerBound] + text[endBound...])
+        strip(stripAttachedFiles(content)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Walk forward so an earlier stray closing tag cannot restart the
+    /// scan or duplicate content. A cut-off metadata block hides its tail.
+    static func stripAttachedFiles(_ text: String, onBlock: (Substring) -> Void = { _ in }) -> String {
+        guard text.utf8.contains(UInt8(ascii: "<")),
+              var start = text.range(of: "<user-attached-files>") else { return text }
+        var out = ""
+        var cursor = text.startIndex
+        while true {
+            out += text[cursor..<start.lowerBound]
+            guard let close = text.range(of: "</user-attached-files>", range: start.upperBound..<text.endIndex)
+            else { return out }
+            onBlock(text[start.upperBound..<close.lowerBound])
+            cursor = close.upperBound
+            guard let next = text.range(of: "<user-attached-files>", range: cursor..<text.endIndex)
+            else { return out + text[cursor...] }
+            start = next
         }
-        return strip(text).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func firstTag(_ bytes: [UInt8]) -> Int? {

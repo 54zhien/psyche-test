@@ -23,219 +23,214 @@ extension ChatStore {
         let messageCount: Int
     }
 
-    /// Query sessions with optional filtering by IDs and keywords, ordered by updatedAt DESC.
-    func querySessionsMeta(sessionIds: [String]? = nil, keywords: [String]? = nil, limit: Int = 100, startDate: Date? = nil, endDate: Date? = nil) -> [SessionMeta] {
-        var conditions: [String] = []
-        var bindings: [(Int32, String)] = []
-        var doubleBindings: [(Int32, Double)] = []
-        var bindIndex: Int32 = 1
+    /// ID and inclusive date filters shared by the two sessions-cli
+    /// searches. Named columns are supplied by the caller, never the CLI.
+    private struct SearchScope {
+        let ids: [String]
+        let start: Date?
+        let end: Date?
 
-        // Filter by session IDs
-        if let ids = sessionIds, !ids.isEmpty {
-            let placeholders = ids.map { _ in "?" }.joined(separator: ",")
-            conditions.append("s.id IN (\(placeholders))")
+        func predicate(id: String, date: String) -> String {
+            var parts: [String] = []
+            if !ids.isEmpty {
+                let marks = Array(repeating: "?", count: ids.count).joined(separator: ",")
+                parts.append("\(id) IN (\(marks))")
+            }
+            if start != nil { parts.append("\(date) >= ?") }
+            if end != nil { parts.append("\(date) <= ?") }
+            return parts.isEmpty ? "1" : parts.joined(separator: " AND ")
+        }
+
+        func bind(to stmt: OpaquePointer?, startingAt first: Int32) {
+            var index = first
             for id in ids {
-                bindings.append((bindIndex, id))
-                bindIndex += 1
+                sqlite3_bind_text(stmt, index, id, -1, ChatStore.sqliteTransient)
+                index += 1
             }
-        }
-
-        // Filter by date range
-        if let start = startDate {
-            conditions.append("s.updated_at >= ?")
-            doubleBindings.append((bindIndex, start.timeIntervalSince1970))
-            bindIndex += 1
-        }
-        if let end = endDate {
-            conditions.append("s.updated_at <= ?")
-            doubleBindings.append((bindIndex, end.timeIntervalSince1970))
-            bindIndex += 1
-        }
-
-        // Filter by keywords (AND: all keywords must match in title or message content)
-        if let kws = keywords, !kws.isEmpty {
-            for kw in kws {
-                let pattern = "%\(kw)%"
-                conditions.append("(s.title LIKE ? OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id AND m.parts_json LIKE ?))")
-                bindings.append((bindIndex, pattern))
-                bindIndex += 1
-                bindings.append((bindIndex, pattern))
-                bindIndex += 1
+            if let start {
+                sqlite3_bind_double(stmt, index, start.timeIntervalSince1970)
+                index += 1
             }
+            if let end { sqlite3_bind_double(stmt, index, end.timeIntervalSince1970) }
         }
+    }
 
-        let whereClause = conditions.isEmpty ? "" : "WHERE " + conditions.joined(separator: " AND ")
+    /// The CLI's AND rule applies to decoded text. A match in a key,
+    /// tool ID or other opaque part never counts as a keyword.
+    private static func messageSearchText(
+        row: OpaquePointer?, prompt: OpaquePointer?, decoder: JSONDecoder
+    ) -> String? {
+        guard let parts = searchableParts(row: row, prompt: prompt, decoder: decoder) else { return nil }
+        let texts = parts.compactMap { part -> String? in
+            guard case .text(let raw) = part else { return nil }
+            return visibleSearchText(raw)
+        }
+        return texts.isEmpty ? nil : texts.joined(separator: "\n\n")
+    }
+
+    /// All keywords must match the title or a visible message in the
+    /// session. Different words may occur in different messages.
+    func querySessionsMeta(sessionIds: [String]? = nil, keywords: [String]? = nil, limit: Int = 100, startDate: Date? = nil, endDate: Date? = nil) -> [SessionMeta] {
+        guard limit > 0, !Task.isCancelled else { return [] }
+        let terms = (keywords ?? []).filter { !$0.isEmpty }
+        let scope = SearchScope(ids: sessionIds ?? [], start: startDate, end: endDate)
         let sql = """
-            SELECT s.id, s.title,
-                   (SELECT m2.parts_json FROM messages m2
-                    WHERE m2.session_id = s.id AND m2.role = 'user'
-                    ORDER BY m2.sort_order ASC LIMIT 1) AS first_user_msg,
-                   s.source, s.created_at, s.updated_at,
-                   (SELECT COUNT(*) FROM messages m3 WHERE m3.session_id = s.id) AS msg_count
-            FROM sessions s
-            \(whereClause)
+            SELECT s.id, s.title, s.source, s.created_at, s.updated_at
+            FROM sessions s WHERE \(scope.predicate(id: "s.id", date: "s.updated_at"))
             ORDER BY s.updated_at DESC
-            LIMIT ?
-        """
-
-        var stmt: OpaquePointer?
-        var results: [SessionMeta] = []
-
-        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
-            for (idx, value) in bindings {
-                sqlite3_bind_text(stmt, idx, (value as NSString).utf8String, -1, nil)
-            }
-            for (idx, value) in doubleBindings {
-                sqlite3_bind_double(stmt, idx, value)
-            }
-            sqlite3_bind_int(stmt, bindIndex, Int32(limit))
-
-            while sqlite3_step(stmt) == SQLITE_ROW {
-                let id = String(cString: sqlite3_column_text(stmt, 0))
-                let title = sqlite3_column_text(stmt, 1).map { String(cString: $0) }
-                let firstUserPartsJSON = sqlite3_column_text(stmt, 2).map { String(cString: $0) }
-                let source = sqlite3_column_text(stmt, 3).map { String(cString: $0) }
-                let createdAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4))
-                let updatedAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 5))
-                let msgCount = Int(sqlite3_column_int(stmt, 6))
-
-                let preview = firstUserPartsJSON.flatMap { extractTextFromPartsJSON($0) }
-                let previewTruncated = preview.map { String($0.prefix(60)) }
-
-                results.append(SessionMeta(
-                    id: id, title: title, preview: previewTruncated, source: source,
-                    startedAt: createdAt, lastActive: updatedAt, messageCount: msgCount
-                ))
-            }
+            """
+        let detailSQL = """
+            SELECT (SELECT parts_json FROM messages WHERE session_id = ?1 AND role = 'user'
+                    ORDER BY sort_order, created_at, id LIMIT 1),
+                   (SELECT COUNT(*) FROM messages WHERE session_id = ?1)
+            """
+        var sessions: OpaquePointer?
+        var messages: OpaquePointer?
+        var prompt: OpaquePointer?
+        var detail: OpaquePointer?
+        defer {
+            sqlite3_finalize(sessions)
+            sqlite3_finalize(messages)
+            sqlite3_finalize(prompt)
+            sqlite3_finalize(detail)
         }
-        sqlite3_finalize(stmt)
-        return results
+        guard sqlite3_prepare_v2(db, sql, -1, &sessions, nil) == SQLITE_OK,
+              sqlite3_prepare_v2(db, detailSQL, -1, &detail, nil) == SQLITE_OK else { return [] }
+        scope.bind(to: sessions, startingAt: 1)
+        // A large AND query still checks every term, without generating an
+        // unbounded OR expression for the optional candidate prefilter.
+        let patterns = terms.count <= SearchKeywords.maxTerms ? SearchKeywords.candidatePatterns(terms) : []
+        if !terms.isEmpty {
+            let messagesSQL = """
+                SELECT \(Self.searchColumns) FROM messages m
+                WHERE m.session_id = ?\(patterns.count + 1)
+                  AND \(SearchKeywords.anyLike("m.parts_json", termCount: patterns.count))
+                  AND \(SearchKeywords.visibleCandidateSQL(patternCount: patterns.count, includeTools: false))
+                """
+            guard sqlite3_prepare_v2(db, messagesSQL, -1, &messages, nil) == SQLITE_OK,
+                  sqlite3_prepare_v2(db, Self.priorPromptSQL, -1, &prompt, nil) == SQLITE_OK else { return [] }
+            bindSearchPatterns(patterns, to: messages)
+        }
+
+        sqlite3_progress_handler(db, 4_096, { _ in Task.isCancelled ? 1 : 0 }, nil)
+        defer { sqlite3_progress_handler(db, 0, nil, nil) }
+        let decoder = JSONDecoder()
+        var results: [SessionMeta] = []
+        while results.count < limit, !Task.isCancelled, sqlite3_step(sessions) == SQLITE_ROW {
+            let id = Self.colText(sessions, 0)
+            guard !id.isEmpty else { continue }
+            let title = Self.colTextOpt(sessions, 1)
+            var missing = terms.filter { title?.range(of: $0, options: .caseInsensitive) == nil }
+            if !missing.isEmpty {
+                defer { sqlite3_reset(messages) }
+                bindText(messages, index: Int32(patterns.count + 1), value: id)
+                while !missing.isEmpty, !Task.isCancelled, sqlite3_step(messages) == SQLITE_ROW {
+                    guard let text = Self.messageSearchText(row: messages, prompt: prompt, decoder: decoder) else { continue }
+                    missing.removeAll { text.range(of: $0, options: .caseInsensitive) != nil }
+                }
+                guard missing.isEmpty else { continue }
+            }
+
+            // Only read the first prompt and count messages for returned rows.
+            defer { sqlite3_reset(detail) }
+            bindText(detail, index: 1, value: id)
+            guard sqlite3_step(detail) == SQLITE_ROW else { continue }
+            let first = Self.decodeJSONColumn([ContentPart].self, from: detail, at: 0, using: decoder)
+            let preview = first.flatMap { previewText(from: $0) }.map { String($0.prefix(60)) }
+            results.append(SessionMeta(
+                id: id, title: title, preview: preview, source: Self.colTextOpt(sessions, 2),
+                startedAt: Date(timeIntervalSince1970: sqlite3_column_double(sessions, 3)),
+                lastActive: Date(timeIntervalSince1970: sqlite3_column_double(sessions, 4)),
+                messageCount: Int(sqlite3_column_int64(detail, 1))
+            ))
+        }
+        return Task.isCancelled ? [] : results
     }
 
     /// Search messages across sessions, returning up to `limit` matching messages with keyword-context snippets (max 600 chars each).
     func searchMessages(sessionIds: [String]? = nil, keywords: [String], limit: Int = 50, startDate: Date? = nil, endDate: Date? = nil) -> [(sessionId: String, sessionTitle: String?, messageId: String, role: String, createdAt: Date, snippet: String)] {
-        guard !keywords.isEmpty else { return [] }
-
-        var conditions: [String] = ["m.parts_json LIKE ?"]
-        var bindings: [(Int32, String)] = []
-        var doubleBindings: [(Int32, Double)] = []
-        var bindIndex: Int32 = 1
-
-        // First keyword for initial filter
-        bindings.append((bindIndex, "%\(keywords[0])%"))
-        bindIndex += 1
-
-        // Additional keyword conditions
-        for kw in keywords.dropFirst() {
-            conditions.append("m.parts_json LIKE ?")
-            bindings.append((bindIndex, "%\(kw)%"))
-            bindIndex += 1
-        }
-
-        if let ids = sessionIds, !ids.isEmpty {
-            let placeholders = ids.map { _ in "?" }.joined(separator: ",")
-            conditions.append("m.session_id IN (\(placeholders))")
-            for id in ids {
-                bindings.append((bindIndex, id))
-                bindIndex += 1
-            }
-        }
-
-        // Filter by date range
-        if let start = startDate {
-            conditions.append("m.created_at >= ?")
-            doubleBindings.append((bindIndex, start.timeIntervalSince1970))
-            bindIndex += 1
-        }
-        if let end = endDate {
-            conditions.append("m.created_at <= ?")
-            doubleBindings.append((bindIndex, end.timeIntervalSince1970))
-            bindIndex += 1
-        }
-
-        let whereClause = conditions.joined(separator: " AND ")
-        // [T-search-cli-title] LEFT JOIN sessions so each hit can report its
-        // owning session's title to psyche-sessions-cli — otherwise the CLI
-        // user sees only session_id values and can't tell which conversation
-        // a hit belongs to. LEFT JOIN (not INNER) so a stray message whose
-        // session row is missing still surfaces with sessionTitle=nil rather
-        // than vanishing from the result set.
+        let terms = keywords.filter { !$0.isEmpty }
+        guard limit > 0, !terms.isEmpty, !Task.isCancelled else { return [] }
+        let scope = SearchScope(ids: sessionIds ?? [], start: startDate, end: endDate)
+        // Any subset of the AND terms can narrow the scan. All of them are
+        // checked against decoded text before accepting a hit.
+        let patterns = SearchKeywords.candidatePatterns(Array(terms.prefix(SearchKeywords.maxTerms)))
+        let rawMatches = patterns.indices.map { "m.parts_json LIKE ?\($0 + 1) ESCAPE '\\'" }
+        let predicates = rawMatches + [scope.predicate(id: "m.session_id", date: "m.created_at")]
+        // Don't send entire transcripts and tool outputs into SQLite's
+        // sorter. Keep this read cursor open while loading matching rows.
         let sql = """
-            SELECT m.session_id, s.title, m.id, m.role, m.created_at, m.parts_json
-            FROM messages m
-            LEFT JOIN sessions s ON s.id = m.session_id
-            WHERE \(whereClause)
-            ORDER BY m.created_at DESC
-            LIMIT ?
-        """
-
-        var stmt: OpaquePointer?
-        var results: [(sessionId: String, sessionTitle: String?, messageId: String, role: String, createdAt: Date, snippet: String)] = []
-
-        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
-            for (idx, value) in bindings {
-                sqlite3_bind_text(stmt, idx, (value as NSString).utf8String, -1, nil)
-            }
-            for (idx, value) in doubleBindings {
-                sqlite3_bind_double(stmt, idx, value)
-            }
-            // Over-fetch to compensate for rows filtered out due to empty text extraction
-            sqlite3_bind_int(stmt, bindIndex, Int32(limit * 3))
-
-            while sqlite3_step(stmt) == SQLITE_ROW {
-                let sessionId = String(cString: sqlite3_column_text(stmt, 0))
-                let sessionTitle: String? = {
-                    guard sqlite3_column_type(stmt, 1) != SQLITE_NULL else { return nil }
-                    let s = String(cString: sqlite3_column_text(stmt, 1))
-                    return s.isEmpty ? nil : s
-                }()
-                let messageId = String(cString: sqlite3_column_text(stmt, 2))
-                let role = String(cString: sqlite3_column_text(stmt, 3))
-                let createdAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4))
-                let partsJSON = String(cString: sqlite3_column_text(stmt, 5))
-
-                let fullText = extractTextFromPartsJSON(partsJSON) ?? ""
-                // Skip messages where keyword matched in non-text parts (tool_use JSON, etc.)
-                guard !fullText.isEmpty else { continue }
-                let snippet = Self.keywordSnippet(from: fullText, keywords: keywords, maxLength: 600)
-                guard !snippet.isEmpty else { continue }
-
-                results.append((sessionId: sessionId, sessionTitle: sessionTitle, messageId: messageId, role: role, createdAt: createdAt, snippet: snippet))
-                if results.count >= limit { break }
-            }
+            SELECT m.rowid FROM messages m
+            WHERE \(predicates.joined(separator: " AND "))
+            ORDER BY m.created_at DESC, m.id DESC
+            """
+        let bodySQL = """
+            SELECT \(Self.searchColumns), s.title
+            FROM messages m LEFT JOIN sessions s ON s.id = m.session_id
+            WHERE m.rowid = ?\(patterns.count + 1)
+              AND \(SearchKeywords.visibleCandidateSQL(patternCount: patterns.count, includeTools: false))
+            """
+        var rows: OpaquePointer?
+        var body: OpaquePointer?
+        var prompt: OpaquePointer?
+        defer {
+            sqlite3_finalize(rows)
+            sqlite3_finalize(body)
+            sqlite3_finalize(prompt)
         }
-        sqlite3_finalize(stmt)
-        return results
+        guard sqlite3_prepare_v2(db, sql, -1, &rows, nil) == SQLITE_OK,
+              sqlite3_prepare_v2(db, bodySQL, -1, &body, nil) == SQLITE_OK,
+              sqlite3_prepare_v2(db, Self.priorPromptSQL, -1, &prompt, nil) == SQLITE_OK else { return [] }
+        bindSearchPatterns(patterns, to: rows)
+        bindSearchPatterns(patterns, to: body)
+        let next = Int32(patterns.count + 1)
+        scope.bind(to: rows, startingAt: next)
+        sqlite3_progress_handler(db, 4_096, { _ in Task.isCancelled ? 1 : 0 }, nil)
+        defer { sqlite3_progress_handler(db, 0, nil, nil) }
+        let decoder = JSONDecoder()
+        var results: [(sessionId: String, sessionTitle: String?, messageId: String, role: String, createdAt: Date, snippet: String)] = []
+        while results.count < limit, !Task.isCancelled, sqlite3_step(rows) == SQLITE_ROW {
+            defer { sqlite3_reset(body) }
+            guard sqlite3_bind_int64(body, next, sqlite3_column_int64(rows, 0)) == SQLITE_OK,
+                  sqlite3_step(body) == SQLITE_ROW,
+                  let id = Self.colTextOpt(body, 5), !id.isEmpty,
+                  let text = Self.messageSearchText(row: body, prompt: prompt, decoder: decoder),
+                  let snippet = Self.keywordSnippet(from: text, keywords: terms) else { continue }
+            let title = Self.colTextOpt(body, 6)
+            results.append((Self.colText(body, 2), title?.isEmpty == true ? nil : title, id, Self.colText(body, 1),
+                            Date(timeIntervalSince1970: sqlite3_column_double(body, 4)), snippet))
+        }
+        return Task.isCancelled ? [] : results
     }
 
-    /// Extract a snippet around the first keyword match, up to maxLength characters.
-    private static func keywordSnippet(from text: String, keywords: [String], maxLength: Int) -> String {
-        guard !text.isEmpty else { return "" }
-        let lower = text.lowercased()
-
-        // Find earliest keyword match position
-        var earliest = text.count
-        for kw in keywords {
-            if let range = lower.range(of: kw.lowercased()) {
-                let pos = text.distance(from: text.startIndex, to: range.lowerBound)
-                earliest = min(earliest, pos)
+    /// Keep indices on the original string. Lowercasing can change its
+    /// grapheme or byte count, making indices from a folded copy invalid.
+    private static func keywordSnippet(from text: String, keywords: [String]) -> String? {
+        var first = text.endIndex..<text.endIndex
+        var last = text.startIndex
+        for term in keywords {
+            guard let range = text.range(of: term, options: .caseInsensitive) else { return nil }
+            if range.lowerBound < first.lowerBound ||
+               (range.lowerBound == first.lowerBound && range.upperBound > first.upperBound) {
+                first = range
             }
+            last = max(last, range.upperBound)
         }
-
-        if earliest == text.count {
-            // No match found in extracted text, return head
-            return String(text.prefix(maxLength))
-        }
-
-        // Center snippet around the match
-        let halfWindow = maxLength / 2
-        let start = max(0, earliest - halfWindow)
-        let startIdx = text.index(text.startIndex, offsetBy: start)
-        let endIdx = text.index(startIdx, offsetBy: min(maxLength, text.distance(from: startIdx, to: text.endIndex)))
-        var snippet = String(text[startIdx..<endIdx])
-        if start > 0 { snippet = "…" + snippet }
-        if endIdx < text.endIndex { snippet += "…" }
-        return snippet
+        let limit = 600
+        guard let edge = text.index(text.startIndex, offsetBy: limit, limitedBy: text.endIndex),
+              edge < text.endIndex else { return text }
+        // Spread the context around all nearby hits. If they are too far
+        // apart, anchor on the first one. Never count the whole transcript.
+        let capacity = limit - 2  // leave room for both ellipses
+        let farthest = text.index(first.lowerBound, offsetBy: capacity, limitedBy: text.endIndex) ?? text.endIndex
+        let focusEnd = last <= farthest ? last : min(first.upperBound, farthest)
+        let lead = (capacity - text.distance(from: first.lowerBound, to: focusEnd)) / 2
+        let start = text.index(first.lowerBound, offsetBy: -lead, limitedBy: text.startIndex) ?? text.startIndex
+        let prefix = start == text.startIndex ? "" : "…"
+        let budget = limit - prefix.count
+        guard let end = text.index(start, offsetBy: budget, limitedBy: text.endIndex),
+              end < text.endIndex else { return prefix + text[start...] }
+        return prefix + text[start..<text.index(before: end)] + "…"
     }
 
     /// Load a page of messages for a session, ordered by sort_order ASC.
@@ -274,42 +269,33 @@ extension ChatStore {
         let sql = """
             SELECT id, role, created_at, parts_json
             FROM messages WHERE \(conditions.joined(separator: " AND "))
-            ORDER BY sort_order ASC, created_at ASC
+            ORDER BY sort_order ASC, created_at ASC, id ASC
             LIMIT ? OFFSET ?
         """
         var stmt: OpaquePointer?
         var results: [(messageId: String, role: String, createdAt: Date, text: String, truncated: Bool, toolUses: [ToolUse], toolResults: [ToolResult])] = []
 
         if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
-            sqlite3_bind_text(stmt, 1, (sessionId as NSString).utf8String, -1, nil)
+            bindText(stmt, index: 1, value: sessionId)
             for (idx, value) in doubleBindings {
                 sqlite3_bind_double(stmt, idx, value)
             }
-            sqlite3_bind_int(stmt, bindIndex, Int32(limit))
-            sqlite3_bind_int(stmt, bindIndex + 1, Int32(offset))
+            sqlite3_bind_int64(stmt, bindIndex, Int64(max(0, limit)))
+            sqlite3_bind_int64(stmt, bindIndex + 1, Int64(max(0, offset)))
 
-            while sqlite3_step(stmt) == SQLITE_ROW {
-                let messageId = String(cString: sqlite3_column_text(stmt, 0))
-                let role = String(cString: sqlite3_column_text(stmt, 1))
+            let decoder = JSONDecoder()
+            while !Task.isCancelled, sqlite3_step(stmt) == SQLITE_ROW {
+                // Decode the SQLite bytes once, even when the caller also
+                // needs the original input/output payloads for --tools.
+                guard let messageId = Self.colTextOpt(stmt, 0), !messageId.isEmpty,
+                      let parts = Self.decodeJSONColumn([ContentPart].self, from: stmt, at: 3, using: decoder),
+                      let fullText = fullMessageText(from: parts), !fullText.isEmpty else { continue }
+                let role = Self.colText(stmt, 1)
                 let createdAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 2))
-                let partsJSON = String(cString: sqlite3_column_text(stmt, 3))
-
-                // Must NOT go through
-                // extractTextFromPartsJSON — that's the session-LIST preview
-                // helper: it hard-caps at 100 chars, keeps only the FIRST text
-                // part, and strips markdown, so the CLI's documented 1000 /
-                // 50000 (--full) caps never applied and every exported message
-                // came out as a 100-char preview.
-                let fullText = extractFullTextFromPartsJSON(partsJSON) ?? ""
-                guard !fullText.isEmpty else { continue }
-                let truncated = fullText.count > maxChars
-                let text = truncated ? String(fullText.prefix(maxChars)) : fullText
-
+                let (text, truncated) = Self.cappedMessageText(fullText, maxChars: maxChars)
                 var toolUses: [ToolUse] = []
                 var toolResults: [ToolResult] = []
-                if includeTools,
-                   let data = partsJSON.data(using: .utf8),
-                   let parts = try? JSONDecoder().decode([ContentPart].self, from: data) {
+                if includeTools {
                     for part in parts {
                         switch part {
                         case .toolUse(let tu): toolUses.append(tu)
@@ -325,6 +311,14 @@ extension ChatStore {
         }
         sqlite3_finalize(stmt)
         return results
+    }
+
+    /// A large tool result only needs one walk through the requested
+    /// prefix. Counting the entire string would scan the discarded suffix.
+    static func cappedMessageText(_ text: String, maxChars: Int) -> (text: String, truncated: Bool) {
+        guard let cut = text.index(text.startIndex, offsetBy: max(0, maxChars), limitedBy: text.endIndex),
+              cut < text.endIndex else { return (text, false) }
+        return (String(text[..<cut]), true)
     }
 
     /// Get total message count for a session.
