@@ -56,14 +56,42 @@ final class PsycheFsRouter: @unchecked Sendable {
     /// borrow a guest path.
     private var knownBotIds: Set<String> = []
 
-    /// Host base paths captured once at init to avoid per-syscall URL allocations.
-    private let psycheBasePath: String
-    private let botsBasePath: String
+    /// F_GETPATH may resolve /var to /private/var. Build both spellings,
+    /// including the directory boundary, once instead of on every syscall.
+    private struct HostRoot {
+        let path: String
+        let prefix: String
+        let resolvedPrefix: String
 
-    private init() {
-        self.psycheBasePath = AIChatViewModel.psychePersistentBase.path
-        self.botsBasePath = BotDirectoryLayout.botsRootURL.path
+        init(_ path: String) {
+            self.path = path
+            prefix = path + "/"
+            resolvedPrefix = path.hasPrefix("/var/") ? "/private" + prefix : prefix
+        }
+
+        func components(in host: String, resolved: Bool) -> (id: String, bucket: Substring, tail: Substring)? {
+            let root = resolved ? resolvedPrefix : prefix
+            let start: String.Index
+            if host.utf8.starts(with: root.utf8) {
+                let end = host.utf8.index(host.startIndex, offsetBy: root.utf8.count)
+                guard let boundary = end.samePosition(in: host) else { return nil }
+                start = boundary
+            } else {
+                // APFS can present equivalent Unicode with a different byte count.
+                guard host.hasPrefix(root) else { return nil }
+                start = host.index(host.startIndex, offsetBy: root.count)
+            }
+            guard let slash = host[start...].firstIndex(of: "/") else { return nil }
+            let bucket = host.index(after: slash)
+            let end = host[bucket...].firstIndex(of: "/") ?? host.endIndex
+            return (String(host[start..<slash]), host[bucket..<end], host[end...])
+        }
     }
+
+    private let sessions = HostRoot(AIChatViewModel.psychePersistentBase.path)
+    private let bots = HostRoot(BotDirectoryLayout.botsRootURL.path)
+
+    private init() {}
 
     /// Allocate a stable fs_context token for `sid`. Repeated calls with the
     /// same sid return the same token, so workers can be respawned without
@@ -178,89 +206,47 @@ final class PsycheFsRouter: @unchecked Sendable {
             for bucket in buckets {
                 let prefix = bucket.linuxPrefix
                 guard guestPath.hasPrefix(prefix) else { continue }
-                let prefixEnd = guestPath.index(guestPath.startIndex, offsetBy: prefix.count)
+                let prefixEnd = guestPath.utf8.index(guestPath.startIndex, offsetBy: prefix.utf8.count)
                 if prefixEnd != guestPath.endIndex && guestPath[prefixEnd] != "/" {
                     continue
                 }
                 let tail = guestPath[prefixEnd...]
-                return "\(botsBasePath)/\(binding.botId)/\(bucket.hostSubdir)\(tail)"
+                return "\(bots.path)/\(binding.botId)/\(bucket.hostSubdir)\(tail)"
             }
         }
 
         for bucket in perSessionBuckets {
             let prefix = bucket.linuxPrefix
             guard guestPath.hasPrefix(prefix) else { continue }
-            let prefixEnd = guestPath.index(guestPath.startIndex, offsetBy: prefix.count)
+            let prefixEnd = guestPath.utf8.index(guestPath.startIndex, offsetBy: prefix.utf8.count)
             if prefixEnd != guestPath.endIndex && guestPath[prefixEnd] != "/" {
                 continue
             }
             let tail = guestPath[prefixEnd...]
-            return "\(psycheBasePath)/\(sid)/\(bucket.hostSubdir)\(tail)"
+            return "\(sessions.path)/\(sid)/\(bucket.hostSubdir)\(tail)"
         }
         return nil
     }
 
-    /// Reverse hook: given a host APFS path under <psycheBasePath>/<sid>/<bucket>,
-    /// return the canonical guest path /var/psyche/<bucket>/<tail>.
-    /// Returns nil if the path doesn't live under any per-session bucket
-    /// (caller falls back to the static bind_mount_resolve table).
+    /// Reverse a host path only for a registered Bot or a session for which
+    /// we issued a context. A sibling directory with the same prefix is unrelated.
     private func reverse(hostPath: String) -> String? {
-        // Per-Bot directories are checked first. F_GETPATH on iOS may resolve
-        // /var → /private/var; normalize that the same way as the legacy base.
-        var botsStripped = hostPath
-        if hostPath.hasPrefix("/private/var/") && botsBasePath.hasPrefix("/var/") {
-            botsStripped = String(hostPath.dropFirst("/private".count))
+        let resolved = hostPath.hasPrefix("/private/var/")
+        if let parts = bots.components(in: hostPath, resolved: resolved),
+           let bucket = Self.privateBotBuckets.first(where: { $0.hostSubdir == parts.bucket }) {
+            // Every entry has already passed BotDirectoryLayout.isValidBotId
+            // in registerBotBinding. Look it up once, without touching disk.
+            lock.lock()
+            let known = knownBotIds.contains(parts.id)
+            lock.unlock()
+            if known { return bucket.linuxPrefix + parts.tail }
         }
-        if botsStripped.hasPrefix(botsBasePath + "/") {
-            let rest = botsStripped.dropFirst(botsBasePath.count + 1)  // "<botId>/<bucket>[/tail]"
-            let parts = rest.split(separator: "/", maxSplits: 2, omittingEmptySubsequences: false)
-            if parts.count >= 2 {
-                let botId = String(parts[0])
-                let bucketName = String(parts[1])
-                lock.lock()
-                let known = knownBotIds.contains(botId)
-                lock.unlock()
-                if known, BotDirectoryLayout.isValidBotId(botId) {
-                    let linuxPrefix: String?
-                    switch bucketName {
-                    case "workspace":       linuxPrefix = AIChatViewModel.psycheWorkspaceLinuxDir
-                    case "memory":          linuxPrefix = AIChatViewModel.psycheMemoryLinuxDir
-                    case "browser":         linuxPrefix = AIChatViewModel.psycheBrowserLinuxDir
-                    case "private_shared":  linuxPrefix = AIChatViewModel.psycheSharedLinuxDir
-                    default:                linuxPrefix = nil
-                    }
-                    if let linuxPrefix {
-                        let tail = parts.count == 3 ? "/" + parts[2] : ""
-                        return linuxPrefix + tail
-                    }
-                }
-            }
-        }
-
-        // F_GETPATH on iOS may resolve /var → /private/var; normalize that
-        // so a single prefix compare suffices.
-        var stripped = hostPath
-        if hostPath.hasPrefix("/private/var/") && psycheBasePath.hasPrefix("/var/") {
-            stripped = String(hostPath.dropFirst("/private".count))
-        }
-        guard stripped.hasPrefix(psycheBasePath + "/") else { return nil }
-        let rest = stripped.dropFirst(psycheBasePath.count + 1)  // "<sid>/<bucket>[/tail]"
-        // Split into sid / bucket / tail
-        let parts = rest.split(separator: "/", maxSplits: 2, omittingEmptySubsequences: false)
-        guard parts.count >= 2 else { return nil }
-        let sidPart = String(parts[0])
-        let bucketName = String(parts[1])
-        // Only translate sids we've actually issued a context for. Without this
-        // guard, any path that happens to live under <basePath>/<X>/<known-bucket>/
-        // would be reverse-translated even when <X> is a stale or unrelated
-        // directory — harmless today but masks the cause of bugs.
+        guard let parts = sessions.components(in: hostPath, resolved: resolved),
+              let bucket = perSessionBuckets.first(where: { $0.hostSubdir == parts.bucket }) else { return nil }
         lock.lock()
-        let known = sidToContext[sidPart] != nil
+        let known = sidToContext[parts.id] != nil
         lock.unlock()
         guard known else { return nil }
-        guard let bucket = perSessionBuckets.first(where: { $0.hostSubdir == bucketName })
-        else { return nil }
-        let tail = parts.count == 3 ? "/" + parts[2] : ""
-        return bucket.linuxPrefix + tail
+        return bucket.linuxPrefix + parts.tail
     }
 }

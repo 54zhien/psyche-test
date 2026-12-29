@@ -63,6 +63,27 @@ enum ISHBotBench {
         precondition(kernel.forward("/var/psyche/memory/doc", 0) == nil)
         precondition(kernel.reverse("\(bots)/unknown/workspace/doc") == nil)
         precondition(kernel.reverse("\(sessions)/unknown/workspace/doc") == nil)
+        // Prefix collisions, APFS aliases, rebinding and Unicode path
+        // components must work identically outside the timing loop.
+        let unicode = "cafe\u{301}-文档"
+        let context = router.context(for: unicode)
+        let guest = "/var/psyche/workspace/"
+        let root = "\(sessions)/\(unicode)/workspace"
+        precondition(kernel.forward(guest, context) == root + "/")
+        precondition(kernel.reverse(root) == "/var/psyche/workspace")
+        precondition(kernel.reverse("/private" + root + "/报告/🧑🏽‍💻") == guest + "报告/🧑🏽‍💻")
+        precondition(kernel.reverse("\(sessions)2/\(unicode)/workspace/doc") == nil)
+        precondition(kernel.reverse(root + "-other/doc") == nil)
+        precondition(kernel.reverse("\(sessions)/\(unicode)/memory") == nil)
+        precondition(kernel.reverse("\(bots)/fixture-bot/attachments") == nil)
+        precondition(kernel.forward("/var/psyche/shared", context) == nil)
+        router.registerBotBinding(sessionId: unicode, botId: "second", isPrivate: true)
+        precondition(kernel.forward("/var/psyche/shared", context) == "\(bots)/second/private_shared")
+        router.registerBotBinding(sessionId: unicode, botId: "second", isPrivate: false)
+        precondition(kernel.forward("/var/psyche/shared", context) == nil)
+        precondition(kernel.forward(guest, context) == "\(bots)/second/workspace/")
+        router.registerBotBinding(sessionId: unicode, botId: nil, isPrivate: false)
+        precondition(kernel.forward(guest, context) == root + "/")
         measure("fs.forward", "\(paths.count)paths") {
             String(paths.reduce(0) { $0 + kernel.forward($1.1, $1.0)!.utf8.count })
         }
