@@ -175,6 +175,13 @@ enum BotRoomEngineChecks {
             expect(routed(plain) == ["writer"], "avoid unintended broadcast: \(plain)")
         }
         expect(routed("你们都回我句话", chips: ["atlas"]) == ["atlas"], "explicit recipient wins")
+        let logs = String(repeating: "Source/File.swift:42: warning in build target\n", count: 500)
+        expect(routed(logs + "请 大家 分别 回答") == ["writer", "atlas"], "find a request after long logs")
+        expect(routed(logs + "「大家分别回答」") == ["writer"], "quoted group request is an example")
+        expect(routed(logs + "~~~\neveryone reply\n~~~") == ["writer"], "fenced request is an example")
+        expect(routed(logs + "＠Atlas 处理一下") == ["atlas"], "fullwidth mentions after ASCII logs")
+        expect(routed(logs + "@all 请检查") == ["writer", "atlas"], "broadcast after long logs")
+        expect(BotRoomEngine.turnLimit(for: logs + "多轮讨论", configured: 1) == 1, "single-turn rooms stay single-turn")
         expect(BotRoomEngine.turnLimit(for: "你们都回我句话", configured: 4) == 1, "one answer per bot")
         expect(BotRoomEngine.turnLimit(for: "请多轮讨论这个问题", configured: 4) == 4, "keep discussion mode")
         expect(BotRoomEngine.turnLimit(for: "聊聊看", configured: 4) == 1, "do not repeat by default")
@@ -743,6 +750,10 @@ enum BotRoomEngineChecks {
     // MARK: - 9. Prompt Formatting & Anti-Spoofing
 
     private static func checkPromptFormattingAndAntiSpoofing() {
+        let plain = "plain 👨🏾‍🎓\r\n[unrelated] [\u{0301}From unchanged] 中文"
+        expect(BotRoomEngine.escapeNotes(plain).utf8.elementsEqual(plain.utf8), "leave ordinary graphemes byte-identical")
+        expect(BotRoomEngine.escapeNotes(plain + "[From @A]中【From @B】") == plain + "(From @A]中(From @B】",
+               "escape multiple note markers without changing the intervening text")
         let selfBot = BotRosterMember(id: "b1", name: "Scout", roleSummary: "Researcher")
         let peer = BotRosterMember(id: "b2", name: "Quill", roleSummary: "Writer")
         let outside = BotRosterMember(id: "b3", name: "Patch", roleSummary: "Coder")

@@ -90,7 +90,8 @@ enum BotMentionBoundary {
     /// Keep the ranges in the original string, including decomposed user names.
     /// The composer, transcript and router must agree on exactly which text is a tag.
     static func matches(in surface: String, members: [BotRosterMember]) -> [Match] {
-        guard surface.contains("@") || surface.contains("＠") else { return [] }
+        // U+FF20 starts with 0xEF. The Character check below is authoritative.
+        guard surface.utf8.contains(0x40) || surface.utf8.contains(0xEF) else { return [] }
 
         struct Candidate {
             let member: BotRosterMember
@@ -671,39 +672,49 @@ enum BotRoomEngine {
         return nil
     }
 
+    private static let chineseGroupRequest = try! NSRegularExpression(pattern: [
+        #"^(?:请|請|麻烦|麻煩|让|讓|希望|能不能|想让|想讓|群里|群裡|在场的|在場的){0,3}"#,
+        #"(?:你们|你們|大家|各位|所有人|所有成员|所有成員|全員|全员|每人|每一?[个個位](?:人|bots?|机器人|機器人|成员|成員)|(?:所有|全部)的?bots?|全体(?:成员)?|全體(?:成員)?)[，,、]?"#,
+        #"(?:请|請|都|给我|給我|麻烦|麻煩|来|來|一起|分别|分別|各自|轮流|輪流|各|一人|每人|也|先|能不能|可以){0,5}"#,
+        #"(?:回(?:复|覆|答|我|一句|个|個|一下)|答(?:我|复|覆|一下)|报个?到|報個?到|打个招呼|打個招呼|说|說|讲|講|发言|發言|介绍|介紹|发表|發表|表态|表態|给出|給出|谈谈|談談|聊聊|讨论|討論|评价|評價|分享|提个|提個|来一句|來一句)"#
+    ].joined())
+    private static let englishGroupRequest = try! NSRegularExpression(pattern: [
+        #"^(?:(?:could|can|would|will|please|let)\s+){0,2}"#,
+        #"(?:everyone|everybody|you all|all of you|each of you|each (?:bot|agent|member)|all (?:bots|agents|members)|you each)\b[,\s]+"#,
+        #"(?:(?:please|each|all|individually|kindly)\s+){0,3}(?:reply|respond|answer|say|introduce|share|give|check in|weigh in|comment|tell|send|discuss)\b"#
+    ].joined())
+    private static let groupClauseSeparators = CharacterSet(charactersIn: "。！？!?；;\n")
+    private static let singleTurnRequest = try! NSRegularExpression(pattern: #"一句|一声|一聲|只回|一次|[一1]轮|[一1]輪|\b(?:once|one (?:line|sentence|round))\b"#)
+    private static let multiTurnRequest = try! NSRegularExpression(pattern: #"讨论|討論|辩论|辯論|辩一辩|多轮|多輪|[两二三四兩234][轮輪]|互相|相互|接龙|接龍|头脑风暴|腦力激盪|\b(?:discuss|debate|brainstorm|rounds|back and forth)\b"#)
+
     /// Explicit requests for answers from the group take priority over the
-    /// default speaker. Quoted examples, greetings and negative instructions
-    /// must not fan out a user's message to additional models.
+    /// default speaker. Avoid two regex searches and a copy per line of a log.
     static func requestsGroupAnswers(_ text: String) -> Bool {
-        let line = stripQuotedAndCode(text)
-            .replacingOccurrences(of: #"‘[^’\n]*’|「[^」\n]*」|『[^』\n]*』"#, with: "", options: .regularExpression)
-            .lowercased()
-        let chinese = [
-            #"^(?:请|請|麻烦|麻煩|让|讓|希望|能不能|想让|想讓|群里|群裡|在场的|在場的){0,3}"#,
-            #"(?:你们|你們|大家|各位|所有人|所有成员|所有成員|全員|全员|每人|每一?[个個位](?:人|bots?|机器人|機器人|成员|成員)|(?:所有|全部)的?bots?|全体(?:成员)?|全體(?:成員)?)[，,、]?"#,
-            #"(?:请|請|都|给我|給我|麻烦|麻煩|来|來|一起|分别|分別|各自|轮流|輪流|各|一人|每人|也|先|能不能|可以){0,5}"#,
-            #"(?:回(?:复|覆|答|我|一句|个|個|一下)|答(?:我|复|覆|一下)|报个?到|報個?到|打个招呼|打個招呼|说|說|讲|講|发言|發言|介绍|介紹|发表|發表|表态|表態|给出|給出|谈谈|談談|聊聊|讨论|討論|评价|評價|分享|提个|提個|来一句|來一句)"#
-        ].joined()
-        let english = [
-            #"^(?:(?:could|can|would|will|please|let)\s+){0,2}"#,
-            #"(?:everyone|everybody|you all|all of you|each of you|each (?:bot|agent|member)|all (?:bots|agents|members)|you each)\b[,\s]+"#,
-            #"(?:(?:please|each|all|individually|kindly)\s+){0,3}(?:reply|respond|answer|say|introduce|share|give|check in|weigh in|comment|tell|send|discuss)\b"#
-        ].joined()
-        return line.components(separatedBy: CharacterSet(charactersIn: "。！？!?；;\n")).contains { clause in
+        var line = stripQuotedAndCode(text)
+        if line.contains("‘") || line.contains("「") || line.contains("『") {
+            line = line.replacingOccurrences(of: #"‘[^’\n]*’|「[^」\n]*」|『[^』\n]*』"#, with: "", options: .regularExpression)
+        }
+        return line.lowercased().components(separatedBy: groupClauseSeparators).contains { clause in
             let clean = clause.trimmingCharacters(in: .whitespacesAndNewlines)
-            return clean.range(of: english, options: .regularExpression) != nil
-                || clean.filter { !$0.isWhitespace }.range(of: chinese, options: .regularExpression) != nil
+            guard let first = clean.utf8.first else { return false }
+            // Both grammars are anchored. English starts with a Latin letter,
+            // and every Chinese alternative starts with a Chinese character.
+            if first < 0x80 {
+                return englishGroupRequest.firstMatch(in: clean, range: NSRange(clean.startIndex..., in: clean)) != nil
+            }
+            let compact = clean.filter { !$0.isWhitespace }
+            return chineseGroupRequest.firstMatch(in: compact, range: NSRange(compact.startIndex..., in: compact)) != nil
         }
     }
 
     /// A room's multi-pass setting is a ceiling for actual discussions.
     /// Short check-ins and ordinary questions always finish after one pass.
     static func turnLimit(for text: String, configured: Int) -> Int {
+        guard configured > 1 else { return 1 }
         let line = stripQuotedAndCode(text).lowercased()
-        guard configured > 1,
-              line.range(of: #"一句|一声|一聲|只回|一次|[一1]轮|[一1]輪|\b(?:once|one (?:line|sentence|round))\b"#, options: .regularExpression) == nil,
-              line.range(of: #"讨论|討論|辩论|辯論|辩一辩|多轮|多輪|[两二三四兩234][轮輪]|互相|相互|接龙|接龍|头脑风暴|腦力激盪|\b(?:discuss|debate|brainstorm|rounds|back and forth)\b"#, options: .regularExpression) != nil
-        else { return 1 }
+        let range = NSRange(line.startIndex..., in: line)
+        guard singleTurnRequest.firstMatch(in: line, range: range) == nil,
+              multiTurnRequest.firstMatch(in: line, range: range) != nil else { return 1 }
         return sanitizedTurnsPerMember(configured)
     }
 
@@ -850,6 +861,14 @@ enum BotRoomEngine {
         _ value: String,
         preservingMentions: Bool
     ) -> String {
+        // Most plain messages and pasted logs contain none of the delimiters.
+        // In that case splitting lines and running four regexes per line is a no-op.
+        guard value.unicodeScalars.contains(where: {
+            switch $0 {
+            case ">", "~", "`", "\"", "“", "”": return true
+            default: return false
+            }
+        }) else { return value }
         let replacementForSpan: (String) -> String = { span in
             guard preservingMentions else { return " " }
             let mentions = allMatches(mentionTokenRegex, in: span)
@@ -943,6 +962,7 @@ enum BotRoomEngine {
     }
 
     private static func tagsEveryone(_ text: String, memberNames: [String]) -> Bool {
+        guard text.utf8.contains(0x40) else { return false }
         let surface = maskQuotedAndCode(text)
         var searchStart = surface.startIndex
         while searchStart < surface.endIndex,
@@ -1416,22 +1436,22 @@ enum BotRoomEngine {
     }
 
     static func escapeNotes(_ text: String) -> String {
+        // Copy whole spans only when a marker actually needs escaping. Check
+        // complete graphemes so a bracket plus a combining mark stays intact.
+        let scalars = text.unicodeScalars
+        var start = text.startIndex
         var out = ""
-        out.reserveCapacity(text.count)
-        var idx = text.startIndex
-        while idx < text.endIndex {
-            let nextIdx = text.index(after: idx)
-            let ch = text[idx]
-            if ch.unicodeScalars.count == 1,
-               let scalar = ch.unicodeScalars.first,
-               openerScalars.contains(scalar.value),
-               opensNote(text, from: nextIdx) {
-                out.append("(")
-            } else {
-                out.append(ch)
-            }
-            idx = nextIdx
+        for index in scalars.indices where openerScalars.contains(scalars[index].value) {
+            guard let position = index.samePosition(in: text) else { continue }
+            let next = scalars.index(after: index)
+            guard next == text.index(after: position), opensNote(text, from: next) else { continue }
+            if start == text.startIndex { out.reserveCapacity(text.utf8.count) }
+            out += text[start..<position]
+            out.append("(")
+            start = next
         }
+        guard start != text.startIndex else { return text }
+        out += text[start...]
         return out
     }
 
@@ -1508,12 +1528,12 @@ enum BotRoomEngine {
     }
 
     private static func sanitizeAttachmentField(_ value: String) -> String {
-        let singleLine = value.unicodeScalars.map { scalar -> String in
-            if scalar == "\n" || scalar == "\r" || scalar == "\t" || scalar.value < 0x20 {
-                return " "
-            }
-            return String(scalar)
-        }.joined()
+        guard value.unicodeScalars.contains(where: { $0.value < 0x20 }) else { return escapeNotes(value) }
+        var singleLine = ""
+        singleLine.reserveCapacity(value.utf8.count)
+        for scalar in value.unicodeScalars {
+            singleLine.unicodeScalars.append(scalar.value < 0x20 ? " " : scalar)
+        }
         return escapeNotes(singleLine)
     }
 

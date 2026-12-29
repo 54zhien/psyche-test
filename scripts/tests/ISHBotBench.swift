@@ -145,6 +145,19 @@ enum ISHBotBench {
                 precondition(result == "No earlier result in this conversation contains all of: unit missing_symbol.")
             }
         }
+        for (name, query) in [("recall.plainMiss", "missingterm"), ("recall.cjkMiss", "缺失的依赖")] {
+            let result = measure(name, "\(size)B") {
+                BotRecallTool.recall(messages: messages, arguments: ["words": query])
+            }
+            precondition(result == "No earlier result in this conversation contains all of: \(query).")
+        }
+        let long = String(repeating: "Unit compiled. 编译成功✅\n", count: 100_000)
+        let saved: [BotRecallMessage] = [.tool(callId: "long", name: "shell_execute", content: long)]
+        let lookup = measure("recall.byId", "\(long.utf8.count)B") {
+            BotRecallTool.recall(messages: saved, callId: "long")
+        }
+        precondition(lookup.hasSuffix(BotRecallTool.cutSuffix))
+        precondition(lookup.utf16.count == BotRecallTool.maxCharacters + BotRecallTool.cutSuffix.utf16.count)
     }
 
     static func room() {

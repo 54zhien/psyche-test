@@ -344,7 +344,7 @@ final class BotRoomEngineTests: XCTestCase {
         let clock = LockedTestBox<TimeInterval>(1_000)
         let tracker = BotRoomContextTracker(idleSec: 600, now: { clock.get() })
 
-        tracker.dispatched(threadId: "room", botId: "b1", engineId: "claude")
+        XCTAssertNil(tracker.dispatch(threadId: "room", botId: "b1", settings: nil))
         tracker.record(threadId: "room", botId: "b1", tokens: 184_000, window: 200_000)
         XCTAssertEqual(
             tracker.takeReset(threadId: "room", botId: "b1", settings: nil),
@@ -357,11 +357,18 @@ final class BotRoomEngineTests: XCTestCase {
         let dispatchResult = tracker.dispatch(
             threadId: "room",
             botId: "b1",
-            engineId: "claude",
             settings: BotRoomContextSettings(autoCompact: false)
         )
-        XCTAssertEqual(dispatchResult.reset, BotRoomReset(reason: .requested, percent: 25))
-        XCTAssertFalse(dispatchResult.displaced)
+        XCTAssertEqual(dispatchResult, BotRoomReset(reason: .requested, percent: 25))
+        XCTAssertNil(tracker.forThread("room"))
+
+        // With per-member sessions off, another speaker displaces the
+        // previous reading, but dispatching the same speaker keeps it warm.
+        tracker.record(threadId: "room", botId: "b1", tokens: 20_000, window: 200_000)
+        XCTAssertNil(tracker.dispatch(threadId: "room", botId: "b1", settings: nil))
+        XCTAssertEqual(tracker.forThread("room")?["b1"]?.tokens, 20_000)
+        XCTAssertNil(tracker.dispatch(threadId: "room", botId: "b2", settings: nil))
+        XCTAssertNil(tracker.forThread("room"))
 
         tracker.record(threadId: "room", botId: "b1", tokens: 20_000, window: 200_000)
         clock.set(1_600)
