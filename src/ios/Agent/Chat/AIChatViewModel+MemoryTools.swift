@@ -196,7 +196,7 @@ extension AIChatViewModel {
 
         // Register in meta.db for iSH visibility
         let linuxPath = "\(Self.psycheMemoryLinuxDir)/\(fileName)"
-        ensureFakefsMetadata(for: linuxPath, isDirectory: false)
+        RootfsManager.shared.ensureFakefsMetadata(for: linuxPath, isDirectory: false)
 
         // Enqueue for iCloud v2 sync. Reuse fileName's stem (no second
         // Date() call) so the dateKey matches what was actually written

@@ -6,7 +6,8 @@
 //
 // Pure logic (the path mapping the restore uses to find the skill dirs it
 // touched, and the linux-path derivation) is copied and exercised; the rest
-// are source greps for the wiring, since meta.db needs the device rootfs.
+// are source greps for the wiring. The shared metadata writer is exercised
+// against a temporary meta.db by scripts/ios-unit-tests/FakeFSMetadataTests.sh.
 //
 // Standalone (`swift SkillBackupFakefsTests.swift`) like its neighbours:
 // deps/libs/libish_emu.a is device-only arm64, so the app cannot link for a
@@ -72,8 +73,10 @@ check("coordinator exposes the recursive registrar (not private)",
 check("performMount now uses it (no duplicated walk)",
       coord.contains("let registered = registerFakefsMetadataRecursively(for: persistDir, linuxPrefix: linuxDir)")
         && coord.components(separatedBy: "fm.enumerator(at: persistDir").count == 1)
-check("registrar batches through batchEnsureFakefsMetadata",
-      coord.contains("        batchEnsureFakefsMetadata(metaEntries)\n        return metaEntries.count"))
+check("registrar uses the shared tree writer, skipping hidden files and preserving guest modes",
+      coord.contains("RootfsManager.shared.fakeFSMetadata.registerTree(")
+      && coord.contains("at: hostDir, linuxPrefix: linuxPrefix, skippingHidden: true, updatingModes: false")
+      && coord.contains("return report.checked"))
 
 check("importSkills registers after restoreFileTree, gated on files written",
       importer.contains("if files.written > 0 {\n            let restoredSkillIds"))
@@ -87,7 +90,7 @@ check("Shared Files keeps its no-meta.db policy",
       importer.contains("// Per §3.2 no meta.db write is needed"))
 
 check("writeSkillFile registers the non-SKILL.md path",
-      store.contains("let linuxPath = \"/var/psyche/skills/\\(skillId)/\\(relativePath)\"\n            ensureParentDirsInMetaDB(for: linuxPath)\n            ensureFakefsMetadata(for: linuxPath, isDirectory: false)\n\n            // Update skill's updatedAt"))
+      store.contains("let linuxPath = \"/var/psyche/skills/\\(skillId)/\\(relativePath)\"\n            RootfsManager.shared.ensureFakefsMetadata(for: linuxPath, isDirectory: false)"))
 check("writeSkillFile still routes SKILL.md through updateSkillContent",
       store.contains("if relativePath == \"SKILL.md\" {\n            try updateSkillContent(skillId, newContent: content)"))
 

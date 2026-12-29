@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 import os.log
 
 private let logger = AppLogger(category: "ISHCoordinator")
@@ -559,8 +558,7 @@ actor ISHExecutionCoordinator {
         logger.info("MOUNT-DIAG performMount-entry sid=\(sid) booted=\(booted) snapshotCount=\(extSnap.count) staticInit=\(self.staticMountsInitialized.count)")
 
         // Ensure parent dirs exist in meta.db
-        ensureParentDirsInMetaDB(for: "\(AIChatViewModel.psycheLinuxBaseDir)/placeholder")
-        ensureFakefsMetadata(for: AIChatViewModel.psycheLinuxBaseDir, isDirectory: true)
+        RootfsManager.shared.ensureFakefsMetadata(for: AIChatViewModel.psycheLinuxBaseDir, isDirectory: true)
 
         // Only the global (cross-session) directories are bind-mounted here.
         // The per-session buckets (offloads/attachments/workspace/browser) are
@@ -932,8 +930,7 @@ actor ISHExecutionCoordinator {
 
         // Ensure the parent /var/psyche/mounts dir exists in meta.db so fakefs
         // can list it.
-        ensureParentDirsInMetaDB(for: "\(AIChatViewModel.psycheMountsLinuxDir)/placeholder")
-        ensureFakefsMetadata(for: AIChatViewModel.psycheMountsLinuxDir, isDirectory: true)
+        RootfsManager.shared.ensureFakefsMetadata(for: AIChatViewModel.psycheMountsLinuxDir, isDirectory: true)
 
         for (idx, entry) in snapshot.enumerated() {
             logger.info("MOUNT external [\(idx)] \(entry.linuxDir) -> \(entry.hostPath) (ro=\(entry.readOnly))")
@@ -973,7 +970,7 @@ actor ISHExecutionCoordinator {
             // NOT enumerate + register every file recursively: external vaults
             // can be huge, and fakefs auto-creates inodes on demand via
             // bind_mount_ensure_inode() when the shell actually touches a path.
-            ensureFakefsMetadata(for: entry.linuxDir, isDirectory: true)
+            RootfsManager.shared.ensureFakefsMetadata(for: entry.linuxDir, isDirectory: true, includingParents: false)
 
             // [MOUNT-DIAG] Post-bind verification: try to list one host-path
             // entry. If this comes back empty/fails after a successful stat
@@ -989,7 +986,7 @@ actor ISHExecutionCoordinator {
         logger.info("MOUNT external: bind-mounted \(snapshot.count) external folder(s)")
     }
 
-    // MARK: - Fakefs Metadata (inline copies for coordinator use)
+    // MARK: - Host paths and fakefs metadata
 
     private func resolveHostPath(_ linuxPath: String) -> URL? {
         guard linuxPath.hasPrefix("/"), !linuxPath.contains("..") else { return nil }
@@ -1000,163 +997,19 @@ actor ISHExecutionCoordinator {
         return RootfsManager.shared.dataPath.appendingPathComponent(relative)
     }
 
-    private static let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-
-    private func bindPathBlob(_ stmt: OpaquePointer, index: Int32, path: String) {
-        let utf8 = Array(path.utf8)
-        sqlite3_bind_blob(stmt, index, utf8, Int32(utf8.count), Self.SQLITE_TRANSIENT)
-    }
-
-    private func ensureFakefsMetadata(for linuxPath: String, isDirectory: Bool) {
-        let metaDBPath = RootfsManager.shared.rootfsPath.appendingPathComponent("meta.db").path
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(metaDBPath, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
-              let db else { return }
-        defer { sqlite3_close(db) }
-
-        var checkStmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT inode FROM paths WHERE path = ?", -1, &checkStmt, nil) == SQLITE_OK,
-              let checkStmt else { return }
-        defer { sqlite3_finalize(checkStmt) }
-
-        bindPathBlob(checkStmt, index: 1, path: linuxPath)
-
-        if sqlite3_step(checkStmt) == SQLITE_ROW {
-            return
-        }
-
-        let mode: UInt32 = isDirectory ? 0o040755 : 0o100644
-        var statBytes: [UInt8] = Array(repeating: 0, count: 16)
-        let leMode = mode.littleEndian
-        withUnsafeBytes(of: leMode) { src in
-            for i in 0..<4 { statBytes[i] = src[i] }
-        }
-
-        var insertStatStmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "INSERT INTO stats (stat) VALUES (?)", -1, &insertStatStmt, nil) == SQLITE_OK,
-              let insertStatStmt else { return }
-        defer { sqlite3_finalize(insertStatStmt) }
-
-        sqlite3_bind_blob(insertStatStmt, 1, statBytes, Int32(statBytes.count), Self.SQLITE_TRANSIENT)
-        guard sqlite3_step(insertStatStmt) == SQLITE_DONE else { return }
-
-        var insertPathStmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO paths (path, inode) VALUES (?, last_insert_rowid())", -1, &insertPathStmt, nil) == SQLITE_OK,
-              let insertPathStmt else { return }
-        defer { sqlite3_finalize(insertPathStmt) }
-
-        bindPathBlob(insertPathStmt, index: 1, path: linuxPath)
-        sqlite3_step(insertPathStmt)
-    }
-
-    private func ensureParentDirsInMetaDB(for linuxPath: String) {
-        var current = (linuxPath as NSString).deletingLastPathComponent
-        var dirs: [String] = []
-        while current != "/" && !current.isEmpty {
-            dirs.append(current)
-            current = (current as NSString).deletingLastPathComponent
-        }
-        for dir in dirs.reversed() {
-            ensureFakefsMetadata(for: dir, isDirectory: true)
-        }
-    }
-
-    // MARK: - Batch Fakefs Metadata
-
-    /// [T-ios-skill-backup-fakefs] Register `hostDir` itself and everything
-    /// under it (recursively, hidden files skipped) in meta.db as
-    /// `linuxPrefix[/relative]`, in one batched transaction. Returns the
-    /// number of entries handed to the batch (existing rows are skipped
-    /// inside it, so calling this twice is harmless).
-    ///
-    /// Extracted from performMount so that paths which write files into a
-    /// bind-mounted host directory OUTSIDE the mount pass — backup restore of
-    /// a skill's bundled scripts, for instance — can make them visible to the
-    /// guest immediately instead of after the next cold start's mount walk.
+    /// Mount and skill restore share a bounded walk. Preserve all guest
+    /// modes, skip hidden files and count checked entries, including the root.
     @discardableResult
     func registerFakefsMetadataRecursively(for hostDir: URL, linuxPrefix: String) -> Int {
-        let fm = FileManager.default
-        var metaEntries: [(path: String, isDirectory: Bool)] = [(linuxPrefix, true)]
-        if let enumerator = fm.enumerator(at: hostDir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
-            while let itemURL = enumerator.nextObject() as? URL {
-                let relativePath = itemURL.path.dropFirst(hostDir.path.count + 1) // strip prefix + "/"
-                let linuxFilePath = "\(linuxPrefix)/\(relativePath)"
-                let isDir = (try? itemURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                metaEntries.append((linuxFilePath, isDir))
-            }
+        do {
+            let report = try RootfsManager.shared.fakeFSMetadata.registerTree(
+                at: hostDir, linuxPrefix: linuxPrefix, skippingHidden: true, updatingModes: false
+            )
+            logger.info("MOUNT metadata: \(report.checked) checked, \(report.inserted) inserted")
+            return report.checked
+        } catch {
+            logger.warning("MOUNT metadata registration failed: \(error)")
+            return 0
         }
-        batchEnsureFakefsMetadata(metaEntries)
-        return metaEntries.count
-    }
-
-    /// Register multiple paths in meta.db within a single SQLite connection and transaction.
-    /// Much faster than calling `ensureFakefsMetadata` per-file for large directories.
-    private func batchEnsureFakefsMetadata(_ entries: [(path: String, isDirectory: Bool)]) {
-        guard !entries.isEmpty else { return }
-
-        let metaDBPath = RootfsManager.shared.rootfsPath.appendingPathComponent("meta.db").path
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(metaDBPath, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
-              let db else { return }
-        defer { sqlite3_close(db) }
-
-        // Prepare reusable statements
-        var checkStmt: OpaquePointer?
-        var insertStatStmt: OpaquePointer?
-        var insertPathStmt: OpaquePointer?
-
-        guard sqlite3_prepare_v2(db, "SELECT inode FROM paths WHERE path = ?", -1, &checkStmt, nil) == SQLITE_OK,
-              let checkStmt else { return }
-        defer { sqlite3_finalize(checkStmt) }
-
-        guard sqlite3_prepare_v2(db, "INSERT INTO stats (stat) VALUES (?)", -1, &insertStatStmt, nil) == SQLITE_OK,
-              let insertStatStmt else { return }
-        defer { sqlite3_finalize(insertStatStmt) }
-
-        guard sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO paths (path, inode) VALUES (?, last_insert_rowid())", -1, &insertPathStmt, nil) == SQLITE_OK,
-              let insertPathStmt else { return }
-        defer { sqlite3_finalize(insertPathStmt) }
-
-        // Pre-compute stat blobs for file and directory
-        func makeStatBlob(mode: UInt32) -> [UInt8] {
-            var bytes: [UInt8] = Array(repeating: 0, count: 16)
-            let le = mode.littleEndian
-            withUnsafeBytes(of: le) { src in
-                for i in 0..<4 { bytes[i] = src[i] }
-            }
-            return bytes
-        }
-        let dirStatBlob = makeStatBlob(mode: 0o040755)
-        let fileStatBlob = makeStatBlob(mode: 0o100644)
-
-        // Begin transaction
-        sqlite3_exec(db, "BEGIN TRANSACTION", nil, nil, nil)
-
-        var inserted = 0
-        for (path, isDir) in entries {
-            // Check if already exists
-            sqlite3_reset(checkStmt)
-            sqlite3_clear_bindings(checkStmt)
-            bindPathBlob(checkStmt, index: 1, path: path)
-            if sqlite3_step(checkStmt) == SQLITE_ROW { continue }
-
-            // Insert stat
-            let statBlob = isDir ? dirStatBlob : fileStatBlob
-            sqlite3_reset(insertStatStmt)
-            sqlite3_clear_bindings(insertStatStmt)
-            sqlite3_bind_blob(insertStatStmt, 1, statBlob, Int32(statBlob.count), Self.SQLITE_TRANSIENT)
-            guard sqlite3_step(insertStatStmt) == SQLITE_DONE else { continue }
-
-            // Insert path
-            sqlite3_reset(insertPathStmt)
-            sqlite3_clear_bindings(insertPathStmt)
-            bindPathBlob(insertPathStmt, index: 1, path: path)
-            if sqlite3_step(insertPathStmt) == SQLITE_DONE {
-                inserted += 1
-            }
-        }
-
-        sqlite3_exec(db, "COMMIT", nil, nil, nil)
-        logger.info("MOUNT batchEnsureFakefsMetadata: \(entries.count) checked, \(inserted) inserted")
     }
 }

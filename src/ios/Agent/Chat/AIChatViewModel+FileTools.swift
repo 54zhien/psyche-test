@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 import UIKit
 
 private let logger = AppLogger(category: "AIChatVM")
@@ -224,79 +223,6 @@ extension AIChatViewModel {
             return RootfsManager.shared.dataPath
         }
         return RootfsManager.shared.dataPath.appendingPathComponent(relative)
-    }
-
-    /// Ensure a path exists in meta.db so iSH can see it.
-    /// SQLITE_TRANSIENT tells SQLite to copy blob data immediately.
-    private static let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-
-    /// Bind a Linux path as a blob to a prepared statement parameter.
-    private func bindPathBlob(_ stmt: OpaquePointer, index: Int32, path: String) {
-        let utf8 = Array(path.utf8)
-        sqlite3_bind_blob(stmt, index, utf8, Int32(utf8.count), Self.SQLITE_TRANSIENT)
-    }
-
-    /// Creates entries in both `stats` and `paths` tables if missing.
-    func ensureFakefsMetadata(for linuxPath: String, isDirectory: Bool) {
-        let metaDBPath = RootfsManager.shared.rootfsPath.appendingPathComponent("meta.db").path
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(metaDBPath, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
-              let db else { return }
-        defer { sqlite3_close(db) }
-
-        // Check if path already exists
-        var checkStmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT inode FROM paths WHERE path = ?", -1, &checkStmt, nil) == SQLITE_OK,
-              let checkStmt else { return }
-        defer { sqlite3_finalize(checkStmt) }
-
-        bindPathBlob(checkStmt, index: 1, path: linuxPath)
-
-        if sqlite3_step(checkStmt) == SQLITE_ROW {
-            return // Already exists in meta.db
-        }
-
-        // Build 16-byte ish_stat blob: mode(u32) + uid(u32) + gid(u32) + rdev(u32)
-        // Regular file: S_IFREG | 0644 = 0o100644
-        // Directory:    S_IFDIR | 0755 = 0o040755
-        let mode: UInt32 = isDirectory ? 0o040755 : 0o100644
-        var statBytes: [UInt8] = Array(repeating: 0, count: 16)
-        let leMode = mode.littleEndian
-        withUnsafeBytes(of: leMode) { src in
-            for i in 0..<4 { statBytes[i] = src[i] }
-        }
-
-        // Insert stat
-        var insertStatStmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "INSERT INTO stats (stat) VALUES (?)", -1, &insertStatStmt, nil) == SQLITE_OK,
-              let insertStatStmt else { return }
-        defer { sqlite3_finalize(insertStatStmt) }
-
-        sqlite3_bind_blob(insertStatStmt, 1, statBytes, Int32(statBytes.count), Self.SQLITE_TRANSIENT)
-        guard sqlite3_step(insertStatStmt) == SQLITE_DONE else { return }
-
-        // Insert path with last_insert_rowid() as inode
-        var insertPathStmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO paths (path, inode) VALUES (?, last_insert_rowid())", -1, &insertPathStmt, nil) == SQLITE_OK,
-              let insertPathStmt else { return }
-        defer { sqlite3_finalize(insertPathStmt) }
-
-        bindPathBlob(insertPathStmt, index: 1, path: linuxPath)
-        sqlite3_step(insertPathStmt)
-    }
-
-    /// Ensure all ancestor directories of a path exist in meta.db.
-    func ensureParentDirsInMetaDB(for linuxPath: String) {
-        var current = (linuxPath as NSString).deletingLastPathComponent
-        var dirs: [String] = []
-        while current != "/" && !current.isEmpty {
-            dirs.append(current)
-            current = (current as NSString).deletingLastPathComponent
-        }
-        // Create from root towards leaf
-        for dir in dirs.reversed() {
-            ensureFakefsMetadata(for: dir, isDirectory: true)
-        }
     }
 
     /// Execute a file_read tool call via direct FileManager access.
@@ -633,12 +559,8 @@ extension AIChatViewModel {
             return FileToolResult(output: "Error writing \(path): \(error.localizedDescription)", success: false)
         }
 
-        // Ensure parent directories and file path exist in meta.db
-        if createDirs {
-            let parentLinux = (path as NSString).deletingLastPathComponent
-            ensureParentDirsInMetaDB(for: parentLinux)
-        }
-        ensureFakefsMetadata(for: path, isDirectory: false)
+        // Start at the file, so the immediate parent is included too.
+        RootfsManager.shared.ensureFakefsMetadata(for: path, isDirectory: false, includingParents: createDirs)
 
         let bytesWritten = contentData.count
         let action = appendMode ? "Appended" : "Wrote"
@@ -724,7 +646,7 @@ extension AIChatViewModel {
             return FileToolResult(output: "Error editing \(path)", success: false)
         }
 
-        ensureFakefsMetadata(for: path, isDirectory: false)
+        RootfsManager.shared.ensureFakefsMetadata(for: path, isDirectory: false, includingParents: false)
 
         let replacements = replacementCount == 1 ? "1 replacement" : "\(replacementCount) replacements"
         var result = "Edited \(path) (\(replacements), \(bytes) bytes)"

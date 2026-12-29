@@ -1,73 +1,8 @@
 import Foundation
-import SQLite3
 import Compression
 import zlib
 
 extension SkillStore {
-    // MARK: - Fakefs meta.db helpers
-
-    private static let SQLITE_TRANSIENT_PTR = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-
-    private var fakefsMetaDBPath: String {
-        let documents = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return documents.appendingPathComponent("alpine-rootfs/meta.db").path
-    }
-
-    private func bindPathBlob(_ stmt: OpaquePointer, index: Int32, path: String) {
-        let utf8 = Array(path.utf8)
-        sqlite3_bind_blob(stmt, index, utf8, Int32(utf8.count), Self.SQLITE_TRANSIENT_PTR)
-    }
-
-    func ensureFakefsMetadata(for linuxPath: String, isDirectory: Bool) {
-        var fdb: OpaquePointer?
-        guard sqlite3_open_v2(fakefsMetaDBPath, &fdb, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
-              let fdb else { return }
-        defer { sqlite3_close(fdb) }
-
-        var checkStmt: OpaquePointer?
-        guard sqlite3_prepare_v2(fdb, "SELECT inode FROM paths WHERE path = ?", -1, &checkStmt, nil) == SQLITE_OK,
-              let checkStmt else { return }
-        defer { sqlite3_finalize(checkStmt) }
-
-        bindPathBlob(checkStmt, index: 1, path: linuxPath)
-        if sqlite3_step(checkStmt) == SQLITE_ROW { return }
-
-        let mode: UInt32 = isDirectory ? 0o040755 : 0o100644
-        var statBytes: [UInt8] = Array(repeating: 0, count: 16)
-        let leMode = mode.littleEndian
-        withUnsafeBytes(of: leMode) { src in
-            for i in 0..<4 { statBytes[i] = src[i] }
-        }
-
-        var insertStatStmt: OpaquePointer?
-        guard sqlite3_prepare_v2(fdb, "INSERT INTO stats (stat) VALUES (?)", -1, &insertStatStmt, nil) == SQLITE_OK,
-              let insertStatStmt else { return }
-        defer { sqlite3_finalize(insertStatStmt) }
-
-        sqlite3_bind_blob(insertStatStmt, 1, statBytes, Int32(statBytes.count), Self.SQLITE_TRANSIENT_PTR)
-        guard sqlite3_step(insertStatStmt) == SQLITE_DONE else { return }
-
-        var insertPathStmt: OpaquePointer?
-        guard sqlite3_prepare_v2(fdb, "INSERT OR REPLACE INTO paths (path, inode) VALUES (?, last_insert_rowid())", -1, &insertPathStmt, nil) == SQLITE_OK,
-              let insertPathStmt else { return }
-        defer { sqlite3_finalize(insertPathStmt) }
-
-        bindPathBlob(insertPathStmt, index: 1, path: linuxPath)
-        sqlite3_step(insertPathStmt)
-    }
-
-    func ensureParentDirsInMetaDB(for linuxPath: String) {
-        var current = (linuxPath as NSString).deletingLastPathComponent
-        var dirs: [String] = []
-        while current != "/" && !current.isEmpty {
-            dirs.append(current)
-            current = (current as NSString).deletingLastPathComponent
-        }
-        for dir in dirs.reversed() {
-            ensureFakefsMetadata(for: dir, isDirectory: true)
-        }
-    }
-
     // MARK: - Helpers
 
     /// Derive a human-readable name from a URL path (e.g. "user/repo/path/to/SKILL.md")
@@ -273,8 +208,7 @@ extension SkillStore {
 
             // Ensure fakefs metadata for file and parent dirs
             let linuxPath = "/var/psyche/skills/\(skill.id)/\(relPath)"
-            ensureParentDirsInMetaDB(for: linuxPath)
-            ensureFakefsMetadata(for: linuxPath, isDirectory: false)
+            RootfsManager.shared.ensureFakefsMetadata(for: linuxPath, isDirectory: false)
         }
     }
 

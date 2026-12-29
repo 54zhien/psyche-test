@@ -72,11 +72,9 @@ extension SkillStore {
 
             // [T-ios-skill-backup-fakefs] A file at a NEW relative path needs a
             // meta.db row or the guest cannot see it until the next cold-start
-            // mount walk — the same per-file registration importFromArchive
-            // and the GitHub importer do. No-op for paths already registered.
+            // mount walk. Preserve existing guest permissions.
             let linuxPath = "/var/psyche/skills/\(skillId)/\(relativePath)"
-            ensureParentDirsInMetaDB(for: linuxPath)
-            ensureFakefsMetadata(for: linuxPath, isDirectory: false)
+            RootfsManager.shared.ensureFakefsMetadata(for: linuxPath, isDirectory: false)
 
             // Update skill's updatedAt and mark dirty so bundled file changes trigger iCloud sync
             if let idx = skills.firstIndex(where: { $0.id == skillId }) {

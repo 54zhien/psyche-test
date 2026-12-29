@@ -720,14 +720,15 @@ extension AIChatViewModel {
                 preSnapshot[key] == nil || preSnapshot[key]! < date
             }
             if !newOrModified.isEmpty {
+                var metadata = FakeFSMetadata.Batch()
                 for (path, _) in newOrModified {
                     var isDir: ObjCBool = false
                     if let hostURL = resolveHostPath(path) {
                         FileManager.default.fileExists(atPath: hostURL.path, isDirectory: &isDir)
                     }
-                    ensureParentDirsInMetaDB(for: path)
-                    ensureFakefsMetadata(for: path, isDirectory: isDir.boolValue)
+                    metadata.add(path, isDirectory: isDir.boolValue, includingParents: true)
                 }
+                RootfsManager.shared.registerFakefsBatch(metadata)
                 toolOutput += "\n\n[psyche] New/modified files:"
                 for path in newOrModified.keys.sorted() {
                     if let url = linuxPathToPsycheURL(path) {

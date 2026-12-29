@@ -242,9 +242,7 @@ extension DebugJSONRPC {
         var registered = false
         if registerInGuest, let guestPath = linuxPath {
             let fakefsMode: UInt32 = 0o100000 | UInt32(mode)  // S_IFREG | mode
-            RootfsManager.shared.ensureParentDirsInMetaDB(for: guestPath)
-            RootfsManager.shared.ensureFakefsMetadata(for: guestPath, isDirectory: false, mode: fakefsMode)
-            registered = true
+            registered = RootfsManager.shared.ensureFakefsMetadata(for: guestPath, isDirectory: false, mode: fakefsMode)
         }
 
         return [

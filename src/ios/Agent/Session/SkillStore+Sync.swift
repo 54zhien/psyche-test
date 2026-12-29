@@ -266,8 +266,6 @@ extension SkillStore {
 
         let linuxSkillDir = "/var/psyche/skills/\(skill.id)"
         let linuxSkillFile = "\(linuxSkillDir)/SKILL.md"
-        ensureParentDirsInMetaDB(for: linuxSkillFile)
-        ensureFakefsMetadata(for: linuxSkillDir, isDirectory: true)
-        ensureFakefsMetadata(for: linuxSkillFile, isDirectory: false)
+        RootfsManager.shared.ensureFakefsMetadata(for: linuxSkillFile, isDirectory: false)
     }
 }

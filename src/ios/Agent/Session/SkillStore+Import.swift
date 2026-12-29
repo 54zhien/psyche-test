@@ -335,18 +335,21 @@ extension SkillStore {
         let skill = try importSkill(content: skillContent, source: .file, enabledForNew: false)
         let skillDir = skillsDir.appendingPathComponent(skill.id)
         let rootfsDir = rootfsSkillsDir.appendingPathComponent(skill.id)
+        var metadata = FakeFSMetadata.Batch()
+        // Also register successfully copied files if a later copy fails.
+        defer { RootfsManager.shared.registerFakefsBatch(metadata) }
         for (relative, staged) in files {
             guard let destFile = Self.skillArchiveDestination(relative, under: skillDir),
                   let rootfsFile = Self.skillArchiveDestination(relative, under: rootfsDir) else {
                 throw SkillError.invalidArchive
             }
             try fm.createDirectory(at: destFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data(contentsOf: staged).write(to: destFile, options: .atomic)
+            let payload = try Data(contentsOf: staged)
+            try payload.write(to: destFile, options: .atomic)
             try fm.createDirectory(at: rootfsFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data(contentsOf: staged).write(to: rootfsFile, options: .atomic)
+            try payload.write(to: rootfsFile, options: .atomic)
             let linuxPath = "/var/psyche/skills/\(skill.id)/\(relative)"
-            ensureParentDirsInMetaDB(for: linuxPath)
-            ensureFakefsMetadata(for: linuxPath, isDirectory: false)
+            metadata.add(linuxPath, isDirectory: false, includingParents: true)
         }
 
         // Re-mark dirty after all bundled files are written so the sync cycle

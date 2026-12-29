@@ -201,6 +201,8 @@ extension SkillStore {
                 syncLogger.info("[IMPORT] '\(skillId)' pruned \(prunedCount) local bundled file(s) missing from incoming ZIP")
             }
 
+            var metadata = FakeFSMetadata.Batch()
+            defer { RootfsManager.shared.registerFakefsBatch(metadata) }
             var extractedCount = 0
             for entry in entries {
                 guard !entry.isDirectory else { continue }
@@ -221,8 +223,7 @@ extension SkillStore {
                 try entry.data.write(to: rootfsFile, options: .atomic)
 
                 let linuxPath = "/var/psyche/skills/\(skillId)/\(rel)"
-                ensureParentDirsInMetaDB(for: linuxPath)
-                ensureFakefsMetadata(for: linuxPath, isDirectory: false)
+                metadata.add(linuxPath, isDirectory: false, includingParents: true)
 
                 extractedCount += 1
                 syncLogger.info("[IMPORT] '\(skillId)' extracted: \(rel) (\(entry.data.count) bytes)")
