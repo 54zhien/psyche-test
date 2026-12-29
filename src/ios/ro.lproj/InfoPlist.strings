@@ -12,7 +12,7 @@
 "NSHealthShareUsageDescription" = "Psyche accesează HealthKit pentru ca agentul AI să poată citi date de sănătate precum pași, puls, somn și antrenamente în numele tău.";
 "NSHealthUpdateUsageDescription" = "Psyche scrie în HealthKit pentru ca agentul AI să poată înregistra date de sănătate precum pași, greutate și consum de apă în numele tău.";
 "NSContactsUsageDescription" = "Psyche accesează Contactele pentru ca agentul AI să poată căuta, afișa și gestiona contactele tale în numele tău.";
-"NSAppleMusicUsageDescription" = "Psyche caută muzică, controlează redarea, verifică biblioteca și adaugă melodiile sau listele de redare pe care le confirmi.";
+"NSAppleMusicUsageDescription" = "Psyche caută și redă muzică și citește biblioteca și istoricul de redare. Modifică melodiile, evaluările, favoritele, listele de redare sau configurările aplicației Muzică doar după confirmare.";
 "NSMicrophoneUsageDescription" = "Psyche are nevoie de acces la microfon pentru introducerea vocală în chat.";
 "NSSpeechRecognitionUsageDescription" = "Psyche folosește recunoașterea vocală pentru a transforma vocea ta în mesaje text.";
 "NSHomeKitUsageDescription" = "Psyche accesează HomeKit pentru ca agentul AI să poată verifica și controla dispozitivele smart home în numele tău.";

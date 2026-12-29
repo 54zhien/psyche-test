@@ -1,5 +1,34 @@
 import SwiftUI
 
+struct BotProviderActions: View {
+    let hasProviders: Bool
+    @Binding var adding: Bool
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Button {
+                PsycheHaptics.play(.panel)
+                adding = true
+            } label: {
+                PsycheLabel("Add AI Provider", icon: .plus, iconSize: 17)
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .floatingGlassControl(in: Capsule(), style: .selected)
+            }
+            .buttonStyle(.plain)
+            if hasProviders {
+                NavigationLink { ProviderInstancesView() } label: {
+                    Text("Model Providers")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.vertical, 8)
+    }
+}
+
 struct BotModelMark: View {
     let entry: ModelEntry
 
@@ -18,6 +47,7 @@ struct BotModelChooser: View {
     @ObservedObject private var providers = ProviderConfigStore.shared
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    @State private var addingProvider = false
 
     private var matchingEntries: [ModelEntry] {
         providers.chatEntries.filter { entry in
@@ -47,13 +77,12 @@ struct BotModelChooser: View {
                         .foregroundStyle(.secondary)
                         .frame(minHeight: 52)
                 }
-                PsycheSettingsDivider(leadingInset: 0)
-                NavigationLink { ProviderInstancesView() } label: {
-                    PsycheLabel("Add AI Provider", icon: .plus)
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                }
-                .buttonStyle(.plain)
             }
+            BotProviderActions(hasProviders: !providers.instances.isEmpty, adding: $addingProvider)
+                .padding(.horizontal, 18)
+        }
+        .sheet(isPresented: $addingProvider) {
+            AddProviderView().psycheEditorPresentation()
         }
         .searchable(text: $query)
         .navigationTitle("Select a model")

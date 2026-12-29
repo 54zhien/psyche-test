@@ -5,12 +5,10 @@ import UniformTypeIdentifiers
 
 private let aiDataSharingConsentKey = "aiDataSharingConsentAccepted"
 
-/// Full-screen consent view shown before the user can add their first AI provider.
 struct AIDataSharingConsentView: View {
     @Environment(\.isPsycheSettings) private var isSettings
     var onAccept: () -> Void
     var onDecline: () -> Void
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         NavigationStack {
@@ -86,41 +84,28 @@ struct AIDataSharingConsentView: View {
                     NavigationLink("Read our full Privacy Policy") { PsychePrivacyPolicyView() }
                         .font(PsycheTypography.sectionHeader)
                         .foregroundStyle(PsycheColors.textLink)
-
-                    Spacer(minLength: PsycheSpacing.s64)
                 }
                 .padding(PsycheSpacing.lg)
             }
             .background(PsycheSettingsCanvas())
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(action: onDecline) { PsycheIconView(systemName: "xmark") }
+                        .accessibilityLabel(Text("Cancel"))
+                }
+            }
             .safeAreaInset(edge: .bottom) {
-                VStack(spacing: PsycheSpacing.smPlus) {
-                    Button {
-                        UserDefaults.standard.set(true, forKey: aiDataSharingConsentKey)
-                        onAccept()
-                    } label: {
-                        Text("I Understand & Agree")
-                            .font(PsycheTypography.titleMedium)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(PsychePrimaryCapsuleButtonStyle())
-
-                    Button("Cancel", role: .cancel) {
-                        onDecline()
-                    }
-                    .font(PsycheTypography.bodyLarge)
-                    .foregroundStyle(PsycheColors.textSecondary)
+                Button(action: onAccept) {
+                    Text("I Understand & Agree")
+                        .font(.headline)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 12)
+                        .frame(maxWidth: 440, minHeight: 48)
+                        .floatingGlassControl(in: Capsule(), style: .selected)
                 }
-                .padding(PsycheSpacing.lg)
-                .background {
-                    if reduceTransparency {
-                        PsycheColors.bgCanvas
-                    } else {
-                        Rectangle().fill(.bar)
-                    }
-                }
-                .overlay(alignment: .top) {
-                    PsycheColors.separator.frame(height: PsycheSpacing.px)
-                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
             }
         }
     }
@@ -220,7 +205,8 @@ struct AddProviderView: View {
     /// [T-copilot-provider] Same device-code shape as Kimi's.
     @State private var showCopilotLogin = false
     @State private var oauthAuthTime: Date?
-    @State private var showDataSharingConsent = false
+    @State private var showDataSharingConsent = !UserDefaults.standard.bool(forKey: aiDataSharingConsentKey)
+        && ProviderConfigStore.shared.instances.isEmpty
     @State private var showImportFile = false
     @State private var importMessage: String?
     @State private var showImportResult = false
@@ -229,11 +215,6 @@ struct AddProviderView: View {
     @State private var showUnsavedExitDialog = false
     @State private var returningToPicker = false
     @State private var authorizing = false
-
-    /// Whether the data-sharing consent has been accepted (persisted in UserDefaults).
-    private var consentAccepted: Bool {
-        UserDefaults.standard.bool(forKey: aiDataSharingConsentKey)
-    }
 
     private enum Step: Hashable { case credential, configure }
 
@@ -357,6 +338,20 @@ struct AddProviderView: View {
     }
 
     var body: some View {
+        if showDataSharingConsent {
+            AIDataSharingConsentView {
+                UserDefaults.standard.set(true, forKey: aiDataSharingConsentKey)
+                showDataSharingConsent = false
+            } onDecline: {
+                dismiss()
+            }
+            .interactiveDismissDisabled()
+        } else {
+            providerPicker
+        }
+    }
+
+    private var providerPicker: some View {
         NavigationStack(path: navigationPath) {
             List { typePickerSection }
                 .psycheSettingsFlatListCanvas()
@@ -364,7 +359,8 @@ struct AddProviderView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { requestExit() }
+                        Button { requestExit() } label: { PsycheIconView(systemName: "xmark") }
+                            .accessibilityLabel(Text("Cancel"))
                     }
                 }
                 .navigationDestination(for: Step.self) { step in page(step) }
@@ -394,19 +390,6 @@ struct AddProviderView: View {
                 }
             }
             Button(AppLocalized("Keep Editing"), role: .cancel) {}
-        }
-        .sheet(isPresented: $showDataSharingConsent) {
-            AIDataSharingConsentView(
-                onAccept: {
-                    showDataSharingConsent = false
-                },
-                onDecline: {
-                    showDataSharingConsent = false
-                    cleanupAndDismiss()
-                }
-            )
-            .psycheEditorPresentation()
-            .interactiveDismissDisabled()
         }
         .sheet(isPresented: $showKimiLogin) {
             // RFC 8628 device-code login. On success, mark the
@@ -449,11 +432,6 @@ struct AddProviderView: View {
             }
         } message: {
             if let msg = importMessage { Text(msg) }
-        }
-        .onAppear {
-            if !consentAccepted && store.instances.isEmpty {
-                showDataSharingConsent = true
-            }
         }
     }
 

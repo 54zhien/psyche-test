@@ -44,6 +44,26 @@ The repository uses `com.imzhien.psyche`, `group.com.imzhien.psyche` and `iCloud
 
 Select your device and run from Xcode. Configure an API key in the app. Never put live user credentials into a committed configuration, screenshot or issue.
 
+## Apple Music
+
+Enable MusicKit for the app ID used to sign Psyche. MusicKit manages authorization for this app. Never embed an Apple signing key or a music user token. Catalog imports and changes to the synced library require an active Apple Music subscription and Sync Library.
+
+The standard app and its Bot tools use public MusicKit and Apple Music APIs. Imports offer library only, playlist only, or both. If Psyche cannot read the automatic addition setting, the person must check it in Settings → Apps → Music before importing new recordings into a playlist alone. Psyche never toggles it temporarily or deletes unexpected library additions.
+
+The experimental controls call undocumented MediaPlayer methods and attempt to remove favorites with an undocumented HTTP method. The [Apple Developer Program License Agreement](https://developer.apple.com/support/terms/apple-developer-program-license-agreement/) requires documented APIs. [App Review Guidelines 2.2 and 2.5.1](https://developer.apple.com/app-store/review/guidelines/) apply to TestFlight. Keep these controls out of submissions without Apple's authorization. [Apple only supports removing favorites in Music](https://support.apple.com/111118). A detected method or a successful build does not establish device support or approval.
+
+| Configuration | Music controls |
+| --- | --- |
+| Default Debug, Release and TestFlight | Public APIs only. Release excludes the device-specific source files. |
+| Local Debug with LocalMusic.xcconfig | Experimental. Requires DEBUG and PSYCHE_LOCAL_MUSIC in Swift and Objective-C. |
+| Manual Release candidate with **experimental_music** | Experimental. Requires **package_only** and **testflight**. TestFlightMusic.xcconfig sets PSYCHE_TESTFLIGHT_MUSIC for this archive only. Xcode marks this export for internal TestFlight testing only. The workflow verifies the selected mode in the signed executable and leaves upload to the owner. |
+
+The two auto-add settings affect Music outside Psyche and persist until changed again. Their numeric values are undocumented. The candidate interprets 1 as on and 2 as off, and refuses to write any other starting value. Check both interpretations against Music settings on each supported OS before relying on them. Bot tools can open a review. The person must select the items and confirm removals on the device. An unverified result requires checking Music before trying again.
+
+**Remove and rebuild playlist entries** is a separate experimental action. It requires Sync Library, a known off value for Add Playlist Songs, playable catalog recordings and editable playlists with matching local and cloud order. The review shows the affected positions. A separate acknowledgment and destructive confirmation are required. A failed request to keep playlist entries never starts this action.
+
+Recovery stores a protected, backup-excluded record before deletion. It appends the missing recordings, restores their original positions and checks the library and playlist order on the device and with Apple Music. This is a sequence of changes without an atomic rollback. Reopen the same action to review an interruption. Recovery never repeats a deletion or an unverified write. The read-only device details in Library settings show runtime method signatures and setting values without changing Music.
+
 ## Unsigned IPA
 
 Official releases are intended for the App Store. Developer builds run only when triggered manually.

@@ -1,0 +1,3 @@
+// Explicit Release candidate only. These APIs are undocumented and subject to rejection.
+PSYCHE_MUSIC_CONDITION = PSYCHE_TESTFLIGHT_MUSIC
+PSYCHE_MUSIC_EXCLUSIONS =

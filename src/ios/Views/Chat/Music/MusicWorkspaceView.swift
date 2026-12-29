@@ -1,0 +1,706 @@
+import MusicKit
+import SwiftUI
+
+struct MusicWorkspaceView: View {
+    @ObservedObject var ticket: LibraryReviewTicket
+    let section: MusicSection
+    let query: String
+    var entries = MusicPlaylistFilter()
+
+    var body: some View {
+        switch section {
+        case .home:
+            MusicOverview(ticket: ticket)
+        case .settings:
+            MusicAccessView(ticket: ticket)
+        case .catalog:
+            MusicCatalogView(ticket: ticket, query: query)
+        case .videos, .stations:
+            MusicCatalogView(ticket: ticket, query: query, section: section)
+        case .favorites:
+            MusicFavoritesView(ticket: ticket, query: query)
+        case .albums, .artists, .genres:
+            MusicLibraryCategories(ticket: ticket, section: section, query: query)
+        case .playlists:
+            MusicPlaylistsView(ticket: ticket, query: query, entries: entries)
+        case .folders:
+            MusicFoldersView(ticket: ticket, query: query)
+        case .newPlaylist, .newFolder:
+            MusicCreateView(ticket: ticket, isFolder: section == .newFolder, suggestedName: query)
+        #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
+        case .removeFavorite:
+            MusicFavoritesView(ticket: ticket, query: query, mode: section)
+        case .playlistAutoAdd, .favoriteAutoAdd:
+            MusicAccessView(ticket: ticket, focus: section)
+        case .deviceSongs, .keepPlaylists, .rebuildPlaylists, .devicePlaylists, .deviceAlbums:
+            LocalMusicReviewView(ticket: ticket, section: section, query: query)
+        case .deviceEdit:
+            LocalPlaylistBrowser(ticket: ticket, query: query, entries: entries)
+        case .deleteFolder, .movePlaylist, .playlistCover:
+            LocalMusicFolders(ticket: ticket, section: section, query: query)
+        case .pins:
+            LocalMusicPins(ticket: ticket, query: query)
+        #endif
+        default:
+            MusicSongBrowser(ticket: ticket, page: section, query: query)
+        }
+    }
+}
+
+private struct MusicOverview: View {
+    @ObservedObject var ticket: LibraryReviewTicket
+    @StateObject private var state = MusicReviewState()
+    @State private var index: MusicCollectionIndex?
+    @State private var artistCount: Int?
+    @State private var albumCount: Int?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                MusicStatus(state: state)
+                if let index {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text(AppLocalized("Library")).font(.title3.bold())
+                            Spacer()
+                            Button { load() } label: { Image(systemName: "arrow.clockwise").frame(width: 44, height: 44) }
+                                .accessibilityLabel(AppLocalized("Refresh")).disabled(state.busy)
+                        }
+                        HStack(spacing: 12) {
+                            metric(index.songs.count, MusicSection.songs.title)
+                            metric(artistCount, MusicSection.artists.title)
+                            metric(albumCount, MusicSection.albums.title)
+                        }
+                        Text(String(format: AppLocalized("%ld hours of music · %ld plays"), Int(index.totalTime / 3600), index.plays))
+                            .foregroundStyle(.secondary).font(.footnote)
+                    }.libraryCard()
+                } else if !state.busy {
+                    LibraryAction(title: AppLocalized("Open music library"), symbol: "music.note") { load() }
+                }
+                VStack(spacing: 0) {
+                    NavigationLink { MusicLibraryImportView(ticket: ticket, lines: "", playlist: "") } label: {
+                        MusicNavigationRow(title: AppLocalized("Import songs"), icon: "text.viewfinder",
+                                           detail: AppLocalized("Text, screenshots and Apple Music links"))
+                    }
+                    Divider().padding(.leading, 56)
+                    links([.catalog, .favorites, .playlists, .folders])
+                }.libraryCard()
+                Text(AppLocalized("Browse")).font(.headline).padding(.leading, 4)
+                VStack(spacing: 0) { links([.songs, .artists, .albums, .genres, .downloaded]) }.libraryCard()
+                VStack(spacing: 0) { links([.recent, .recentlyPlayed, .mostPlayed, .unplayed]) }.libraryCard()
+                Text(AppLocalized("Compare recordings")).font(.headline).padding(.leading, 4)
+                VStack(spacing: 0) { links([.duplicates, .versions]) }.libraryCard()
+                VStack(spacing: 0) { links([.reviewInMusic, .settings]) }.libraryCard()
+                #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
+                Text(AppLocalized("Experimental music controls")).font(.headline).padding(.leading, 4)
+                Text(AppLocalized("These controls use undocumented Apple Music APIs and may be unavailable on your device."))
+                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 4)
+                VStack(spacing: 0) { links([.deviceEdit, .movePlaylist, .playlistCover, .pins, .removeFavorite]) }.libraryCard()
+                VStack(spacing: 0) { links([.deviceSongs, .keepPlaylists, .rebuildPlaylists, .deviceAlbums, .devicePlaylists, .deleteFolder]) }.libraryCard()
+                #endif
+            }
+            .buttonStyle(.plain).padding(16)
+        }
+        .musicReviewPage(MusicSection.home.title, state: state, ticket: ticket)
+        .onAppear {
+            if MusicAuthorization.currentStatus == .authorized && !state.busy { load() }
+        }
+    }
+
+    private func metric(_ value: Int?, _ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(value?.formatted() ?? "—").font(.title2.weight(.semibold)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.65)
+            Text(label).font(.footnote).foregroundStyle(.secondary)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func links(_ sections: [MusicSection]) -> some View {
+        ForEach(sections, id: \.self) { page in
+            if page != sections.first { Divider().padding(.leading, 56) }
+            NavigationLink {
+                switch page {
+                case .songs, .recent, .recentlyPlayed, .mostPlayed, .unplayed, .duplicates, .versions, .reviewInMusic:
+                    MusicSongBrowser(ticket: ticket, page: page, query: "", initial: index)
+                default: MusicWorkspaceView(ticket: ticket, section: page, query: "")
+                }
+            } label: {
+                MusicNavigationRow(title: page.title, icon: page.symbol)
+            }
+        }
+    }
+
+    private func load() {
+        state.run(ticket) {
+            async let albums = try? MusicLibraryService.all(Album.self).count
+            async let artists = try? MusicLibraryService.all(Artist.self).count
+            let value = try await MusicCollectionIndex.load()
+            let counts = await (albums, artists)
+            try Task.checkCancellation()
+            index = value
+            (albumCount, artistCount) = counts
+            let summary = ["\(value.songs.count) songs", counts.0.map { "\($0) albums" }, counts.1.map { "\($0) artists" }]
+            ticket.musicSummary("Library summary: " + summary.compactMap { $0 }.joined(separator: ", ") + ". No changes.")
+        }
+    }
+}
+
+struct MusicAccessView: View {
+    @ObservedObject var ticket: LibraryReviewTicket
+    var focus: MusicSection = .settings
+    @StateObject private var state = MusicReviewState()
+    @State private var subscription: MusicSubscription?
+    @Environment(\.scenePhase) private var phase
+    #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
+    @State private var removalChecks: [MusicSection: Bool] = [:]
+    private let removalSections: [MusicSection] = [.deviceSongs, .deviceAlbums, .keepPlaylists, .devicePlaylists]
+    @State private var rules: [PSLocalLibraryRule: Int64] = [:]
+    @State private var proposal: LocalMusicRuleChange?
+    @State private var deviceDetails: String?
+    #endif
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                MusicStatus(state: state)
+                VStack(spacing: 14) {
+                    if let subscription {
+                        LabeledContent(AppLocalized("Catalog playback"),
+                                       value: subscription.canPlayCatalogContent ? AppLocalized("Available") : AppLocalized("Unavailable"))
+                        Divider()
+                        LabeledContent(AppLocalized("Sync Library"),
+                                       value: subscription.hasCloudLibraryEnabled ? AppLocalized("On") : AppLocalized("Off"))
+                        Divider()
+                    }
+                    Button { refresh() } label: {
+                        Label(AppLocalized("Check access"), systemImage: "arrow.clockwise")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }.disabled(state.busy)
+                }.libraryCard()
+                #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
+                if focus == .settings, !removalChecks.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(AppLocalized("Device support")).font(.headline)
+                        ForEach(removalSections, id: \.self) { section in
+                            LabeledContent(section.title,
+                                value: removalChecks[section] == true ? AppLocalized("Detected") : AppLocalized("Unavailable"))
+                        }
+                        Text(AppLocalized("This checks for device support only. No music is removed. Some items may still be protected."))
+                            .font(.footnote).foregroundStyle(.secondary)
+                        if let deviceDetails {
+                            DisclosureGroup(AppLocalized("Read-only device details")) {
+                                Text(verbatim: deviceDetails)
+                                    .font(.system(.caption, design: .monospaced))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .textSelection(.enabled)
+                                    .padding(.top, 8)
+                            }
+                        }
+                    }.libraryCard()
+                }
+                #endif
+                Text(AppLocalized("Settings → Apps → Music")).font(.headline).padding(.leading, 4)
+                VStack(alignment: .leading, spacing: 12) {
+                    #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
+                    Text(AppLocalized("Experimental controls change Music settings for future actions, including actions outside Psyche."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                    if focus != .favoriteAutoAdd {
+                        playlistExplanation
+                        ruleControl(.playlist)
+                    }
+                    if focus == .settings { Divider() }
+                    if focus != .playlistAutoAdd {
+                        favoriteExplanation
+                        ruleControl(.favorite)
+                    }
+                    #else
+                    playlistExplanation
+                    Divider()
+                    favoriteExplanation
+                    #endif
+                }.libraryCard()
+            }.padding(16)
+        }
+        .musicReviewPage(focus.title, state: state, ticket: ticket)
+        #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
+        .alert(proposal?.title ?? "", isPresented: Binding(get: { proposal != nil }, set: { if !$0 { proposal = nil } }),
+               presenting: proposal) { change in
+            Button(change.action, role: .destructive) { apply(change) }
+            Button(AppLocalized("Cancel"), role: .cancel) {}
+        } message: { change in
+            Text(String(format: AppLocalized("Change “%@” from %@ to %@? This changes a system setting and stays in effect until you change it again."),
+                        change.title, ruleValue(change.expected), ruleValue(change.desired)))
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            proposal = nil
+        }
+        #endif
+        .onAppear { if MusicAuthorization.currentStatus == .authorized { refresh() } }
+        .onChange(of: phase) { value in
+            if value == .active && !state.busy {
+                if MusicAuthorization.currentStatus == .authorized { refresh() }
+                else { resetStatus() }
+            }
+        }
+    }
+
+    @ViewBuilder private var playlistExplanation: some View {
+        Text(AppLocalized("Add Playlist Songs")).font(.body.weight(.semibold))
+        Text(AppLocalized("When enabled, songs you add to playlists also join your library."))
+            .font(.subheadline).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private var favoriteExplanation: some View {
+        Text(AppLocalized("Add & Delete Favorite Songs")).font(.body.weight(.semibold))
+        Text(AppLocalized("This can add favorites to your library and remove them from favorites when you delete library songs. Options vary by iOS version."))
+            .font(.subheadline).foregroundStyle(.secondary)
+    }
+
+    private func resetStatus() {
+        subscription = nil
+        #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
+        removalChecks.removeAll()
+        deviceDetails = nil
+        rules.removeAll()
+        proposal = nil
+        #endif
+    }
+
+    #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
+    private func ruleValue(_ value: Int64) -> String {
+        value == 1 ? AppLocalized("On") : AppLocalized("Off")
+    }
+
+    @ViewBuilder private func ruleControl(_ rule: PSLocalLibraryRule) -> some View {
+        if let current = rules[rule] {
+            HStack {
+                Text(ruleValue(current)).font(.subheadline.weight(.medium))
+                Spacer()
+                if PSLocalCanChangeRule(rule) {
+                    let change = LocalMusicRuleChange(rule: rule, expected: current)
+                    Button(change.action) { proposal = change }
+                        .padding(.horizontal, 16).frame(minHeight: 44)
+                        .floatingGlassControl(in: Capsule())
+                        .disabled(state.busy || ticket.committing)
+                        .accessibilityLabel(change.action + " " + change.title)
+                }
+            }
+        } else if !state.busy {
+            Text(AppLocalized("Check the current value in Music settings. Psyche cannot change an unknown value."))
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private func apply(_ change: LocalMusicRuleChange) {
+        guard phase == .active, !state.busy, rules[change.rule] == change.expected else { return }
+        ticket.confirmMusicChange(change.id)
+        state.run(ticket, write: true) {
+            state.progress = AppLocalized("Checking changes in Music…")
+            let verified = try await LocalMusicLibrary.shared.changeRule(change, ticket: ticket)
+            rules[change.rule] = PSLocalReadRule(change.rule)?.int64Value
+            if verified && rules[change.rule] == change.desired {
+                let rule = change.rule == .playlist ? "playlist" : "favorite"
+                state.finish(ticket, AppLocalized("Music setting verified on this device."),
+                             report: "Verified \(rule) auto-add \(change.desired == 1 ? "on" : "off") on this device after user confirmation.")
+            } else {
+                state.finish(ticket, MusicProblem.uncertain.localizedDescription,
+                             report: "The Music setting change could not be verified.", success: false)
+            }
+        }
+    }
+    #endif
+
+    private func refresh() {
+        resetStatus()
+        state.run(ticket) {
+            #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
+            let summary: String
+            if focus == .settings {
+                for rule in [PSLocalLibraryRule.playlist, .favorite] {
+                    rules[rule] = PSLocalReadRule(rule)?.int64Value
+                }
+                for section in removalSections {
+                    removalChecks[section] = section.localRemoval.map { PSLocalMusicAvailable($0) } ?? false
+                }
+                deviceDetails = PSLocalMusicCapabilities()
+                let detected = removalSections.filter { removalChecks[$0] == true }.map(\.rawValue)
+                summary = "Detected removal methods: \(detected.isEmpty ? "none" : detected.joined(separator: ", ")). Individual items may be protected. Nothing removed."
+            } else {
+                let rule: PSLocalLibraryRule = focus == .playlistAutoAdd ? .playlist : .favorite
+                let current = PSLocalReadRule(rule)?.int64Value
+                rules[rule] = current
+                let status = current.map { $0 == 1 ? "on" : "off" } ?? "unknown"
+                summary = "\(focus.rawValue) on this device: \(status). No changes."
+            }
+            #else
+            let summary = "Library settings reviewed on device. No settings changed."
+            #endif
+            let value = try await MusicSubscription.current
+            try ticket.checkMusicAccess()
+            subscription = value
+            ticket.musicSummary(summary)
+        }
+    }
+}
+
+private enum MusicLibraryCategory: Identifiable {
+    case album(Album), artist(Artist), genre(Genre)
+
+    var id: MusicItemID {
+        switch self {
+        case .album(let value): return value.id
+        case .artist(let value): return value.id
+        case .genre(let value): return value.id
+        }
+    }
+
+    var name: String {
+        switch self {
+        case .album(let value): return value.title
+        case .artist(let value): return value.name
+        case .genre(let value): return value.name
+        }
+    }
+
+    var detail: String {
+        if case .album(let album) = self { return album.artistName }
+        return ""
+    }
+
+    var artwork: Artwork? {
+        switch self {
+        case .album(let value): return value.artwork
+        case .artist(let value): return value.artwork
+        case .genre: return nil
+        }
+    }
+
+    func songs() async throws -> MusicCollectionIndex {
+        MusicCollectionIndex(try await MusicLibraryService.all(Song.self) { request in
+            switch self {
+            case .album(let value): request.filter(matching: \.albums, contains: value)
+            case .artist(let value): request.filter(matching: \.artists, contains: value)
+            case .genre(let value): request.filter(matching: \.genres, contains: value)
+            }
+        })
+    }
+
+    static func load(_ section: MusicSection) async throws -> [Self] {
+        let values: [Self]
+        switch section {
+        case .albums: values = try await MusicLibraryService.all(Album.self).map(Self.album)
+        case .artists: values = try await MusicLibraryService.all(Artist.self).map(Self.artist)
+        case .genres: values = try await MusicLibraryService.all(Genre.self).map(Self.genre)
+        default: throw MusicProblem.unsupported
+        }
+        return values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+}
+
+private struct MusicLibraryCategories: View {
+    @ObservedObject var ticket: LibraryReviewTicket
+    let section: MusicSection
+    @StateObject private var state = MusicReviewState()
+    @State private var items = [MusicLibraryCategory]()
+    @State private var query: String
+
+    init(ticket: LibraryReviewTicket, section: MusicSection, query: String) {
+        self.ticket = ticket
+        self.section = section
+        _query = State(initialValue: query)
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                MusicQueryField(query: $query)
+                MusicStatus(state: state)
+                let search = MusicSearchTerms(query)
+                let filtered = items.filter { search.matches($0.name + " " + $0.detail) }
+                if !state.busy && filtered.isEmpty {
+                    Text(AppLocalized("No matches")).foregroundStyle(.secondary)
+                    Button(AppLocalized("Refresh")) { load() }
+                }
+                ForEach(filtered) { item in
+                    NavigationLink {
+                        MusicSongBrowser(ticket: ticket, page: section, query: "", category: item)
+                    } label: {
+                        MusicNavigationRow(title: item.name, icon: section.symbol, detail: item.detail, artwork: item.artwork)
+                    }.buttonStyle(.plain)
+                }
+            }.padding(16)
+        }
+        .musicReviewPage(section.title, state: state, ticket: ticket)
+        .scrollDismissesKeyboard(.interactively)
+        .onAppear { if items.isEmpty { load() } }
+        .refreshable { load() }
+    }
+
+    private func load() {
+        state.run(ticket) {
+            let values = try await MusicLibraryCategory.load(section)
+            try Task.checkCancellation()
+            items = values
+            let search = MusicSearchTerms(query)
+            let count = values.filter { search.matches($0.name + " " + $0.detail) }.count
+            ticket.musicSummary("Library \(section.rawValue): \(count) matching items. No changes.")
+        }
+    }
+}
+
+private struct MusicSongBrowser: View {
+    @ObservedObject var ticket: LibraryReviewTicket
+    let page: MusicSection
+    let category: MusicLibraryCategory?
+    @StateObject private var state = MusicReviewState()
+    @State private var index: MusicCollectionIndex?
+    @State private var groups: [MusicSongGroup] = []
+    @State private var query: String
+    @State private var selected = Set<MusicItemID>()
+    @State private var expanded = Set<String>()
+    @State private var adding = false
+    @State private var catalogSearch: Song?
+    @State private var revision = UUID()
+    @State private var filtering = false
+    #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
+    @State private var removal: MusicSection?
+    #endif
+
+    init(ticket: LibraryReviewTicket, page: MusicSection, query: String, initial: MusicCollectionIndex? = nil,
+         category: MusicLibraryCategory? = nil) {
+        self.ticket = ticket
+        self.page = page
+        self.category = category
+        _query = State(initialValue: query)
+        _index = State(initialValue: initial)
+    }
+
+    private var selection: [Song] {
+        groups.flatMap { $0.songs.filter { selected.contains($0.id) } }
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                MusicQueryField(query: $query)
+                MusicStatus(state: state)
+                if page == .duplicates || page == .versions {
+                    LibraryNotice(message: AppLocalized("Compare the album, recording and duration. Similar titles may be different performances. Nothing is selected automatically."))
+                }
+                if page == .reviewInMusic {
+                    LibraryNotice(message: AppLocalized("Open a song in Music to review it there. If the song has no link, search for its title and artist in Music. Opening a link never deletes anything."))
+                }
+                if filtering { ProgressView().frame(maxWidth: .infinity) }
+                if !state.busy && !filtering && index != nil {
+                    if groups.isEmpty {
+                        Text(AppLocalized("No matches")).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity).padding(.top, 40)
+                    } else {
+                        HStack {
+                            Text(String(format: AppLocalized("%ld songs"), groups.reduce(0) { $0 + $1.songs.count }))
+                                .font(.subheadline).foregroundStyle(.secondary)
+                            Spacer()
+                            if page != .reviewInMusic {
+                                Button(selected.isEmpty ? AppLocalized("Select all") : AppLocalized("Clear selection")) {
+                                    selected = selected.isEmpty ? Set(groups.flatMap { $0.songs.map(\.id) }) : []
+                                }.font(.subheadline.weight(.medium))
+                            }
+                        }
+                    }
+                    ForEach(groups) { group in
+                        if !group.title.isEmpty { groupHeader(group) }
+                        if group.title.isEmpty || expanded.contains(group.id) {
+                            ForEach(group.songs) { song in
+                                if page == .reviewInMusic { handoff(song) }
+                                else { songRow(song) }
+                            }
+                        }
+                    }
+                }
+            }.padding(16)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { load() } label: { Image(systemName: "arrow.clockwise") }
+                    .accessibilityLabel(AppLocalized("Refresh")).disabled(state.busy)
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if !selected.isEmpty && !filtering {
+                VStack(spacing: 0) {
+                    #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
+                    Menu {
+                        Button(MusicSection.keepPlaylists.title) { removal = .keepPlaylists }
+                        Button(MusicSection.rebuildPlaylists.title, role: .destructive) { removal = .rebuildPlaylists }
+                        Button(MusicSection.deviceSongs.title, role: .destructive) { removal = .deviceSongs }
+                    } label: {
+                        Label(AppLocalized("Review removal"), systemImage: "minus.circle")
+                            .frame(minHeight: 44)
+                    }.disabled(state.busy)
+                    #endif
+                    LibraryAction(title: String(format: AppLocalized("Add %ld to playlist"), selected.count),
+                                  symbol: "text.badge.plus", enabled: !state.busy) { adding = true }
+                }
+            }
+        }
+        .sheet(isPresented: $adding) { MusicPlaylistTargetView(ticket: ticket, songs: selection) }
+        .sheet(item: $catalogSearch) { song in
+            NavigationStack {
+                MusicCatalogView(ticket: ticket, query: song.title + " " + song.artistName)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(AppLocalized("Done")) { catalogSearch = nil }.disabled(ticket.committing)
+                        }
+                    }
+            }.psycheEditorPresentation().interactiveDismissDisabled(ticket.committing)
+        }
+        #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
+        .sheet(isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
+               onDismiss: { if !ticket.committing { load() } }) {
+            if let removal {
+                NavigationStack {
+                    LocalMusicReviewView(ticket: ticket, section: removal, query: "",
+                                         candidates: Set(selection.map(LocalMusicCandidate.init)))
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button(AppLocalized("Done")) { self.removal = nil }.disabled(ticket.committing)
+                            }
+                        }
+                }.psycheEditorPresentation().interactiveDismissDisabled(ticket.committing)
+            }
+        }
+        #endif
+        .musicReviewPage(category?.name ?? page.title, state: state, ticket: ticket)
+        .onAppear { if index == nil && !state.busy { load() } }
+        .onChange(of: query) { _ in selected = []; expanded = []; revision = UUID() }
+        .task(id: revision) { await filter() }
+    }
+
+    private func groupHeader(_ group: MusicSongGroup) -> some View {
+        let open = expanded.contains(group.id)
+        return Button {
+            if open { expanded.remove(group.id) } else { expanded.insert(group.id) }
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(group.title).font(.headline).multilineTextAlignment(.leading)
+                    if !group.subtitle.isEmpty { Text(group.subtitle).font(.footnote).foregroundStyle(.secondary) }
+                }
+                Spacer()
+                Text(group.songs.count.formatted()).monospacedDigit().foregroundStyle(.secondary)
+                Image(systemName: open ? "chevron.up" : "chevron.down").font(.caption.bold())
+            }.libraryCard()
+        }.buttonStyle(.plain)
+    }
+
+    private func handoff(_ song: Song) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            MusicMatchTitle(song: song)
+            if let url = MusicLibraryService.musicLink(song.url) {
+                Link(destination: url) { Label(AppLocalized("Open in Music"), systemImage: "arrow.up.right.square") }
+                    .frame(minHeight: 44)
+            } else {
+                Text(song.title + " — " + song.artistName).textSelection(.enabled)
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Button { catalogSearch = song } label: {
+                    Label(MusicSection.catalog.title, systemImage: "magnifyingglass").frame(minHeight: 44)
+                }
+            }
+        }.libraryCard()
+    }
+
+    private func songRow(_ song: Song) -> some View {
+        HStack(spacing: 6) {
+            Button {
+                if !selected.insert(song.id).inserted { selected.remove(song.id) }
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    MusicNavigationRow(title: song.title, icon: "music.note",
+                                       detail: [song.artistName, song.albumTitle].compactMap { $0 }.joined(separator: " · "),
+                                       artwork: song.artwork, selection: selected.contains(song.id))
+                    HStack {
+                        if let value = song.duration, let seconds = Int(exactly: value.rounded()) {
+                            Text(String(format: "%d:%02d", seconds / 60, seconds % 60))
+                        }
+                        if let count = song.playCount {
+                            Text(String(format: AppLocalized("%ld plays"), count))
+                        }
+                        if page == .recent, let date = song.libraryAddedDate { Text(date, style: .date) }
+                        if page == .recentlyPlayed, let date = song.lastPlayedDate { Text(date, style: .relative) }
+                    }.font(.caption).foregroundStyle(.secondary).monospacedDigit().padding(.leading, 56)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            Button {
+                state.run(ticket) { try await MusicLibraryService.play([song]) }
+            } label: {
+                Image(systemName: "play.fill").frame(width: 44, height: 44)
+                    .floatingGlassControl(in: Circle())
+            }.accessibilityLabel(AppLocalized("Play")).disabled(state.busy || song.playParameters == nil)
+            Menu {
+                if song.playParameters != nil {
+                    Button { enqueue(song, next: true) } label: {
+                        Label(AppLocalized("Play next"), systemImage: "text.insert")
+                    }
+                    Button { enqueue(song, next: false) } label: {
+                        Label(AppLocalized("Play last"), systemImage: "text.append")
+                    }
+                }
+                if let url = MusicLibraryService.musicLink(song.url) {
+                    Link(destination: url) { Label(AppLocalized("Open in Music"), systemImage: "arrow.up.right.square") }
+                    ShareLink(item: url)
+                }
+                Button { catalogSearch = song } label: {
+                    Label(MusicSection.catalog.title, systemImage: "magnifyingglass")
+                }
+            } label: {
+                Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Circle())
+            }.disabled(state.busy).accessibilityLabel(AppLocalized("Song options"))
+        }.padding(.vertical, 2)
+    }
+
+    private func enqueue(_ song: Song, next: Bool) {
+        state.run(ticket) {
+            try await SystemMusicPlayer.shared.queue.insert(song, position: next ? .afterCurrentEntry : .tail)
+            state.message = AppLocalized("Added to the playback queue.")
+            ticket.musicSummary("Queued one song for playback. No library changes.")
+        }
+    }
+
+    private func load() {
+        selected = []
+        groups = []
+        expanded = []
+        index = nil
+        state.run(ticket) {
+            let value: MusicCollectionIndex
+            if let category { value = try await category.songs() }
+            else { value = try await MusicCollectionIndex.load(downloaded: page == .downloaded) }
+            try Task.checkCancellation()
+            index = value
+            revision = UUID()
+        }
+    }
+
+    private func filter() async {
+        guard let index else { return }
+        let current = revision
+        filtering = true
+        defer { if current == revision { filtering = false } }
+        do {
+            if !query.isEmpty { try await Task.sleep(nanoseconds: 180_000_000) }
+            let value = try await index.results(page, query: query)
+            try Task.checkCancellation()
+            guard revision == current else { return }
+            groups = value
+            if page == .duplicates || page == .versions { expanded = Set(value.prefix(4).map(\.id)) }
+            let total = value.reduce(0) { $0 + $1.songs.count }
+            if page == .reviewInMusic {
+                ticket.musicSummary("Found \(total) matches for manual review. No deletion performed or verified.")
+            } else {
+                ticket.musicSummary("On-device \(page.rawValue) review: \(total) songs in \(value.count) groups. No changes.")
+            }
+        } catch is CancellationError {
+        } catch { state.message = error.localizedDescription }
+    }
+}

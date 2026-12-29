@@ -102,6 +102,7 @@ struct BotEditorPage: View {
     @State private var alwaysAllowError: String?
     @State private var didLoadSoul = false
     @State private var isSaving = false
+    @State private var addingProvider = false
     @State private var presentedFeature: BotFeatureDestination?
 
     init(existingBot: BotProfile?, initialIsPrivate: Bool = false, onSaved: @escaping (BotProfile) -> Void = { _ in }) {
@@ -214,6 +215,9 @@ struct BotEditorPage: View {
         .sheet(item: $presentedFeature) { feature in
             featureSheet(feature)
                 .psycheEditorPresentation()
+        }
+        .sheet(isPresented: $addingProvider) {
+            AddProviderView().psycheEditorPresentation()
         }
         .onChange(of: inheritAllMCPServers) { inherit in
             guard !inherit, selectedMCPIds.isEmpty else { return }
@@ -471,10 +475,8 @@ struct BotEditorPage: View {
                     .padding(.horizontal, 18)
                     .accessibilityIdentifier("bot.editor.model.required")
                 if providerStore.chatEntries.isEmpty {
-                    NavigationLink { ProviderInstancesView() } label: {
-                        PsycheLabel("Add AI Provider", icon: .plus).frame(minHeight: 44)
-                    }
-                    .padding(.horizontal, 18)
+                    BotProviderActions(hasProviders: !providerStore.instances.isEmpty, adding: $addingProvider)
+                        .padding(.horizontal, 18)
                 }
             }
         }

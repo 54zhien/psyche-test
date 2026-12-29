@@ -12,7 +12,7 @@
 "NSHealthShareUsageDescription" = "Ina-access ng Psyche ang HealthKit para mabasa ng AI agent ang datos ng kalusugan gaya ng hakbang, tibok ng puso, tulog, at workout para sa iyo.";
 "NSHealthUpdateUsageDescription" = "Nagsusulat ang Psyche sa HealthKit para maitala ng AI agent ang datos ng kalusugan gaya ng hakbang, timbang, at inom ng tubig para sa iyo.";
 "NSContactsUsageDescription" = "Ina-access ng Psyche ang Contacts para makahanap, makapagpakita, at makapamahala ang AI agent ng iyong mga contact para sa iyo.";
-"NSAppleMusicUsageDescription" = "Makakahanap at makakapagpatugtog ang Psyche ng musika, makakapagsuri ng library at makakapagdagdag ng mga kanta o playlist na kinumpirma mo.";
+"NSAppleMusicUsageDescription" = "Naghahanap at nagpapatugtog ang Psyche ng musika at binabasa ang library at history ng pakikinig mo. Babaguhin lang nito ang mga kanta, rating, paborito, playlist o mga setting ng Music kapag kinumpirma mo.";
 "NSMicrophoneUsageDescription" = "Kailangan ng Psyche ng access sa mikropono para sa voice input sa chat.";
 "NSSpeechRecognitionUsageDescription" = "Gumagamit ang Psyche ng speech recognition para gawing text message ang iyong boses.";
 "NSHomeKitUsageDescription" = "Ina-access ng Psyche ang HomeKit para masuri at makontrol ng AI agent ang iyong mga smart home device para sa iyo.";

@@ -12,7 +12,7 @@
 "NSHealthShareUsageDescription" = "O Psyche acessa o HealthKit para que o agente de IA possa ler dados de saúde como passos, frequência cardíaca, sono e treinos em seu nome.";
 "NSHealthUpdateUsageDescription" = "O Psyche grava no HealthKit para que o agente de IA possa registrar dados de saúde como passos, peso e consumo de líquidos em seu nome.";
 "NSContactsUsageDescription" = "O Psyche acessa os Contatos para que o agente de IA possa buscar, exibir e organizar seus contatos em seu nome.";
-"NSAppleMusicUsageDescription" = "O Psyche pesquisa músicas, controla a reprodução, verifica sua biblioteca e adiciona as músicas ou playlists que você confirmar.";
+"NSAppleMusicUsageDescription" = "O Psyche busca e reproduz músicas e consulta sua biblioteca e seu histórico de reprodução. Músicas, avaliações, favoritos, playlists ou ajustes de Música só são alterados após a sua confirmação.";
 "NSMicrophoneUsageDescription" = "O Psyche precisa de acesso ao microfone para a entrada de voz no chat.";
 "NSSpeechRecognitionUsageDescription" = "O Psyche usa o reconhecimento de fala para transformar sua voz em mensagens de texto.";
 "NSHomeKitUsageDescription" = "O Psyche acessa o HomeKit para que o agente de IA possa verificar e controlar os dispositivos da casa inteligente em seu nome.";

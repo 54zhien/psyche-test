@@ -12,7 +12,7 @@
 "NSHealthShareUsageDescription" = "Psyche 需要访问健康数据，以便 AI 智能体代您读取步数、心率、睡眠和运动等数据。";
 "NSHealthUpdateUsageDescription" = "Psyche 需要写入健康数据的权限，以便 AI 智能体代您记录步数、体重和饮水量等数据。";
 "NSContactsUsageDescription" = "Psyche 需要访问通讯录，以便 AI 智能体代您搜索、查看和管理联系人。";
-"NSAppleMusicUsageDescription" = "Psyche 可搜索音乐、控制播放，并核对资料库已有歌曲。你确认后，才会添加所选歌曲或新建歌单。";
+"NSAppleMusicUsageDescription" = "Psyche 可搜索和播放音乐，读取资料库和播放记录。只有你确认后，才会更改歌曲、评分、收藏、歌单或「音乐」设置。";
 "NSMicrophoneUsageDescription" = "Psyche 需要使用麦克风进行语音转文字输入。";
 "NSSpeechRecognitionUsageDescription" = "Psyche 使用语音识别将您的语音转换为文字消息。";
 "NSHomeKitUsageDescription" = "Psyche 需要访问 HomeKit，以便 AI 智能体代您查询和控制智能家居设备。";

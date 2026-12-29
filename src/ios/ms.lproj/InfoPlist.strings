@@ -12,7 +12,7 @@
 "NSHealthShareUsageDescription" = "Psyche mengakses HealthKit supaya ejen AI dapat membaca data kesihatan seperti langkah, kadar denyutan jantung, tidur, dan senaman bagi pihak anda.";
 "NSHealthUpdateUsageDescription" = "Psyche menulis ke HealthKit supaya ejen AI dapat merekod data kesihatan seperti langkah, berat badan, dan pengambilan air bagi pihak anda.";
 "NSContactsUsageDescription" = "Psyche mengakses Kenalan supaya ejen AI dapat mencari, memaparkan, dan mengurus kenalan anda bagi pihak anda.";
-"NSAppleMusicUsageDescription" = "Psyche boleh mencari muzik, mengawal main balik, menyemak pustaka dan menambah lagu atau senarai main yang anda sahkan.";
+"NSAppleMusicUsageDescription" = "Psyche mencari dan memainkan muzik serta membaca pustaka dan sejarah main balik anda. Lagu, penilaian, kegemaran, senarai main atau tetapan Muzik hanya diubah selepas anda mengesahkannya.";
 "NSMicrophoneUsageDescription" = "Psyche memerlukan akses mikrofon untuk input suara dalam perbualan.";
 "NSSpeechRecognitionUsageDescription" = "Psyche menggunakan pengecaman pertuturan untuk menukar suara anda kepada mesej teks.";
 "NSHomeKitUsageDescription" = "Psyche mengakses HomeKit supaya ejen AI dapat menyemak dan mengawal peranti rumah pintar anda bagi pihak anda.";

@@ -12,7 +12,7 @@
 "NSHealthShareUsageDescription" = "Psyche uzyskuje dostęp do HealthKit, aby agent AI mógł odczytywać dane zdrowotne, takie jak kroki, tętno, sen i treningi, w Twoim imieniu.";
 "NSHealthUpdateUsageDescription" = "Psyche zapisuje dane w HealthKit, aby agent AI mógł rejestrować dane zdrowotne, takie jak kroki, waga i wypite płyny, w Twoim imieniu.";
 "NSContactsUsageDescription" = "Psyche uzyskuje dostęp do Kontaktów, aby agent AI mógł wyszukiwać, wyświetlać i porządkować Twoje kontakty w Twoim imieniu.";
-"NSAppleMusicUsageDescription" = "Psyche wyszukuje muzykę, steruje odtwarzaniem, sprawdza zawartość biblioteki oraz dodaje zatwierdzone utwory lub playlisty.";
+"NSAppleMusicUsageDescription" = "Psyche wyszukuje i odtwarza muzykę oraz odczytuje bibliotekę i historię słuchania. Zmiany utworów, ocen, ulubionych, playlist i ustawień aplikacji Muzyka wymagają potwierdzenia.";
 "NSMicrophoneUsageDescription" = "Psyche potrzebuje dostępu do mikrofonu na potrzeby wprowadzania głosowego w czacie.";
 "NSSpeechRecognitionUsageDescription" = "Psyche używa rozpoznawania mowy, aby zamieniać Twój głos na wiadomości tekstowe.";
 "NSHomeKitUsageDescription" = "Psyche uzyskuje dostęp do HomeKit, aby agent AI mógł sprawdzać i sterować urządzeniami inteligentnego domu w Twoim imieniu.";

@@ -100,7 +100,7 @@
 		<true/>
 	</dict>
 	<key>NSAppleMusicUsageDescription</key>
-	<string>Psyche can search and control playback, check your music library for existing songs and add the songs or playlists you confirm.</string>
+	<string>Psyche searches and plays music, reads your library and play history, and changes songs, ratings, favorites, playlists or Music settings only after you confirm.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Psyche uses Bluetooth so the AI agent can scan for, connect to, and communicate with nearby BLE devices on your behalf.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>

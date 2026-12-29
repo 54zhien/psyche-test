@@ -3,6 +3,18 @@ import MusicKit
 import Vision
 import ImageIO
 
+enum MusicImportDestination: String, CaseIterable {
+    case library, playlist, both
+
+    var title: String {
+        switch self {
+        case .library: return AppLocalized("Library only")
+        case .playlist: return AppLocalized("Playlist only")
+        case .both: return AppLocalized("Both")
+        }
+    }
+}
+
 struct MusicImportLine: Identifiable, Sendable {
     let id = UUID()
     let input: String
@@ -16,42 +28,55 @@ struct MusicImportLine: Identifiable, Sendable {
 }
 
 struct MusicImportIndex: Sendable {
-    private var keys = Set<String>()
+    private var ids = Set<MusicItemID>()
+    private var recordings = Set<String>()
+    private var metadata = Set<String>()
+    private var untagged = Set<String>()
 
     func contains(_ song: Song) -> Bool {
-        !keys.isDisjoint(with: Self.identifiers(song))
+        if ids.contains(song.id) { return true }
+        if let code = Self.recording(song) {
+            if recordings.contains(code) { return true }
+            return Self.metadataKey(song).map(untagged.contains) ?? false
+        }
+        return Self.metadataKey(song).map(metadata.contains) ?? false
     }
 
     mutating func insert(_ song: Song) {
-        keys.formUnion(Self.identifiers(song))
+        ids.insert(song.id)
+        let code = Self.recording(song)
+        if let code { recordings.insert(code) }
+        if let key = Self.metadataKey(song) {
+            metadata.insert(key)
+            if code == nil { untagged.insert(key) }
+        }
     }
 
-    // A library ID may differ from a catalog ID. Preserve versions when
-    // matching local imports that have neither a catalog ID nor an ISRC.
-    private static func identifiers(_ song: Song) -> [String] {
-        var values = ["id:" + song.id.rawValue]
-        if let isrc = song.isrc, !isrc.isEmpty { values.append("isrc:" + isrc.uppercased()) }
-        if let album = song.albumTitle, !album.isEmpty, let duration = song.duration {
-            let metadata = [song.title, song.artistName, album].map(MusicImportSource.normalized).joined(separator: "|")
-            values.append("metadata:\(metadata)|\(Int(duration.rounded()))")
-        }
-        return values
+    static func recording(_ song: Song) -> String? {
+        guard let value = song.isrc?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else { return nil }
+        return value.uppercased()
+    }
+
+    static func sameRecording(_ first: Song, _ second: Song) -> Bool {
+        if let a = recording(first), let b = recording(second) { return a == b }
+        if first.id == second.id { return true }
+        guard let key = metadataKey(first) else { return false }
+        return key == metadataKey(second)
+    }
+
+    // Metadata is a fallback only when an ISRC is missing on either side.
+    private static func metadataKey(_ song: Song) -> String? {
+        guard let album = song.albumTitle, !album.isEmpty, let duration = song.duration,
+              let seconds = Int(exactly: duration.rounded()), seconds > 0 else { return nil }
+        let fields = [song.title, song.artistName, album].map(MusicImportSource.normalized)
+        guard !fields.contains("") else { return nil }
+        return fields.joined(separator: "\u{1f}") + "|\(seconds)"
     }
 
     static func read() async throws -> Self {
         var index = Self()
-        var request = MusicLibraryRequest<Song>()
-        request.limit = 300
-        var firstID: MusicItemID?
-        while true {
-            try Task.checkCancellation()
-            let songs = try await request.response().items
-            guard let first = songs.first, first.id != firstID else { break }
-            firstID = first.id
-            for song in songs { index.insert(song) }
-            request.offset += songs.count
-            if !songs.hasNextBatch && songs.count < request.limit { break }
-        }
+        for song in try await MusicLibraryService.all(Song.self) { index.insert(song) }
         return index
     }
 }
@@ -65,7 +90,7 @@ enum MusicImportSource {
             case .noAccount: return AppLocalized("Sign in to an active Apple Music subscription to import songs.")
             case .syncOff: return AppLocalized("Turn on Sync Library in Music settings, then try again.")
             case .access: return AppLocalized("Allow media and Apple Music access for Psyche, then try again.")
-            case .badURL: return AppLocalized("Use an Apple Music song or public playlist link.")
+            case .badURL: return AppLocalized("Use an Apple Music song, album or public playlist link.")
             case .unreadable: return AppLocalized("Choose a readable text file or a playlist screenshot.")
             case .tooLarge: return AppLocalized("Split this list into smaller parts before importing.")
             case .emptyImage: return AppLocalized("No text found. Try a clearer screenshot or paste the list.")
@@ -75,9 +100,7 @@ enum MusicImportSource {
     }
 
     static func authorize() async throws {
-        let status = await MusicAuthorization.request()
-        guard status == .authorized else { throw Issue.access }
-        try Task.checkCancellation()
+        try await MusicLibraryService.requestAccess()
         let subscription = try await MusicSubscription.current
         guard subscription.canPlayCatalogContent else { throw Issue.noAccount }
         guard subscription.hasCloudLibraryEnabled else { throw Issue.syncOff }
@@ -112,10 +135,17 @@ enum MusicImportSource {
             }
             let path = url.path.split(separator: "/").map(String.init)
             guard let last = path.last else { throw Issue.badURL }
-            if path.contains("playlist"), last.hasPrefix("pl.") {
-                return try await playlist(MusicItemID(last))
-            }
             let trackID = url.queryItems?.first(where: { $0.name == "i" })?.value
+            if trackID == nil, path.contains("playlist"), last.hasPrefix("pl.") {
+                let request = MusicCatalogResourceRequest<Playlist>(matching: \.id, equalTo: MusicItemID(last))
+                guard let item = try await request.response().items.first else { throw Issue.noTracks }
+                return try await tracks(item.with([.tracks]).tracks)
+            }
+            if trackID == nil, path.contains("album"), last.allSatisfy(\.isNumber) {
+                let request = MusicCatalogResourceRequest<Album>(matching: \.id, equalTo: MusicItemID(last))
+                guard let item = try await request.response().items.first else { throw Issue.noTracks }
+                return try await tracks(item.with([.tracks]).tracks)
+            }
             guard let id = trackID ?? (path.contains("song") ? last : nil),
                   !id.isEmpty, id.allSatisfy(\.isNumber) else { throw Issue.badURL }
             let request = MusicCatalogResourceRequest<Song>(matching: \.id, equalTo: MusicItemID(id))
@@ -151,7 +181,7 @@ enum MusicImportSource {
             return [MusicImportLine(input: input, options: [], selected: false, note: AppLocalized("No match"))]
         }
         let top = score(best)
-        let recordings = Set(ranked.filter { score($0) == top }.map { $0.isrc ?? $0.id.rawValue })
+        let recordings = Set(ranked.filter { score($0) == top }.map { MusicImportIndex.recording($0) ?? $0.id.rawValue })
         let confident = top >= 2 && recordings.count == 1 && best.playParameters != nil
         return [MusicImportLine(input: input, options: ranked, selected: confident,
                                 note: confident ? nil : AppLocalized("Check the version"))]
@@ -161,18 +191,10 @@ enum MusicImportSource {
         MusicImportLine(input: song.title, options: [song], selected: song.playParameters != nil)
     }
 
-    private static func playlist(_ id: MusicItemID) async throws -> [MusicImportLine] {
-        let request = MusicCatalogResourceRequest<Playlist>(matching: \.id, equalTo: id)
-        guard let item = try await request.response().items.first else { throw Issue.noTracks }
-        var batch = try await item.with([.tracks]).tracks
+    private static func tracks(_ source: MusicItemCollection<Track>?) async throws -> [MusicImportLine] {
         var entries = [MusicImportLine]()
-        while let tracks = batch {
-            try Task.checkCancellation()
-            for track in tracks {
-                if case let .song(song) = track { entries.append(exact(song)) }
-            }
-            guard tracks.hasNextBatch, !tracks.isEmpty else { break }
-            batch = try await tracks.nextBatch()
+        for track in try await MusicLibraryService.batches(source) {
+            if case let .song(song) = track { entries.append(exact(song)) }
         }
         guard !entries.isEmpty else { throw Issue.noTracks }
         return entries

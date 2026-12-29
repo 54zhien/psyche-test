@@ -63,6 +63,8 @@ struct BotApprovalRequest: Identifiable, Equatable, Sendable {
     /// cancellation, API access and identity stay on the executing Bot.
     var originatingSessionId: String? = nil
     var requestingEndpointID: String? = nil
+    /// Only the active chat displays this preview. The inbox uses the bounded summary.
+    var commandPreview: String? = nil
 }
 
 /// Registry of pending Bot approval prompts and the continuations waiting on
@@ -118,9 +120,12 @@ final class BotApprovalCenter: ObservableObject {
 
     // MARK: - Queries
 
-    func presentedApprovals(inSession sessionId: String) -> [BotApprovalRequest] {
-        guard !sessionId.isEmpty else { return [] }
-        return pending.filter { $0.sessionId == sessionId || $0.originatingSessionId == sessionId }
+    func presentedApprovals(inSessions sessionIds: [String]) -> [BotApprovalRequest] {
+        let visible = Set(sessionIds.filter { !$0.isEmpty })
+        guard !visible.isEmpty else { return [] }
+        return pending.filter { request in
+            visible.contains(request.sessionId) || request.originatingSessionId.map(visible.contains) == true
+        }
     }
 
     func pendingApprovals(inSession sessionId: String) -> [BotApprovalRequest] {

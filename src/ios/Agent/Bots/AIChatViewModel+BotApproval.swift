@@ -139,7 +139,9 @@ extension AIChatViewModel {
                 argumentSummary: BotApprovalPolicy.argumentSummary(args: args),
                 detail: assessment.message,
                 createdAt: Date(),
-                originatingSessionId: origin
+                originatingSessionId: origin,
+                commandPreview: toolName == "shell_execute"
+                    ? BotApprovalPolicy.argumentSummary(args: args, maxLength: 0) : nil
             )
             botApprovalGateLogger.info(
                 "[BotApproval] WAIT tool=\(toolName) id=\(toolUseId) bot=\(profile.id.prefix(8)) reason=\(assessment.reason.rawValue)"

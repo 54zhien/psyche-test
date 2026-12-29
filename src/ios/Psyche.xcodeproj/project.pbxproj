@@ -704,6 +704,22 @@
 		CF0C17C9F03663B27DE180D8 /* PhotoLibraryScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15D30767B2CE3005F46FF127 /* PhotoLibraryScanner.swift */; };
 		E3690EE30CF71FF6C79C1059 /* PhotoLibraryReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD88E427B88090F17EC7C4F7 /* PhotoLibraryReviewView.swift */; };
 		7213E1BCBBA480803FC7429F /* LibraryReviewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6175D8054B2ADA33AA9621D /* LibraryReviewSheet.swift */; };
+		A931DF111A980027720B0102 /* LocalMusicBridge.m in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B0002 /* LocalMusicBridge.m */; };
+		A931DF111A980027720B0103 /* LocalMusicLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B0003 /* LocalMusicLibrary.swift */; };
+		A931DF111A980027720B0104 /* LocalMusicReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B0004 /* LocalMusicReviewView.swift */; };
+		A931DF111A980027720B010D /* LocalPlaylistEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B000D /* LocalPlaylistEditor.swift */; };
+		A931DF111A980027720B010E /* LocalMusicModels.m in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B000E /* LocalMusicModels.m */; };
+		A931DF111A980027720B010F /* LocalMusicFolders.swift in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B000F /* LocalMusicFolders.swift */; };
+		A931DF111A980027720B0110 /* LocalMusicPins.swift in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B0010 /* LocalMusicPins.swift */; };
+		A931DF111A980027720B0111 /* LocalMusicRebuild.swift in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B0011 /* LocalMusicRebuild.swift */; };
+		A931DF111A980027720B0105 /* MusicCatalogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B0005 /* MusicCatalogView.swift */; };
+		A931DF111A980027720B0106 /* MusicCloudLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B0006 /* MusicCloudLibrary.swift */; };
+		A931DF111A980027720B0107 /* MusicFoldersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B0007 /* MusicFoldersView.swift */; };
+		A931DF111A980027720B0108 /* MusicLibraryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B0008 /* MusicLibraryService.swift */; };
+		A931DF111A980027720B0109 /* MusicPlaylistsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B0009 /* MusicPlaylistsView.swift */; };
+		A931DF111A980027720B010A /* MusicPlaylistTargetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B000A /* MusicPlaylistTargetView.swift */; };
+		A931DF111A980027720B010B /* MusicReviewState.swift in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B000B /* MusicReviewState.swift */; };
+		A931DF111A980027720B010C /* MusicWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A931DF111A980027720B000C /* MusicWorkspaceView.swift */; };
 		FE115F74BE2709CEB6B7837F /* UserAskCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 791847408A92CF0D2161F33A /* UserAskCardView.swift */; };
 		E5UAS0001 /* UserAskSummaryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5UAR0001 /* UserAskSummaryView.swift */; };
 		LOC00001 /* AppLocalization.swift in Sources */ = {isa = PBXBuildFile; fileRef = LOC00002 /* AppLocalization.swift */; };
@@ -840,6 +856,23 @@
 		15D30767B2CE3005F46FF127 /* PhotoLibraryScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryScanner.swift; sourceTree = "<group>"; };
 		CD88E427B88090F17EC7C4F7 /* PhotoLibraryReviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryReviewView.swift; sourceTree = "<group>"; };
 		D6175D8054B2ADA33AA9621D /* LibraryReviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryReviewSheet.swift; sourceTree = "<group>"; };
+		A931DF111A980027720B0001 /* LocalMusicBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = LocalMusicBridge.h; sourceTree = "<group>"; };
+		A931DF111A980027720B0002 /* LocalMusicBridge.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = LocalMusicBridge.m; sourceTree = "<group>"; };
+		A931DF111A980027720B0003 /* LocalMusicLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalMusicLibrary.swift; sourceTree = "<group>"; };
+		A931DF111A980027720B0004 /* LocalMusicReviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalMusicReviewView.swift; sourceTree = "<group>"; };
+		A931DF111A980027720B000D /* LocalPlaylistEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalPlaylistEditor.swift; sourceTree = "<group>"; };
+		A931DF111A980027720B000E /* LocalMusicModels.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = LocalMusicModels.m; sourceTree = "<group>"; };
+		A931DF111A980027720B000F /* LocalMusicFolders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalMusicFolders.swift; sourceTree = "<group>"; };
+		A931DF111A980027720B0010 /* LocalMusicPins.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalMusicPins.swift; sourceTree = "<group>"; };
+		A931DF111A980027720B0011 /* LocalMusicRebuild.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalMusicRebuild.swift; sourceTree = "<group>"; };
+		A931DF111A980027720B0005 /* MusicCatalogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicCatalogView.swift; sourceTree = "<group>"; };
+		A931DF111A980027720B0006 /* MusicCloudLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicCloudLibrary.swift; sourceTree = "<group>"; };
+		A931DF111A980027720B0007 /* MusicFoldersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicFoldersView.swift; sourceTree = "<group>"; };
+		A931DF111A980027720B0008 /* MusicLibraryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicLibraryService.swift; sourceTree = "<group>"; };
+		A931DF111A980027720B0009 /* MusicPlaylistsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicPlaylistsView.swift; sourceTree = "<group>"; };
+		A931DF111A980027720B000A /* MusicPlaylistTargetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicPlaylistTargetView.swift; sourceTree = "<group>"; };
+		A931DF111A980027720B000B /* MusicReviewState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicReviewState.swift; sourceTree = "<group>"; };
+		A931DF111A980027720B000C /* MusicWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicWorkspaceView.swift; sourceTree = "<group>"; };
 		791847408A92CF0D2161F33A /* UserAskCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserAskCardView.swift; sourceTree = "<group>"; };
 		E5UAR0001 /* UserAskSummaryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UserAskSummaryView.swift"; sourceTree = "<group>"; };
 		7F0DF01D0B /* ToolFoldPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolFoldPlanner.swift; sourceTree = "<group>"; };
@@ -2822,6 +2855,30 @@
 			path = Environment;
 			sourceTree = "<group>";
 		};
+		A931DF111A980027720B0000 /* Music */ = {
+			isa = PBXGroup;
+			children = (
+				A931DF111A980027720B0001 /* LocalMusicBridge.h */,
+				A931DF111A980027720B0002 /* LocalMusicBridge.m */,
+				A931DF111A980027720B0003 /* LocalMusicLibrary.swift */,
+				A931DF111A980027720B0004 /* LocalMusicReviewView.swift */,
+				A931DF111A980027720B000D /* LocalPlaylistEditor.swift */,
+				A931DF111A980027720B000E /* LocalMusicModels.m */,
+				A931DF111A980027720B000F /* LocalMusicFolders.swift */,
+				A931DF111A980027720B0010 /* LocalMusicPins.swift */,
+				A931DF111A980027720B0011 /* LocalMusicRebuild.swift */,
+				A931DF111A980027720B0005 /* MusicCatalogView.swift */,
+				A931DF111A980027720B0006 /* MusicCloudLibrary.swift */,
+				A931DF111A980027720B0007 /* MusicFoldersView.swift */,
+				A931DF111A980027720B0008 /* MusicLibraryService.swift */,
+				A931DF111A980027720B0009 /* MusicPlaylistsView.swift */,
+				A931DF111A980027720B000A /* MusicPlaylistTargetView.swift */,
+				A931DF111A980027720B000B /* MusicReviewState.swift */,
+				A931DF111A980027720B000C /* MusicWorkspaceView.swift */,
+			);
+			path = Music;
+			sourceTree = "<group>";
+		};
 		F1V00010 /* Chat */ = {
 			isa = PBXGroup;
 			children = (
@@ -2830,6 +2887,7 @@
 				E5F200012 /* PsycheMediaViews.swift */,
 				E5F200013 /* AssistantBlockView.swift */,
 				ECA79686677536595597A7B4 /* LibraryReviewTools.swift */,
+				A931DF111A980027720B0000 /* Music */,
 				0A7F20045566A07A2197F734 /* MusicLibraryImport.swift */,
 				9CA7A80C889A4C4497B6F1EA /* MusicLibraryImportView.swift */,
 				15D30767B2CE3005F46FF127 /* PhotoLibraryScanner.swift */,
@@ -3551,6 +3609,22 @@
 				CF0C17C9F03663B27DE180D8 /* PhotoLibraryScanner.swift in Sources */,
 				E3690EE30CF71FF6C79C1059 /* PhotoLibraryReviewView.swift in Sources */,
 				7213E1BCBBA480803FC7429F /* LibraryReviewSheet.swift in Sources */,
+				A931DF111A980027720B0102 /* LocalMusicBridge.m in Sources */,
+				A931DF111A980027720B0103 /* LocalMusicLibrary.swift in Sources */,
+				A931DF111A980027720B0104 /* LocalMusicReviewView.swift in Sources */,
+				A931DF111A980027720B010D /* LocalPlaylistEditor.swift in Sources */,
+				A931DF111A980027720B010E /* LocalMusicModels.m in Sources */,
+				A931DF111A980027720B010F /* LocalMusicFolders.swift in Sources */,
+				A931DF111A980027720B0110 /* LocalMusicPins.swift in Sources */,
+				A931DF111A980027720B0111 /* LocalMusicRebuild.swift in Sources */,
+				A931DF111A980027720B0105 /* MusicCatalogView.swift in Sources */,
+				A931DF111A980027720B0106 /* MusicCloudLibrary.swift in Sources */,
+				A931DF111A980027720B0107 /* MusicFoldersView.swift in Sources */,
+				A931DF111A980027720B0108 /* MusicLibraryService.swift in Sources */,
+				A931DF111A980027720B0109 /* MusicPlaylistsView.swift in Sources */,
+				A931DF111A980027720B010A /* MusicPlaylistTargetView.swift in Sources */,
+				A931DF111A980027720B010B /* MusicReviewState.swift in Sources */,
+				A931DF111A980027720B010C /* MusicWorkspaceView.swift in Sources */,
 				FE115F74BE2709CEB6B7837F /* UserAskCardView.swift in Sources */,
 				E5UAS0001 /* UserAskSummaryView.swift in Sources */,
 				E5F200004 /* ChatMessageViews.swift in Sources */,
@@ -4139,7 +4213,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_PREPROCESSOR_DEFINITIONS = (
@@ -4162,7 +4236,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -4181,7 +4255,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_PREPROCESSOR_DEFINITIONS = (
@@ -4228,7 +4302,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -4324,7 +4398,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MARKETING_VERSION = 26.1228.1;
+				MARKETING_VERSION = 26.1229.1;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -4388,7 +4462,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MARKETING_VERSION = 26.1228.1;
+				MARKETING_VERSION = 26.1229.1;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				SDKROOT = iphoneos;
@@ -4405,7 +4479,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Psyche.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				FRAMEWORK_SEARCH_PATHS = (
@@ -4455,12 +4529,16 @@
 		E51000073 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				PSYCHE_MUSIC_EXCLUSIONS = "LocalMusicBridge.m LocalMusicLibrary.swift LocalMusicReviewView.swift LocalPlaylistEditor.swift LocalMusicModels.m LocalMusicFolders.swift LocalMusicPins.swift LocalMusicRebuild.swift";
+				EXCLUDED_SOURCE_FILE_NAMES = "$(inherited) $(PSYCHE_MUSIC_EXCLUSIONS)";
+				GCC_PREPROCESSOR_DEFINITIONS = "$(inherited) $(PSYCHE_MUSIC_CONDITION)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) $(PSYCHE_MUSIC_CONDITION)";
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Psyche.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				FRAMEWORK_SEARCH_PATHS = (
@@ -4512,7 +4590,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
@@ -4538,7 +4616,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
@@ -4564,7 +4642,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = FileProvider/FileProvider.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = FileProvider/Info.plist;
@@ -4590,7 +4668,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = FileProvider/FileProvider.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = FileProvider/Info.plist;
@@ -4616,7 +4694,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = AgentWidget/AgentWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = AgentWidget/Info.plist;
@@ -4642,7 +4720,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = AgentWidget/AgentWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = AgentWidget/Info.plist;
@@ -4667,7 +4745,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_DEBUG_DYLIB = NO;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -4691,7 +4769,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_DEBUG_DYLIB = NO;
 				GENERATE_INFOPLIST_FILE = YES;

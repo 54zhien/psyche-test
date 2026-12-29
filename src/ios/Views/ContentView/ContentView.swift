@@ -97,9 +97,6 @@ struct ContentView: View {
     /// [T-ios-crash-contextmenu-uaf]). `.task` is owned by the view graph
     /// and cancelled with it.
     @State var sessionRefreshCooldownDeadline: Date?
-    /// Whether the initial session load has completed.
-    @State var didInitialLoad = false
-
     // One per window. Only the roster and the search dock observe
     // edits, so typing doesn't rebuild the whole navigation stack.
     @State var homeControls = HomeListControls()
@@ -435,8 +432,6 @@ struct ContentView: View {
                 CrashReporter.shared.clearCrashLoopFlag()
                 shareLog.warning("[Share] .task: crash-loop detected — skipping session restore, staying on Home")
             }
-            // Stay on the Home Bot List on normal cold launch.
-            didInitialLoad = true
             CrashBreadcrumbs.record("home.loaded", detail: "end")
             fetchAlarmsIfNeeded()
         }

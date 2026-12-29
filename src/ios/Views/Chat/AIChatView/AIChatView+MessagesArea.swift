@@ -95,7 +95,10 @@ extension AIChatView {
                         if let sid = vm.sessionId, !isChatSearchActive {
                             PsychePendingQuestions(sessions: [sid], panel: $pendingQuestionPanel) { dismissChatKeyboard() }
                         }
-                        BotApprovalBannerHost(sessionId: vm.sessionId)
+                        BotApprovalBannerHost(
+                            sessionIds: vm.sessionId.map { [$0] } ?? [],
+                            maximumWidth: maxContentWidth, sideInset: composerSideInset
+                        )
                         composerStack
                     }
                     inputPopupOverlay

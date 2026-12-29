@@ -12,7 +12,7 @@
 "NSHealthShareUsageDescription" = "Psyche, yapay zekâ aracısının adım, kalp atış hızı, uyku ve antrenman gibi sağlık verilerinizi sizin adınıza okuyabilmesi için HealthKit'e erişir.";
 "NSHealthUpdateUsageDescription" = "Psyche, yapay zekâ aracısının adım, kilo ve su tüketimi gibi sağlık verilerini sizin adınıza kaydedebilmesi için HealthKit'e yazar.";
 "NSContactsUsageDescription" = "Psyche, yapay zekâ aracısının kişilerinizi sizin adınıza arayabilmesi, görüntüleyebilmesi ve yönetebilmesi için Kişiler'e erişir.";
-"NSAppleMusicUsageDescription" = "Psyche müzik arar, çalmayı denetler, arşivdeki parçaları kontrol eder ve onayladığınız parçaları veya listeleri ekler.";
+"NSAppleMusicUsageDescription" = "Psyche müzik arar ve çalar, arşivinizi ve dinleme geçmişinizi okur. Şarkıları, puanları, favorileri, listeleri veya Müzik ayarlarını yalnızca siz onayladıktan sonra değiştirir.";
 "NSMicrophoneUsageDescription" = "Psyche, sohbette sesli giriş için mikrofon erişimine gereksinim duyar.";
 "NSSpeechRecognitionUsageDescription" = "Psyche, sesinizi metin mesajına dönüştürmek için konuşma tanımayı kullanır.";
 "NSHomeKitUsageDescription" = "Psyche, yapay zekâ aracısının akıllı ev aygıtlarınızı sizin adınıza sorgulayabilmesi ve denetleyebilmesi için HomeKit'e erişir.";

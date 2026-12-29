@@ -1,216 +1,154 @@
-//  `BotApprovalBannerHost` is mounted in the chat's bottom composer stack
-//  (see AIChatView+MessagesArea.swift `chatMessagesWithBottomBar`), directly
-//  above the input bar. It shows the first pending `BotApprovalCenter`
-//  request belonging to the visible session, so the human can answer without
-//  scrolling to the tool block or sending a message. The card itself only
-//  reports the tap to the center; the waiting tool task resumes from
-//  `BotApprovalCenter` and either executes or returns the denial to the model.
-//
-//  Kept in the AIChatView folder (file-system synchronized Xcode group) so no
-//  pbxproj edit is needed to add it.
-
 import SwiftUI
 
-/// Always-visible banner slot for pending Bot tool approvals in one session.
-/// Renders nothing when the session has no pending requests.
 struct BotApprovalBannerHost: View {
-    let sessionId: String?
+    let sessionIds: [String]
+    let maximumWidth: CGFloat?
+    let sideInset: CGFloat
 
     @ObservedObject private var center = BotApprovalCenter.shared
     @ObservedObject private var botStore = BotStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var pendingRequests: [BotApprovalRequest] {
-        guard let sid = sessionId, !sid.isEmpty else { return [] }
-        return center.presentedApprovals(inSession: sid)
-    }
-
     var body: some View {
-        let requests = pendingRequests
+        let requests = center.presentedApprovals(inSessions: sessionIds)
         Group {
             if let request = requests.first {
                 BotApprovalCardView(
                     request: request,
                     bot: botStore.bot(id: request.botId),
-                    remaining: max(0, requests.count - 1),
+                    remaining: requests.count - 1,
                     onAllow: { center.approve(id: request.id) },
                     onDeny: { center.deny(id: request.id) }
                 )
-                .padding(.horizontal, PsycheSpacing.md)
-                .padding(.top, PsycheSpacing.xsPlus)
-                .padding(.bottom, PsycheSpacing.sm)
-                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                .id(request.id)
+                .composerDockWidth(maximumWidth, inset: sideInset)
+                .padding(.vertical, PsycheSpacing.sm)
+                .transition(reduceMotion ? .opacity : .scale(scale: 0.96, anchor: .bottom).combined(with: .opacity))
             }
         }
-        .animation(PsycheMotion.resolved(PsycheMotion.quick, reduceMotion: reduceMotion), value: requests.map(\.id))
+        .animation(PsycheMotion.resolved(PsycheMotion.quick, reduceMotion: reduceMotion), value: requests.first?.id)
     }
 }
 
-/// Approval prompt card: Bot identity, the tool it wants to run, a readable
-/// argument summary, and the Allow once / Deny actions.
 struct BotApprovalCardView: View {
     let request: BotApprovalRequest
     let bot: BotProfile?
-    /// How many more requests are queued for this session behind this one.
     let remaining: Int
     let onAllow: () -> Void
     let onDeny: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var botDisplayName: String {
         let live = bot?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return live.isEmpty ? request.botName : live
     }
 
-    private var summaryText: String {
-        request.argumentSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+    private var arguments: String {
+        let text = (request.commandPreview ?? request.argumentSummary)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if request.toolName == "shell_execute", text.hasPrefix("command: ") {
+            return String(text.dropFirst("command: ".count))
+        }
+        return text
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: PsycheSpacing.smPlus) {
-            header
-            toolRow
-            if !summaryText.isEmpty {
-                argumentBox
+        VStack(spacing: PsycheSpacing.md) {
+            ViewThatFits(in: .vertical) {
+                details.fixedSize(horizontal: false, vertical: true)
+                ScrollView { details }
+                    .psychePanelScrollBehavior()
             }
-            Text(AppLocalized("This step is paused until you decide. Allow runs this tool call once; Deny refuses it and tells the Bot."))
-                .font(PsycheTypography.bodySmall)
-                .foregroundStyle(PsycheColors.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            actionRow
+            .frame(maxHeight: 216)
+            actions.layoutPriority(1)
         }
-        .padding(PsycheSpacing.lg)
-        .background(
-            RoundedRectangle(cornerRadius: PsycheRadius.surface, style: .continuous)
-                .fill(PsycheColors.bgElevatedPrimary)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: PsycheRadius.surface, style: .continuous)
-                .stroke(PsycheColors.borderDefault, lineWidth: PsycheMetrics.AgentCard.borderWidth)
-        )
-        .shadow(color: Color.black.opacity(0.16), radius: 16, x: 0, y: 6)
+        .padding(PsycheSpacing.md)
+        .frame(maxWidth: .infinity)
+        .psycheFloatingGlassSheet(cornerRadius: PsycheControlHeight.standard / 2 + PsycheSpacing.md)
         .accessibilityElement(children: .contain)
     }
 
-    // MARK: - Header
-
-    private var header: some View {
-        HStack(alignment: .center, spacing: PsycheSpacing.smPlus) {
-            BloubAvatar(name: bot?.name ?? "", size: 32, botID: bot?.id, activity: .alert)
-                .frame(width: 36, height: 36)
-                .overlay(
-                    RoundedRectangle(cornerRadius: PsycheRadius.md, style: .continuous)
-                        .stroke(PsycheColors.borderLight, lineWidth: PsycheMetrics.AgentCard.borderWidth)
-                )
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: PsycheSpacing.xs) {
-                    PsycheIconView(systemName: "hand.raised.fill", size: 10)
-                        .foregroundStyle(PsycheColors.statusWarningText)
-                    Text(AppLocalized("Permission needed"))
-                        .font(PsycheTypography.labelMedium)
-                        .foregroundStyle(PsycheColors.statusWarningText)
+    private var details: some View {
+        VStack(alignment: .leading, spacing: PsycheSpacing.md) {
+            HStack(spacing: PsycheSpacing.smPlus) {
+                BloubAvatar(name: botDisplayName, size: 34, botID: bot?.id, activity: .alert)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: botDisplayName)
+                        .font(.headline)
+                        .foregroundStyle(PsycheColors.textPrimary)
+                        .lineLimit(1)
+                    Text("Permission needed")
+                        .font(.subheadline)
+                        .foregroundStyle(PsycheColors.textSecondary)
                 }
-                Text(verbatim: botDisplayName)
-                    .font(PsycheTypography.bodyMedium)
-                    .foregroundStyle(PsycheColors.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+                if remaining > 0 {
+                    Text(verbatim: "+\(remaining)")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(PsycheSettingsPalette.recess, in: Capsule())
+                        .accessibilityLabel(Text("More pending approvals"))
+                        .accessibilityValue(Text(verbatim: "\(remaining)"))
+                }
             }
+            .padding(.horizontal, 6)
+            .padding(.top, 4)
 
-            Spacer(minLength: PsycheSpacing.sm)
-
-            if remaining > 0 {
-                Text(verbatim: "+\(remaining)")
-                    .font(PsycheTypography.labelSmall)
-                    .foregroundStyle(PsycheColors.textSecondary)
-                    .padding(.horizontal, PsycheSpacing.xsPlus)
-                    .padding(.vertical, PsycheSpacing.xxs)
-                    .background(PsycheColors.bgTertiary, in: Capsule())
-                    .accessibilityLabel(Text(AppLocalized("More pending approvals")))
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    PsycheIconView(request.toolName == "shell_execute" ? .terminal : .command, size: 16)
+                        .accessibilityHidden(true)
+                    Text(verbatim: request.toolName)
+                        .font(.system(.footnote, design: .monospaced).weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(PsycheColors.textSecondary)
+                let text = arguments
+                if !text.isEmpty {
+                    Text(verbatim: text)
+                        .font(.system(.footnote, design: .monospaced))
+                        .foregroundStyle(PsycheColors.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
             }
-        }
-    }
-
-    // MARK: - Tool
-
-    private var toolRow: some View {
-        HStack(spacing: PsycheSpacing.sm) {
-            PsycheIconView(systemName: "wrench.and.screwdriver", size: 13)
-                .foregroundStyle(PsycheColors.iconAccent)
-            Text(verbatim: request.toolName)
-                .font(PsycheTypography.code)
-                .foregroundStyle(PsycheColors.textPrimary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, PsycheSpacing.smPlus)
-        .padding(.vertical, PsycheSpacing.xsPlus)
-        .background(
-            PsycheColors.bgTertiary,
-            in: RoundedRectangle(cornerRadius: PsycheRadius.sm, style: .continuous)
-        )
-    }
-
-    // MARK: - Arguments
-
-    private var argumentBox: some View {
-        Text(verbatim: summaryText)
-            .font(PsycheTypography.code)
-            .foregroundStyle(PsycheColors.textSecondary)
-            .lineLimit(3)
-            .truncationMode(.tail)
+            .padding(PsycheSpacing.md)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, PsycheSpacing.smPlus)
-            .padding(.vertical, PsycheSpacing.sm)
-            .background(
-                PsycheColors.bgCodeBlock,
-                in: RoundedRectangle(cornerRadius: PsycheRadius.sm, style: .continuous)
-            )
-            .textSelection(.enabled)
+            .background(PsycheSettingsPalette.recess, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
     }
 
-    // MARK: - Actions
-
-    private var actionRow: some View {
-        HStack(spacing: PsycheSpacing.sm) {
+    private var actions: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
             Button(role: .cancel) {
                 onDeny()
                 PsycheHaptics.play(.tap)
             } label: {
-                Text(AppLocalized("Deny"))
-                    .font(PsycheTypography.labelLarge)
+                Text("Deny")
+                    .font(.headline)
                     .foregroundStyle(PsycheColors.textPrimary)
-                    .frame(maxWidth: .infinity)
-                    .frame(minHeight: PsycheControlHeight.standard)
-                    .background(
-                        PsycheColors.interactiveSecondaryBg,
-                        in: RoundedRectangle(cornerRadius: PsycheRadius.control, style: .continuous)
-                    )
+                    .frame(maxWidth: .infinity, minHeight: PsycheControlHeight.standard)
+                    .floatingGlassControl(in: Capsule())
             }
-            .buttonStyle(PsychePressableButtonStyle())
-            .accessibilityLabel(Text(AppLocalized("Deny tool call")))
-            .accessibilityHint(Text(AppLocalized("Refuses this tool call and tells the Bot it was denied.")))
+            .accessibilityLabel(Text("Deny tool call"))
+            .accessibilityHint(Text("Refuses this tool call and tells the Bot it was denied."))
 
             Button {
                 onAllow()
                 PsycheHaptics.play(.snap)
             } label: {
-                Text(AppLocalized("Allow"))
-                    .font(PsycheTypography.labelLarge)
-                    .foregroundStyle(PsycheColors.interactivePrimaryLabel)
-                    .frame(maxWidth: .infinity)
-                    .frame(minHeight: PsycheControlHeight.standard)
-                    .background(
-                        PsycheColors.interactivePrimaryBg,
-                        in: RoundedRectangle(cornerRadius: PsycheRadius.control, style: .continuous)
-                    )
+                Text("Allow once")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: PsycheControlHeight.standard)
+                    .floatingGlassControl(in: Capsule(), style: .selected)
             }
-            .buttonStyle(PsychePressableButtonStyle())
-            .accessibilityLabel(Text(AppLocalized("Allow tool call once")))
-            .accessibilityHint(Text(AppLocalized("Runs this tool call once. It does not change always-allow settings.")))
+            .accessibilityLabel(Text("Allow tool call once"))
+            .accessibilityHint(Text("Runs this tool call once. It does not change always-allow settings."))
         }
-        .padding(.top, PsycheSpacing.xxs)
+        .buttonStyle(.plain)
     }
 }

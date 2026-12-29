@@ -12,7 +12,7 @@
 "NSHealthShareUsageDescription" = "Psyche는 AI 에이전트가 걸음 수, 심박수, 수면, 운동 등의 건강 데이터를 읽을 수 있도록 건강 접근 권한을 사용합니다.";
 "NSHealthUpdateUsageDescription" = "Psyche는 AI 에이전트가 걸음 수, 체중, 수분 섭취량 등의 건강 데이터를 기록할 수 있도록 건강 쓰기 접근 권한을 사용합니다.";
 "NSContactsUsageDescription" = "Psyche는 AI 에이전트가 연락처를 검색, 조회, 관리할 수 있도록 연락처 접근 권한을 사용합니다.";
-"NSAppleMusicUsageDescription" = "Psyche는 음악을 검색하고 재생을 제어하며 보관함의 기존 곡을 확인한 뒤 사용자가 승인한 곡이나 플레이리스트를 추가합니다.";
+"NSAppleMusicUsageDescription" = "Psyche는 음악을 검색하고 재생하며 보관함과 재생 기록을 읽습니다. 노래, 평가, 즐겨찾기, 플레이리스트 또는 음악 설정은 사용자가 확인한 후에만 변경합니다.";
 "NSMicrophoneUsageDescription" = "Psyche는 채팅에서 음성 텍스트 변환 입력을 위해 마이크 접근 권한이 필요합니다.";
 "NSSpeechRecognitionUsageDescription" = "Psyche는 음성을 텍스트 메시지로 변환하기 위해 음성 인식을 사용합니다.";
 "NSHomeKitUsageDescription" = "Psyche는 AI 에이전트가 스마트 홈 액세서리를 조회하고 제어할 수 있도록 HomeKit 접근 권한을 사용합니다.";

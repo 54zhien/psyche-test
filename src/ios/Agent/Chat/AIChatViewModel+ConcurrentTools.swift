@@ -1128,7 +1128,7 @@ extension AIChatViewModel {
                 messages[msgIdx].blocks[blockIdx].content = toolOutput
             }
 
-        case LibraryReviewTool.music, LibraryReviewTool.photos:
+        case LibraryReviewTool.music, LibraryReviewTool.musicLibrary, LibraryReviewTool.photos:
             let result = await reviewLibrary(name: tu.name, args: toolArgs)
             toolSuccess = result.success
             toolOutput = result.output

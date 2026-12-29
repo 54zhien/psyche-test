@@ -94,6 +94,13 @@ struct ComposerDockInset: ViewModifier {
     }
 }
 
+extension View {
+    func composerDockWidth(_ maximum: CGFloat?, inset: CGFloat) -> some View {
+        frame(maxWidth: maximum)
+            .modifier(ComposerDockInset(inset: inset))
+    }
+}
+
 /// Horizontal row inside the unified capsule, shared by the main chat composer
 /// and room composers.
 ///

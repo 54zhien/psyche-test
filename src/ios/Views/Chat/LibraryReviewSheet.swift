@@ -6,7 +6,7 @@ struct LibraryReviewSheet: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var path = [Page]()
 
-    private enum Page: Hashable { case music, photos }
+    private enum Page: Hashable { case music, photos, library }
 
     private var choosing: Bool {
         if case .chooser = ticket.kind { return path.isEmpty }
@@ -19,8 +19,10 @@ struct LibraryReviewSheet: View {
                 switch ticket.kind {
                 case .chooser:
                     chooser
-                case .music(let lines, let playlist):
-                    MusicLibraryImportView(ticket: ticket, lines: lines, playlist: playlist)
+                case .music(let lines, let playlist, let existing, let destination):
+                    MusicLibraryImportView(ticket: ticket, lines: lines, playlist: playlist, existing: existing, destination: destination)
+                case .musicLibrary(let section, let query, let entries):
+                    MusicWorkspaceView(ticket: ticket, section: section, query: query, entries: entries)
                 case .photos(let days):
                     PhotoLibraryReviewView(ticket: ticket, days: days)
                 }
@@ -29,6 +31,7 @@ struct LibraryReviewSheet: View {
                 Group {
                     switch page {
                     case .music: MusicLibraryImportView(ticket: ticket, lines: "", playlist: "")
+                    case .library: MusicWorkspaceView(ticket: ticket, section: .home, query: "")
                     case .photos: PhotoLibraryReviewView(ticket: ticket, days: 0)
                     }
                 }
@@ -38,8 +41,11 @@ struct LibraryReviewSheet: View {
             .toolbar { done }
         }
         .interactiveDismissDisabled(ticket.committing)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            ticket.revokeMusicConfirmation()
+        }
         .psychePanelPresentation(choosing && !typeSize.isAccessibilitySize
-            ? [.height(310), .large] : [.fraction(0.76), .large])
+            ? [.height(394), .large] : [.fraction(0.76), .large])
         .tint(PsycheColors.textPrimary)
     }
 
@@ -53,7 +59,10 @@ struct LibraryReviewSheet: View {
     private var chooser: some View {
         ScrollView {
             VStack(spacing: 0) {
-                destination(.music, icon: "music.note.list", title: AppLocalized("Apple Music"),
+                destination(.library, icon: "music.note", title: AppLocalized("Apple Music"),
+                            subtitle: AppLocalized("Browse your library, compare recordings and manage playlists."))
+                Divider().padding(.leading, 68)
+                destination(.music, icon: "music.note.list", title: AppLocalized("Import songs"),
                             subtitle: AppLocalized("Match a list of songs and review versions before adding."))
                 Divider().padding(.leading, 68)
                 destination(.photos, icon: "photo.on.rectangle.angled", title: AppLocalized("Photo cleanup"),

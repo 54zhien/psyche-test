@@ -184,8 +184,7 @@ extension AIChatView {
                 }
             }
             .background { ComposerAttachmentAnchor(panel: composerAttachmentPanel, isSurface: true) }
-            .frame(maxWidth: maxContentWidth)
-            .modifier(ComposerDockInset(inset: insets.leading))
+            .composerDockWidth(maxContentWidth, inset: insets.leading)
             .padding(.top, PsycheSpacing.xs)
             // [T-ios-geometry-observer-crash] onGeometryChange replaces the
             // GeometryReader scaffold (async-renderer SIGTRAP — see the

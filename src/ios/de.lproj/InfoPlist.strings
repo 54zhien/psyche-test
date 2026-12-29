@@ -12,7 +12,7 @@
 "NSHealthShareUsageDescription" = "Psyche greift auf HealthKit zu, damit der KI-Agent Gesundheitsdaten wie Schritte, Herzfrequenz, Schlaf und Workouts in Ihrem Namen lesen kann.";
 "NSHealthUpdateUsageDescription" = "Psyche greift schreibend auf HealthKit zu, damit der KI-Agent Gesundheitsdaten wie Schritte, Gewicht und Wasseraufnahme in Ihrem Namen aufzeichnen kann.";
 "NSContactsUsageDescription" = "Psyche greift auf Kontakte zu, damit der KI-Agent Ihre Kontakte in Ihrem Namen suchen, anzeigen und verwalten kann.";
-"NSAppleMusicUsageDescription" = "Psyche kann Musik suchen und abspielen, vorhandene Titel prüfen und nach deiner Bestätigung Songs oder Playlists zu deiner Mediathek hinzufügen.";
+"NSAppleMusicUsageDescription" = "Psyche sucht und spielt Musik und liest deine Mediathek und deinen Hörverlauf. Titel, Bewertungen, Favoriten, Playlists oder Musikeinstellungen werden erst nach deiner Bestätigung geändert.";
 "NSMicrophoneUsageDescription" = "Psyche benötigt Mikrofonzugriff für die Spracheingabe im Chat.";
 "NSSpeechRecognitionUsageDescription" = "Psyche verwendet Spracherkennung, um Ihre Stimme in Textnachrichten umzuwandeln.";
 "NSHomeKitUsageDescription" = "Psyche greift auf HomeKit zu, damit der KI-Agent Ihre Smart-Home-Geräte in Ihrem Namen abfragen und steuern kann.";

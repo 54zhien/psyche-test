@@ -1,6 +1,3 @@
-//  flat Home list rows (Bots + multi-Bot rooms), long-press context
-//  menus, and the shared empty-state card.
-
 import SwiftUI
 
 // Psyche icon 11/05, Filter. Keep the original round caps at every display scale.
@@ -373,53 +370,60 @@ struct HomeRoomContextMenu: View {
     }
 }
 
-// MARK: - Empty State Card
-
-struct HomeEmptyCard: View {
-    let icon: PsycheIcon
-    let title: LocalizedStringKey
-    let subtitle: LocalizedStringKey
-    var buttonTitle: LocalizedStringKey? = nil
-    var action: (() -> Void)? = nil
+struct HomeFirstBotGuide: View {
+    let ready: Bool
+    let create: () -> Void
+    @ObservedObject private var providers = ProviderConfigStore.shared
 
     var body: some View {
-        VStack(spacing: PsycheSpacing.smPlus) {
-            PsycheIconView(icon, size: 28)
-                .foregroundStyle(PsycheColors.iconAccent)
-            Text(title)
-                .font(PsycheTypography.titleMedium)
-                .foregroundStyle(PsycheColors.textPrimary)
-                .multilineTextAlignment(.center)
-            Text(subtitle)
-                .font(PsycheTypography.bodySmall)
-                .foregroundStyle(PsycheColors.textSecondary)
-                .multilineTextAlignment(.center)
-            if let buttonTitle, let action {
-                Button(action: action) {
-                    Text(buttonTitle)
-                        .font(PsycheTypography.labelLarge)
-                        .foregroundStyle(PsycheColors.interactivePrimaryLabel)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                        .background(PsycheColors.interactivePrimaryBg, in: Capsule())
+        VStack(spacing: 22) {
+            HStack(spacing: 6) {
+                BloubAvatar(name: "Iris", size: 42, live: false, shape: .iris, expression: .happy)
+                    .rotationEffect(.degrees(-12))
+                    .offset(y: 10)
+                BloubAvatar(name: "Psyche", size: 72, shape: .psyche, expression: .curious)
+                BloubAvatar(name: "Zeus", size: 42, live: false, shape: .zeus, expression: .attentive)
+                    .rotationEffect(.degrees(12))
+                    .offset(y: 8)
+            }
+            .accessibilityHidden(true)
+
+            if ready {
+                VStack(spacing: 8) {
+                    Text("Create your first Bot")
+                        .font(.title2.bold())
+                        .foregroundStyle(HomeGold.ink)
+                        .accessibilityAddTraits(.isHeader)
+                    Group {
+                        if providers.instances.isEmpty {
+                            Text("Name your Bot, then sign in to a model provider or enter an API key.")
+                        } else {
+                            Text("Give your Bot a name and choose a model to start chatting.")
+                        }
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(HomeGold.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .buttonStyle(PsychePressableButtonStyle())
-                .padding(.top, 4)
+                Button(action: create) {
+                    PsycheLabel("Create a Bot", icon: .plus, iconSize: 17)
+                        .font(.headline)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 12)
+                        .frame(minHeight: 48)
+                        .floatingGlassControl(in: Capsule(), style: .selected)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("home.createFirstBot")
+            } else {
+                ProgressView("Loading…")
+                    .font(.subheadline)
+                    .foregroundStyle(HomeGold.secondary)
             }
         }
-        .padding(PsycheSpacing.xl)
-        .frame(maxWidth: .infinity)
-        .background {
-            RoundedRectangle(cornerRadius: PsycheRadius.card, style: .continuous)
-                .fill(PsycheSettingsHairline.cardFill)
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: PsycheRadius.card, style: .continuous)
-                .strokeBorder(PsycheSettingsHairline.strokeColor, lineWidth: PsycheSpacing.px)
-                .allowsHitTesting(false)
-        }
-        .padding(.horizontal, PsycheSpacing.mdPlus)
-        .padding(.top, PsycheSpacing.sm)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: 320)
+        .padding(24)
     }
 }
 

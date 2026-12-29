@@ -6,6 +6,16 @@ umask 077
 
 [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF_TYPE" == tag && "$RUNNER_OS" == macOS ]]
 [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+archive_args=(-configuration Release)
+PSYCHE_EXPERIMENTAL_MUSIC="${PSYCHE_EXPERIMENTAL_MUSIC:-false}"
+case "$PSYCHE_EXPERIMENTAL_MUSIC" in
+  true)
+    echo "::warning::This candidate uses undocumented Apple Music APIs. Apple may reject it. Do not promote to production."
+    archive_args+=(-xcconfig "$PWD/src/ios/Configs/TestFlightMusic.xcconfig")
+    ;;
+  false) echo "Using documented Apple Music APIs only" ;;
+  *) echo "Invalid music configuration"; exit 1 ;;
+esac
 tmp="$(mktemp -d "$RUNNER_TEMP/psyche-export.XXXXXXXX")"
 keychain="$tmp/distribution.keychain-db"
 cleanup() {
@@ -37,7 +47,7 @@ SWIFT
 unset PSYCHE_SIGNING_BUNDLE
 password="$PSYCHE_SIGNING_PASSWORD"
 unset PSYCHE_SIGNING_PASSWORD
-python3 -I - "$tmp" <<'PY'
+python3 -I - "$tmp" "$PSYCHE_EXPERIMENTAL_MUSIC" <<'PY'
 from pathlib import Path
 import json, os, plistlib, re, subprocess, sys, zipfile
 
@@ -111,6 +121,9 @@ info_path.write_bytes(plistlib.dumps(info))
 options = dict(method="app-store-connect", destination="export", teamID=team, signingStyle="manual",
                signingCertificate="Apple Distribution", provisioningProfiles=profiles,
                manageAppVersionAndBuildNumber=False, stripSwiftSymbols=True, uploadSymbols=True)
+if sys.argv[2] == "true":
+    options["testFlightInternalTestingOnly"] = True
+    print("Export scope: TestFlight internal testing only")
 (tmp / "ExportOptions.plist").write_bytes(plistlib.dumps(options))
 PY
 
@@ -139,7 +152,7 @@ run_xcode() {
   echo "Completed $phase"
 }
 run_xcode archive \
-  -project src/ios/Psyche.xcodeproj -scheme Psyche -configuration Release \
+  -project src/ios/Psyche.xcodeproj -scheme Psyche "${archive_args[@]}" \
   -destination 'generic/platform=iOS' -archivePath "$tmp/Psyche.xcarchive" \
   -derivedDataPath build/DerivedData -clonedSourcePackagesDirPath build/SourcePackages \
   -onlyUsePackageVersionsFromResolvedFile \
@@ -152,11 +165,12 @@ test -s "$ipa"
 ditto -x -k "$ipa" "$tmp/inspect"
 app="$tmp/inspect/Payload/Psyche.app"
 codesign --verify --deep --strict "$app"
-python3 -I - "$tmp" "$app" <<'PY'
+python3 -I - "$tmp" "$app" "$PSYCHE_EXPERIMENTAL_MUSIC" <<'PY'
 from pathlib import Path
 import plistlib, subprocess, sys
 
-tmp, app = map(Path, sys.argv[1:])
+tmp, app = map(Path, sys.argv[1:3])
+experimental = sys.argv[3] == "true"
 options = plistlib.loads((tmp / "ExportOptions.plist").read_bytes())
 version = subprocess.check_output(["python3", "scripts/ios-calver.py"], text=True).strip()
 build = subprocess.check_output(["python3", "scripts/ios-calver.py", "--build"], text=True).strip()
@@ -179,6 +193,13 @@ for path in [app, *sorted((app / "PlugIns").glob("*.appex"))]:
         assert e["aps-environment"] == "production"
         assert e["com.apple.developer.icloud-container-environment"] == "Production"
         assert info["NSAppleMusicUsageDescription"] and info["NSPhotoLibraryUsageDescription"]
+        binary = (app / info["CFBundleExecutable"]).read_bytes()
+        for marker in (b"remove_rebuild_playlists",
+                       b"demoteMediaLibraryItemsToPlaylistOnlyTracks:removeOption:",
+                       b"setCloudAddToPlaylistBehavior:completionHandler:",
+                       b"setCloudFavoriteSongAddToLibraryBehavior:completionHandler:"):
+            assert (marker in binary) == experimental, "Apple Music configuration mismatch"
+        print("Verified Apple Music mode:", "experimental" if experimental else "public")
     found.append(bid)
     print(f"Signed {bid} {version}({build})")
 assert sorted(found) == sorted(options["provisioningProfiles"])

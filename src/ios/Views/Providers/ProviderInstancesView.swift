@@ -1,13 +1,12 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Lists all configured provider instances grouped by provider type.
-/// Replaces the old ProvidersView for the new multi-instance model.
 struct ProviderInstancesView: View {
     @ObservedObject private var store = ProviderConfigStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.psycheSettingsSectionGap) private var settingsGap
     @State private var confirmRevocation = false
+    @State private var hasSharingGrants = AISharingAuthorization.hasGrants
     @State private var showAddProvider = false
     @State private var showImportFile = false
     @State private var importMessage: String?
@@ -113,32 +112,27 @@ struct ProviderInstancesView: View {
 
             if store.instances.isEmpty {
                 Section {
-                    PsycheEmptyStateCard(
-                        systemImage: "key.slash",
-                        title: "No providers configured",
-                        subtitle: "Add a provider to get started."
-                    ) {
-                        Button {
-                            showAddProvider = true
-                        } label: {
-                            PsycheLabel(AppLocalized("Add Provider"), icon: .plus)
-                                .font(PsycheTypography.labelLarge)
-                        }
-                        .buttonStyle(PsychePrimaryCapsuleButtonStyle())
-                    }
-                    .settingsListCardRow()
+                    providerSetup
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                 }
                 .listSectionSeparator(.hidden)
             }
-            Section {
-                Button("Revoke AI sharing permissions", role: .destructive) { confirmRevocation = true }
-                    .settingsListCardRow()
-                    .listRowSeparator(.hidden)
-            } footer: {
-                Text("Psyche will ask again before sharing with each service. Local chats and credentials are kept.")
-                    .settingsSectionFooter()
+            if hasSharingGrants {
+                Section {
+                    Button("Revoke AI sharing permissions", role: .destructive) { confirmRevocation = true }
+                        .settingsListCardRow()
+                        .listRowSeparator(.hidden)
+                } footer: {
+                    Text("Psyche will ask again before sharing with each service. Local chats and credentials are kept.")
+                        .settingsSectionFooter()
+                }
+                .listSectionSeparator(.hidden)
             }
-            .listSectionSeparator(.hidden)
+        }
+        .onAppear { hasSharingGrants = AISharingAuthorization.hasGrants }
+        .onReceive(NotificationCenter.default.publisher(for: AISharingAuthorization.grantsDidChange)) { _ in
+            hasSharingGrants = AISharingAuthorization.hasGrants
         }
         .confirmationDialog("Revoke AI sharing permissions", isPresented: $confirmRevocation) {
             Button("Revoke AI sharing permissions", role: .destructive) {
@@ -151,34 +145,28 @@ struct ProviderInstancesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !store.instances.isEmpty {
-                ToolbarItem(placement: .topBarLeading) {
-                    EditButton()
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button {
-                        showAddProvider = true
-                    } label: {
-                        PsycheLabel(AppLocalized("Add Provider"), icon: .plus)
-                    }
-                    Button {
-                        showImportFile = true
-                    } label: {
-                        PsycheLabel(AppLocalized("Import Provider"), icon: .download)
-                    }
-                    if #available(iOS 17.0, *), iCloudSyncEnabled {
-                        Divider()
-                        Button {
-                            Task { await forceSyncProviders() }
-                        } label: {
-                            PsycheLabel(AppLocalized("Force iCloud Sync"), icon: .cloudSync)
+                ToolbarItem(placement: .topBarLeading) { EditButton() }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button { showAddProvider = true } label: {
+                            PsycheLabel("Add Provider", icon: .plus)
                         }
+                        Button { showImportFile = true } label: {
+                            PsycheLabel("Import Provider", icon: .download)
+                        }
+                        if #available(iOS 17.0, *), iCloudSyncEnabled {
+                            Divider()
+                            syncProvidersButton
+                        }
+                    } label: {
+                        PsycheIconView(.plus, size: PsycheIconMetrics.action)
                     }
-                } label: {
-                    PsycheIconView(.plus, size: PsycheIconMetrics.action)
+                    .accessibilityLabel(Text("Add Provider"))
                 }
-                .accessibilityLabel(AppLocalized("Add Provider"))
+            } else if #available(iOS 17.0, *), iCloudSyncEnabled {
+                ToolbarItem(placement: .topBarTrailing) {
+                    syncProvidersButton.labelStyle(.iconOnly)
+                }
             }
         }
         .sheet(isPresented: $showAddProvider) {
@@ -271,6 +259,48 @@ struct ProviderInstancesView: View {
             }
         }
         .animation(PsycheMotion.resolved(PsycheMotion.house, reduceMotion: reduceMotion), value: forceSyncToast)
+    }
+
+    private var providerSetup: some View {
+        VStack(spacing: 18) {
+            HStack(spacing: 10) {
+                ForEach([ProviderBrand.anthropic, .openAI, .gemini], id: \.self) { brand in
+                    ProviderBrandMark(brand: brand, size: 38)
+                        .padding(9)
+                        .floatingGlassControl(in: Circle(), interactive: false)
+                }
+            }
+            Text("Sign in with your provider or enter an API key.")
+                .font(.body)
+                .foregroundStyle(PsycheColors.textSecondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button { showAddProvider = true } label: {
+                PsycheLabel("Add Provider", icon: .plus, iconSize: 17)
+                    .font(.headline)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 12)
+                    .frame(minHeight: 48)
+                    .floatingGlassControl(in: Capsule(), style: .selected)
+            }
+            Button { showImportFile = true } label: {
+                PsycheLabel("Import Provider", icon: .download, iconSize: 16)
+                    .font(.subheadline.weight(.medium))
+                    .frame(minHeight: 44)
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, 40)
+        .frame(maxWidth: .infinity)
+    }
+
+    @available(iOS 17.0, *)
+    private var syncProvidersButton: some View {
+        Button {
+            Task { await forceSyncProviders() }
+        } label: {
+            PsycheLabel("Force iCloud Sync", icon: .cloudSync)
+        }
     }
 
     @available(iOS 17.0, *)

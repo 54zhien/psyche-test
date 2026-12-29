@@ -55,7 +55,6 @@ extension ContentView {
         let topHeight = topSafeArea + HomeDockMetrics.topBarInsetHeight
 
         return HomeBotListScrollBody(
-            didInitialLoad: didInitialLoad,
             controls: homeControls,
             homeSessions: homeSessions,
             topInset: topHeight,
@@ -299,7 +298,6 @@ private struct HomeBotListScrollBody: View {
     @ObservedObject private var roomOrchestrator = BotRoomOrchestrator.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    let didInitialLoad: Bool
     @ObservedObject var controls: HomeListControls
     let homeSessions: HomeSessionIndex
     let topInset: CGFloat
@@ -342,6 +340,12 @@ private struct HomeBotListScrollBody: View {
     }
 
     var body: some View {
+        GeometryReader { viewport in
+            roster(emptyHeight: max(0, viewport.size.height - viewport.safeAreaInsets.bottom - topInset - bottomInset))
+        }
+    }
+
+    private func roster(emptyHeight: CGFloat) -> some View {
         let searchQuery = controls.query
         let isSearching = !searchQuery.isEmpty
         let activeHomeFilter = controls.filter
@@ -356,7 +360,7 @@ private struct HomeBotListScrollBody: View {
         // Keep UIScrollView (and the keyboard it interacts with) mounted
         // across the first character. Replacing the scroll view here
         // resigns the dock's first responder in the middle of input.
-        ScrollViewReader { reader in
+        return ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if let persistenceError = botStore.lastPersistenceError {
@@ -364,7 +368,12 @@ private struct HomeBotListScrollBody: View {
                             .zIndex(2)
                     }
                     if !isSearching && result.isEmpty && activeHomeFilter == nil {
-                        if didInitialLoad { noBotsEmptyCard }
+                        if botStore.lastPersistenceError == nil {
+                            HomeFirstBotGuide(ready: botStore.hasBootstrapped && botRoomStore.hasBootstrapped) {
+                                onNewBot(false)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: emptyHeight)
+                        }
                     } else {
                         if !result.stars.isEmpty {
                             HomeStarStrip(
@@ -459,20 +468,6 @@ private struct HomeBotListScrollBody: View {
             guard !Task.isCancelled else { return }
             persistedFailures = Set(failures.map(\.sessionId))
         }
-        .task {
-            await botStore.rebootstrapIfEmpty()
-            await botRoomStore.bootstrapIfNeeded()
-        }
-    }
-
-    private var noBotsEmptyCard: some View {
-        HomeEmptyCard(
-            icon: .bot,
-            title: "Create your first Bot",
-            subtitle: "Give your Bot a name and choose a model to start chatting.",
-            buttonTitle: "Create a Bot",
-            action: { onNewBot(false) }
-        )
     }
 
     // MARK: - Rows
@@ -660,7 +655,7 @@ private struct HomeBottomSearchDock: View {
                     fieldFocused = true
                 }
 
-            TextField("Search", text: $controls.searchText)
+            TextField(AppLocalized("Search"), text: $controls.searchText)
                 .font(.system(size: 19, weight: .semibold))
                 .foregroundStyle(HomeGold.ink)
                 .tint(HomeGold.onGlass)

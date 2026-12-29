@@ -12,7 +12,7 @@
 "NSHealthShareUsageDescription" = "Psyche koristi pristup HealthKitu kako bi AI agent mogao u tvoje ime čitati zdravstvene podatke poput koraka, pulsa, sna i treninga.";
 "NSHealthUpdateUsageDescription" = "Psyche koristi pristup pisanju u HealthKit kako bi AI agent mogao u tvoje ime bilježiti zdravstvene podatke poput koraka, težine i unosa vode.";
 "NSContactsUsageDescription" = "Psyche koristi pristup Kontaktima kako bi AI agent mogao u tvoje ime pretraživati, prikazivati i upravljati tvojim kontaktima.";
-"NSAppleMusicUsageDescription" = "Psyche pretražuje glazbu, upravlja reprodukcijom, provjerava postojeće pjesme i dodaje pjesme ili popise koje potvrdite.";
+"NSAppleMusicUsageDescription" = "Psyche pretražuje i reproducira glazbu te čita vašu medijateku i povijest slušanja. Pjesme, ocjene, omiljene stavke, popise za reprodukciju ili postavke glazbe mijenja tek nakon vaše potvrde.";
 "NSMicrophoneUsageDescription" = "Psycheu je potreban pristup mikrofonu za glasovni unos teksta u razgovoru.";
 "NSSpeechRecognitionUsageDescription" = "Psyche koristi prepoznavanje govora za pretvaranje tvog glasa u tekstualne poruke.";
 "NSHomeKitUsageDescription" = "Psyche koristi pristup HomeKitu kako bi AI agent mogao u tvoje ime provjeravati i upravljati tvojim pametnim kućnim uređajima.";

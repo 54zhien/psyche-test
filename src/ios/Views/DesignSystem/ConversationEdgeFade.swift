@@ -313,6 +313,11 @@ final class PsycheVariableBlurView: UIVisualEffectView {
     init(edge: ConversationEdgeFade.Edge) {
         edgeMask = UIImageView(image: edge == .top ? Self.headerMask : Self.composerMask)
         super.init(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+        // Keep the material's gray tint off the dark canvas, inside the same fade mask.
+        contentView.backgroundColor = UIColor { traits in
+            guard traits.userInterfaceStyle == .dark else { return .clear }
+            return PsycheUIColors.bgCanvas.resolvedColor(with: traits).withAlphaComponent(0.94)
+        }
         isUserInteractionEnabled = false
         accessibilityElementsHidden = true
     }

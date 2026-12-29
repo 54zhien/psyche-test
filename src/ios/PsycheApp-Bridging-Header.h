@@ -1,6 +1,8 @@
 #ifndef PsycheApp_Bridging_Header_h
 #define PsycheApp_Bridging_Header_h
 
+#import "Views/Chat/Music/LocalMusicBridge.h"
+
 // CommonCrypto: PBKDF2 for the backup passphrase KDF (BackupCrypto.swift).
 // CryptoKit has no PBKDF2 and the SDK ships no Argon2, so this is the
 // dependency-free path sanctioned by docs/backup-restore-design.md §5.2.

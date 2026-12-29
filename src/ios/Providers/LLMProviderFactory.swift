@@ -423,7 +423,15 @@ enum AISharingAuthorization {
     }
 
     private static let storageKey = "privacy.aiDestinations.v1"
-    private static var grants = Set(UserDefaults.standard.stringArray(forKey: storageKey) ?? [])
+    static let grantsDidChange = Notification.Name("AISharingAuthorization.grantsDidChange")
+    static var hasGrants: Bool { !grants.isEmpty }
+    private static var grants = Set(UserDefaults.standard.stringArray(forKey: storageKey) ?? []) {
+        didSet {
+            if oldValue.isEmpty != grants.isEmpty {
+                NotificationCenter.default.post(name: grantsDidChange, object: nil)
+            }
+        }
+    }
     private static var generation = 0
     private static var presenting = false
     private static var refusalVersion: [String: Int] = [:]

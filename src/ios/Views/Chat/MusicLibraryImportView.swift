@@ -7,7 +7,6 @@ import UniformTypeIdentifiers
 private final class MusicImportModel: ObservableObject {
     let ticket: LibraryReviewTicket
     @Published var source: String
-    @Published var playlist: String
     @Published var entries = [MusicImportLine]()
     @Published var index = MusicImportIndex()
     @Published var busy: String?
@@ -17,17 +16,15 @@ private final class MusicImportModel: ObservableObject {
     @Published var imported = Set<MusicItemID>()
     @Published var failed = Set<MusicItemID>()
     @Published var completed = false
+    @Published var confirmed = false
     private var job: Task<Void, Never>?
     private var generation = UUID()
-    private var playlistCreated = false
 
-    init(ticket: LibraryReviewTicket, lines: String, playlist: String) {
+    init(ticket: LibraryReviewTicket, lines: String) {
         self.ticket = ticket
         source = lines
-        self.playlist = playlist
     }
 
-    var playlistTitle: String { playlist.trimmingCharacters(in: .whitespacesAndNewlines) }
     var selected: [Song] {
         var seen = MusicImportIndex()
         return entries.compactMap { entry in
@@ -39,7 +36,7 @@ private final class MusicImportModel: ObservableObject {
 
     var pending: [Song] { selected.filter { !index.contains($0) } }
     var canSubmit: Bool {
-        !completed && busy == nil && (!pending.isEmpty || (!playlistTitle.isEmpty && !selected.isEmpty))
+        !completed && busy == nil && !pending.isEmpty
     }
 
     func stop() {
@@ -63,14 +60,17 @@ private final class MusicImportModel: ObservableObject {
     func match() {
         run(AppLocalized("Checking Apple Music…")) { model in
             let lines = try MusicImportSource.lines(model.source)
+            guard model.ticket.sessionIsCurrent(), ExternalEntryGate.accessible,
+                  !model.ticket.closed, !model.ticket.cancelled else { throw MusicProblem.interrupted }
             try await MusicImportSource.authorize()
+            try model.ticket.checkMusicAccess()
             let library = try await MusicImportIndex.read()
             try Task.checkCancellation()
             model.index = library
             model.busy = AppLocalized("Matching songs…")
             var result = [MusicImportLine]()
             for (i, line) in lines.enumerated() {
-                try Task.checkCancellation()
+                try model.ticket.checkMusicAccess()
                 do {
                     result += try await MusicImportSource.resolve(line)
                 } catch {
@@ -81,36 +81,40 @@ private final class MusicImportModel: ObservableObject {
                 model.progress = Double(i + 1) / Double(lines.count)
             }
             model.entries = result
-            model.record()
+            let matches = result.filter(\.isAvailable).count
+            model.ticket.musicSummary("Matched \(matches) of \(result.count) rows for review. No changes.",
+                                      success: matches > 0)
         }
     }
 
-    private func record() {
+    private func record(confirmed: Bool, added: Int) {
         let unavailable = entries.filter { !$0.isAvailable }.count
-        let added = imported.count
         let failures = failed.count
-        ticket.record("Apple Music review: \(entries.count) rows, \(unavailable) unavailable, \(added) added, \(failures) failed, new playlist created: \(playlistCreated). Do not retry or infer any other changes.")
+        let result = confirmed ? "Confirmed selected changes." : "Some or all changes are unconfirmed."
+        ticket.record("\(result) \(entries.count) rows, \(unavailable) unavailable, \(added) confirmed library additions, \(failures) failed. Do not retry or infer other changes.", success: confirmed)
     }
 
     func submit() {
         guard canSubmit, !ticket.cancelled else { return }
         let tracks = selected
-        let title = playlistTitle
-        ticket.committing = true
+        do { try ticket.beginMusicWrite() }
+        catch { message = error.localizedDescription; return }
         run(AppLocalized("Adding to library…")) { model in
+            let previous = model.imported.count
+            model.failed.removeAll()
+            var confirmed = false
             defer {
-                model.record()
-                model.ticket.committing = false
+                model.record(confirmed: confirmed, added: model.imported.count - previous)
+                model.ticket.endMusicWrite()
             }
             try await MusicImportSource.authorize()
+            try model.ticket.checkMusicAccess()
             var fresh = try await MusicImportIndex.read()
             for item in tracks where model.imported.contains(item.id) { fresh.insert(item) }
             model.index = fresh
-            model.failed.removeAll()
             let additions = tracks.filter { !fresh.contains($0) }
             for (i, song) in additions.enumerated() {
-                try Task.checkCancellation()
-                guard !model.ticket.cancelled else { throw CancellationError() }
+                try model.ticket.checkMusicAccess()
                 do {
                     try await MusicLibrary.shared.add(song)
                     model.index.insert(song)
@@ -122,25 +126,14 @@ private final class MusicImportModel: ObservableObject {
                 model.progress = Double(i + 1) / Double(max(1, additions.count))
             }
             guard model.failed.isEmpty else {
-                model.message = String(format: AppLocalized("Added %ld. Failed %ld. You can retry the remaining songs."), model.imported.count, model.failed.count)
+                model.message = String(format: AppLocalized("Added %ld. Failed %ld. You can retry the remaining songs."), model.imported.count - previous, model.failed.count)
                 return
             }
-            try Task.checkCancellation()
-            guard !model.ticket.cancelled else { throw CancellationError() }
-            if !title.isEmpty {
-                model.busy = AppLocalized("Creating playlist…")
-                model.progress = nil
-                do {
-                    _ = try await MusicLibrary.shared.createPlaylist(name: title, items: tracks)
-                    model.playlistCreated = true
-                } catch {
-                    model.message = AppLocalized("Songs are in your library. Check Music before retrying playlist creation.")
-                    return
-                }
-            }
+            try model.ticket.checkMusicAccess()
+            confirmed = true
+            model.confirmed = true
             model.completed = true
             model.message = String(format: AppLocalized("Added %ld songs to your library."), model.imported.count)
-                + (model.playlistCreated ? " " + AppLocalized("Playlist created.") : "")
         }
     }
 
@@ -156,8 +149,7 @@ private final class MusicImportModel: ObservableObject {
         denied = false
         message = nil
         busy = title
-        job = Task { [weak self] in
-            guard let self else { return }
+        job = Task {
             do {
                 try await work(self)
             } catch is CancellationError {
@@ -182,11 +174,22 @@ struct MusicLibraryImportView: View {
     @State private var pickingFile = false
     @State private var versionPicker: MusicImportLine?
     @State private var onlyUnresolved = false
+    @State private var destination: MusicImportDestination
+    @State private var choosePlaylist = false
+    private let proposedName: String
+    private let existing: String
+    private let target: Playlist?
     @FocusState private var editing: Bool
 
-    init(ticket: LibraryReviewTicket, lines: String, playlist: String) {
+    init(ticket: LibraryReviewTicket, lines: String, playlist: String, existing: String = "", target: Playlist? = nil,
+         destination: MusicImportDestination? = nil) {
         self.ticket = ticket
-        _model = StateObject(wrappedValue: MusicImportModel(ticket: ticket, lines: lines, playlist: playlist))
+        proposedName = playlist
+        self.existing = existing
+        self.target = target
+        let defaultMode: MusicImportDestination = target != nil || !existing.isEmpty || !playlist.isEmpty ? .playlist : .library
+        _destination = State(initialValue: destination ?? defaultMode)
+        _model = StateObject(wrappedValue: MusicImportModel(ticket: ticket, lines: lines))
     }
 
     var body: some View {
@@ -204,7 +207,7 @@ struct MusicLibraryImportView: View {
                     }.libraryCard()
                 }
                 if let message = model.message {
-                    LibraryNotice(message: message, settings: model.denied, icon: model.completed ? "checkmark.circle" : "info.circle")
+                    LibraryNotice(message: message, settings: model.denied, icon: model.confirmed ? "checkmark.circle" : "info.circle")
                         .libraryCard()
                 }
                 if model.entries.isEmpty {
@@ -216,7 +219,7 @@ struct MusicLibraryImportView: View {
             .padding(16)
         }
         .scrollDismissesKeyboard(.interactively)
-        .navigationTitle(AppLocalized("Apple Music"))
+        .navigationTitle(AppLocalized("Import songs"))
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) { footer }
         .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.plainText, .commaSeparatedText, .tabSeparatedText]) { result in
@@ -236,6 +239,14 @@ struct MusicLibraryImportView: View {
             }
         }
         .sheet(item: $versionPicker) { row in versionChoices(row) }
+        .sheet(isPresented: $choosePlaylist) {
+            MusicPlaylistTargetView(ticket: ticket, songs: model.selected, search: existing, target: target,
+                                    proposedName: proposedName, destination: destination, libraryAdditions: model.pending) { notice, confirmed in
+                model.completed = true
+                model.confirmed = confirmed
+                model.message = notice
+            }
+        }
         .onDisappear { if !ticket.committing { model.stop() } }
     }
 
@@ -245,7 +256,7 @@ struct MusicLibraryImportView: View {
             VStack(alignment: .leading, spacing: 8) {
                 ZStack(alignment: .topLeading) {
                     if model.source.isEmpty {
-                        Text(AppLocalized("Paste one song per line, preferably Title - Artist, or paste an Apple Music playlist link."))
+                        Text(AppLocalized("Paste one song per line or an Apple Music song, album or playlist link."))
                             .foregroundStyle(.secondary)
                             .padding(.vertical, 8).padding(.horizontal, 5)
                     }
@@ -279,11 +290,25 @@ struct MusicLibraryImportView: View {
     }
 
     private var playlistField: some View {
-        HStack {
-            Image(systemName: "music.note.list").foregroundStyle(.secondary)
-            TextField(AppLocalized("New playlist name (optional)"), text: $model.playlist)
-                .focused($editing)
-                .submitLabel(.done)
+        VStack(alignment: .leading, spacing: 12) {
+            Picker(AppLocalized("Destination"), selection: $destination) {
+                ForEach(MusicImportDestination.allCases, id: \.self) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }.pickerStyle(.segmented)
+            if destination != .library {
+                if let target {
+                    Text(target.name).font(.headline)
+                    Text(target.reviewDetail).font(.footnote).foregroundStyle(.secondary)
+                } else if !proposedName.isEmpty {
+                    Label(proposedName, systemImage: "text.badge.plus")
+                } else if !existing.isEmpty {
+                    Label(existing, systemImage: "magnifyingglass")
+                } else {
+                    Text(AppLocalized("Choose or create a playlist after reviewing the matches."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
         }.libraryCard()
     }
 
@@ -299,7 +324,7 @@ struct MusicLibraryImportView: View {
                 Button(AppLocalized("Edit list")) { onlyUnresolved = false; model.edit() }
                     .font(.subheadline.weight(.medium))
             }
-            Text(AppLocalized("Already in your library and repeated recordings are skipped. A new playlist includes the selected recordings in order."))
+            Text(destination == .library ? AppLocalized("Songs already in your library and repeated recordings are skipped.") : AppLocalized("Tracks already in the playlist will be skipped."))
                 .font(.footnote).foregroundStyle(.secondary)
             if needsReview > 0 || onlyUnresolved {
                 Toggle(String(format: AppLocalized("Only to review (%ld)"), needsReview), isOn: $onlyUnresolved)
@@ -401,10 +426,13 @@ struct MusicLibraryImportView: View {
                     editing = false
                     model.match()
                 }
+            } else if destination != .library {
+                LibraryAction(title: AppLocalized("Choose playlist"), symbol: "music.note.list", enabled: !model.selected.isEmpty) {
+                    editing = false
+                    choosePlaylist = true
+                }
             } else {
-                let title = model.playlistTitle.isEmpty
-                    ? String(format: AppLocalized("Add %ld to library"), model.pending.count)
-                    : String(format: AppLocalized("Add %ld and create playlist"), model.pending.count)
+                let title = String(format: AppLocalized("Add %ld to library"), model.pending.count)
                 LibraryAction(title: title, symbol: "plus", enabled: model.canSubmit) {
                     editing = false
                     model.submit()
@@ -414,7 +442,7 @@ struct MusicLibraryImportView: View {
     }
 }
 
-private struct MusicMatchTitle: View {
+struct MusicMatchTitle: View {
     let song: Song
 
     var body: some View {

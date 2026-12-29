@@ -569,11 +569,15 @@ struct BotRoomChatView: View {
     // MARK: - Bottom Overlay (Live Speaker, @Mention Strip, Composer)
 
     private var bottomOverlayStack: some View {
-        VStack(spacing: PsycheSpacing.sm) {
-            PsychePendingQuestions(sessions: (room?.memberBotIds ?? []).map {
-                BotRoom.sessionId(roomId: roomId, botId: $0)
-            }, roomID: roomId, panel: $pendingQuestionPanel) { isComposerFocused = false }
-            roomApprovalBanners
+        let sessions = (room?.memberBotIds ?? []).map { BotRoom.sessionId(roomId: roomId, botId: $0) }
+        return VStack(spacing: PsycheSpacing.sm) {
+            PsychePendingQuestions(sessions: sessions, roomID: roomId, panel: $pendingQuestionPanel) {
+                isComposerFocused = false
+            }
+            BotApprovalBannerHost(
+                sessionIds: sessions,
+                maximumWidth: roomComposerMaxWidth, sideInset: roomComposerInsets.leading
+            )
             RoomReplyIndicator(participants: respondingMembers, speakerID: activeSpeakerBot?.id,
                                speakerMotion: speakerMotion, active: isRoundActive)
                 .padding(.horizontal, PsycheSpacing.lg)
@@ -588,17 +592,6 @@ struct BotRoomChatView: View {
         .padding(.top, PsycheSpacing.xs)
         .animation(PsycheMotion.resolved(PsycheMotion.quick, reduceMotion: reduceMotion), value: isRoundActive)
         .animation(PsycheMotion.resolved(PsycheMotion.quick, reduceMotion: reduceMotion), value: activeMentionMatch?.query)
-    }
-
-    /// Pending tool-approval cards for member bots' room sessions.
-    /// Room turns run in `room-<roomId>-<botId>` sessions, and an `.ask` tool
-    /// call suspends inside `BotApprovalCenter` until someone approves or
-    /// denies it. Without this host the room shows "… is replying…" forever
-    /// with no visible way to answer the request.
-    private var roomApprovalBanners: some View {
-        ForEach(room?.memberBotIds ?? [], id: \.self) { botId in
-            BotApprovalBannerHost(sessionId: BotRoom.sessionId(roomId: roomId, botId: botId))
-        }
     }
 
     private var mentionAutocompleteStrip: some View {
@@ -683,8 +676,7 @@ struct BotRoomChatView: View {
             roomTrailingControl.modifier(ComposerSendReveal(visible: showsTrailing))
         }
         .background { ComposerAttachmentAnchor(panel: composerAttachmentPanel, isSurface: true) }
-        .frame(maxWidth: roomComposerMaxWidth)
-        .modifier(ComposerDockInset(inset: insets.leading))
+        .composerDockWidth(roomComposerMaxWidth, inset: insets.leading)
         .padding(.top, PsycheSpacing.xs)
         .modifier(ComposerDockInset(edges: .bottom, inset: insets.bottom))
     }

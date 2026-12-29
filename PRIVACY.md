@@ -20,11 +20,17 @@ Files shared with Psyche are staged in its shared app container. A browser tool 
 
 ## Music and photo reviews
 
-Open Library tools from the chat’s plus button to work outside the conversation. A screenshot selected in the music importer is read on your device. Starting a match sends the edited song names, artists or Apple Music identifiers to Apple. With your permission, Psyche checks your music library for existing recordings. Only the entries you confirm are added to your library or a new playlist. Changes can sync to other devices using your Apple Account.
+Open Library tools from the chat’s plus button to work outside the conversation. With permission, Psyche reads your music library and playback history to find recordings, compare versions and organize playlists. It reads text from import screenshots on your device. Starting a match or catalog search sends the search text, song names, artists or Apple Music identifiers to Apple. Browsing synced folders, favorites or ratings and saving changes also uses Apple Music.
+
+You review and confirm changes to your library, favorites, ratings, playlists and folders. Removing a playlist entry leaves the song in your library. Music can also add playlist songs to your library depending on your settings. Sync Library can carry changes to your other devices. A playlist cover you select and confirm is sent to Apple Music and may be visible to people who can see that playlist.
+
+Builds labeled “Experimental music controls” use undocumented Apple interfaces. Removing a library song can also remove playlist entries and favorites. Changing a Music auto-add setting requires a separate confirmation and affects future actions outside Psyche. When you ask a Bot to check one of these settings, the review can return that setting’s status. Psyche uses its own MusicKit authorization. If a change cannot be verified, check Music before repeating it.
+
+If you confirm “Remove and rebuild playlist entries”, Psyche first saves a protected recovery record on the device. It includes the music library and storefront identifiers, selected song titles, artists and albums, affected playlist names, item identifiers, order and progress. Psyche excludes the record from device backups and clears it after verifying recovery. After an interruption you can reopen the same option to continue or discard the record. Recovery does not change automatic addition settings. The recovery record and read-only device details are not sent to the Bot.
 
 Photo cleanup compares accessible photos on this device. It uses small images and may read original files to confirm identical copies. If you allow iCloud downloads, Photos may retrieve missing data from Apple. The review keeps comparison data in memory for the session. You can create an album of keepers or mark individual photos for removal. Deletions require confirmation and can sync through iCloud Photos.
 
-When a Bot opens a review, the review returns a short status and counts to that conversation. It does not return the photo library, asset identifiers, pictures, or your edits to the song list. Text and images you separately send in chat, including a playlist screenshot sent as a message, are covered by the conversation and provider settings above. Change Music or Photos access in iOS Settings.
+When a Bot opens a review, the review returns a short status and counts to that conversation. It does not return your music or photo library, play history, item identifiers, pictures, cover artwork or your edits to the song list. Text and images you separately send in chat, including a playlist screenshot sent as a message, are covered by the conversation and provider settings above. Change Music or Photos access in iOS Settings.
 
 ## Credentials, sync and backups
 
