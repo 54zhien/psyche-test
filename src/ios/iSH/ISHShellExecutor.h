@@ -158,6 +158,14 @@ typedef void (^ISHShellCompletionCallback)(ISHShellExecutionResult *result);
 /// Pure: no iSH state, safe to call from tests.
 + (NSString *)decodeShellOutputFromPending:(NSMutableData *)pending isFinal:(BOOL)isFinal;
 
+/// Append a decoded read to a partial line. Return the complete prefix,
+/// including LF separators, leaving only the unterminated tail in pending.
+/// When requested, lines receives the same prefix split without the LFs.
++ (nullable NSString *)appendShellOutput:(NSString *)chunk
+                                pending:(NSMutableString *)pending
+                                  lines:(nullable NSMutableArray<NSString *> *)lines
+    NS_SWIFT_NAME(appendShellOutput(_:pending:lines:));
+
 @end
 
 NS_ASSUME_NONNULL_END

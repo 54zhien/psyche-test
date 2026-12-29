@@ -1300,10 +1300,11 @@ static NSString *ISHDecodeUTF8Chunk(const uint8_t *b, NSUInteger len) {
 
                     // [T-shell-utf8-partial-lead] Decode what is complete; an
                     // incomplete trailing sequence stays in pendingBytes.
-                    [lineBuffer appendString:[self decodeShellOutputFromPending:pendingBytes isFinal:NO]];
+                    NSString *chunk = [self decodeShellOutputFromPending:pendingBytes isFinal:NO];
 
                     // Process complete lines
-                    [self processLines:lineBuffer
+                    [self processChunk:chunk
+                            lineBuffer:lineBuffer
                                context:ctx
                           outputBuffer:outputBuffer
                               isStdErr:isStdErr];
@@ -1345,39 +1346,46 @@ static NSString *ISHDecodeUTF8Chunk(const uint8_t *b, NSUInteger len) {
     }
 }
 
-+ (void)processLines:(NSMutableString *)lineBuffer
-             context:(ISHShellExecutionContext *)ctx
-        outputBuffer:(NSMutableString *)outputBuffer
-            isStdErr:(BOOL)isStdErr {
-
-    // Single-pass O(N) newline scan: avoids O(N^2) deleteCharactersInRange(0, ...)
-    // per line, coalesces @synchronized(outputBuffer) to one append per chunk,
-    // and batches lineCallback delivery into one main-queue hop per read chunk.
-    NSUInteger totalLen = lineBuffer.length;
-    if (totalLen == 0) return;
-
++ (NSString *)appendShellOutput:(NSString *)chunk
+                       pending:(NSMutableString *)pending
+                         lines:(NSMutableArray<NSString *> *)lines {
+    // Everything left over from the previous read was already scanned. A
+    // multi-megabyte line may span hundreds of reads before its first LF.
+    NSUInteger searchStart = pending.length;
+    [pending appendString:chunk];
+    NSUInteger totalLen = pending.length;
     NSUInteger cursor = 0;
-    ISHShellLineCallback cb = ctx.lineCallback;
-    NSMutableArray<NSString *> *batchLines = cb ? [NSMutableArray array] : nil;
-
-    while (cursor < totalLen) {
-        NSRange searchRange = NSMakeRange(cursor, totalLen - cursor);
-        NSRange newlineRange = [lineBuffer rangeOfString:@"\n" options:0 range:searchRange];
+    while (searchStart < totalLen) {
+        NSRange searchRange = NSMakeRange(searchStart, totalLen - searchStart);
+        NSRange newlineRange = [pending rangeOfString:@"\n" options:NSLiteralSearch range:searchRange];
         if (newlineRange.location == NSNotFound) {
             break;
         }
-        if (batchLines) {
+        if (lines) {
             NSRange lineRange = NSMakeRange(cursor, newlineRange.location - cursor);
-            [batchLines addObject:[lineBuffer substringWithRange:lineRange]];
+            [lines addObject:[pending substringWithRange:lineRange]];
         }
-        cursor = newlineRange.location + 1;
+        cursor = searchStart = NSMaxRange(newlineRange);
     }
 
-    if (cursor == 0) return;
+    if (cursor == 0) return nil;
+    NSString *complete = [pending substringToIndex:cursor];
+    [pending deleteCharactersInRange:NSMakeRange(0, cursor)];
+    return complete;
+}
 
-    NSString *completedChunk = [lineBuffer substringToIndex:cursor];
-    [lineBuffer deleteCharactersInRange:NSMakeRange(0, cursor)];
++ (void)processChunk:(NSString *)chunk
+          lineBuffer:(NSMutableString *)lineBuffer
+             context:(ISHShellExecutionContext *)ctx
+        outputBuffer:(NSMutableString *)outputBuffer
+            isStdErr:(BOOL)isStdErr {
+    if (chunk.length == 0) return;
+    ISHShellLineCallback cb = ctx.lineCallback;
+    NSMutableArray<NSString *> *batchLines = cb ? [NSMutableArray array] : nil;
+    NSString *completedChunk = [self appendShellOutput:chunk pending:lineBuffer lines:batchLines];
+    if (!completedChunk) return;
 
+    // One output append and at most one main-queue hop per read.
     @synchronized(outputBuffer) {
         [outputBuffer appendString:completedChunk];
     }

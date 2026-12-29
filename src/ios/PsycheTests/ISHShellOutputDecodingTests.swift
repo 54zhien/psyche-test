@@ -19,6 +19,31 @@ import XCTest
 
 final class ISHShellOutputDecodingTests: XCTestCase {
 
+    func testIncompleteLinesAreJoinedOnceAcrossReads() {
+        let pending = NSMutableString(capacity: 0)
+        let lines = NSMutableArray()
+        var transcript = ""
+        for chunk in ["中", "文🙂", "\n", "next\n\n", "e\u{301}", "\r", "\n尾"] {
+            if let complete = ISHShellExecutor.appendShellOutput(chunk, pending: pending, lines: lines) {
+                transcript += complete
+            }
+        }
+        XCTAssertEqual(transcript, "中文🙂\nnext\n\ne\u{301}\r\n")
+        XCTAssertEqual(lines as? [String], ["中文🙂", "next", "", "e\u{301}\r"])
+        XCTAssertEqual(pending as String, "尾")
+    }
+
+    func testLongUnterminatedOutputDoesNotProduceSpuriousCallbacks() {
+        let pending = NSMutableString(capacity: 0)
+        let chunk = String(repeating: "🐰x", count: 1024)
+        for _ in 0..<128 {
+            XCTAssertNil(ISHShellExecutor.appendShellOutput(chunk, pending: pending, lines: nil))
+        }
+        let complete = ISHShellExecutor.appendShellOutput("\nend\npartial", pending: pending, lines: nil)
+        XCTAssertEqual(complete, String(repeating: chunk, count: 128) + "\nend\n")
+        XCTAssertEqual(pending as String, "partial")
+    }
+
     // MARK: - Helpers
 
     private func utf8(_ s: String) -> [UInt8] { Array(s.utf8) }
