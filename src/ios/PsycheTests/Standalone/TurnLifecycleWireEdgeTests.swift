@@ -70,7 +70,8 @@ func src(_ rel: String) -> String {
         let persistParts = ["AIChatViewModel+Persistence.swift", "AIChatViewModel+Persistence+LoadSession.swift", "AIChatViewModel+Persistence+HistoryRecovery.swift", "AIChatViewModel+Persistence+SessionSetup.swift", "AIChatViewModel+Persistence+MessageEncoding.swift", "AIChatViewModel+Persistence+PersonaReminder.swift", "AIChatViewModel+Persistence+EffectiveHistory.swift", "AIChatViewModel+Persistence+ImageParts.swift"]
         return persistParts.compactMap { try? String(contentsOf: persistBase.appendingPathComponent($0), encoding: .utf8) }.joined(separator: "\n")
     }
-    return (try? String(contentsOf: root.appendingPathComponent(rel), encoding: .utf8)) ?? ""
+    let body = (try? String(contentsOf: root.appendingPathComponent(rel), encoding: .utf8)) ?? ""
+    return body.replacingOccurrences(of: "\r\n", with: "\n")
 }
 func repoSrc(_ rel: String) -> String {
     (try? String(contentsOf: repo.appendingPathComponent(rel), encoding: .utf8)) ?? ""
@@ -154,8 +155,10 @@ check("source: isEmptyResponse matches the port (no reasoning exemption)",
 // The "entries not yet attached" rationale therefore does not apply.
 check("source: toolEntries are appended inside processStreamEvents",
       sseSrc.contains("result.toolEntries.append(StreamResult.ToolEntry(id: id, name: name, args: args"))
-check("source: the loop ends the run on empty toolEntries (no tool follows)",
-      vmSrc.contains("guard !toolEntries.isEmpty else {\n                logger.info(\"Agent loop ending — no tool calls."))
+let noTools = slice(vmSrc, from: "guard !toolEntries.isEmpty else {", to: "\n            }")
+check("source: the loop handles empty toolEntries before dispatch",
+      noTools.contains("logger.info(\"Agent loop ending — no tool calls.")
+      && noTools.contains("hitTurnLimit = false"))
 check("toolUse stop, no entries, no reasoning → empty (retry path)",
       isEmptyResponse(R(stop: .toolUse)))
 // Was a bug: finish_reason "tool_calls" whose deltas were all dropped (e.g. a
@@ -170,11 +173,15 @@ check("regression guard: interleaved thinking with a real call is NOT empty",
 
 print("\n▶️  3. timed-out shell output keeps the TAIL (3092a9c4b)")
 let kMax = 256_000
+let tailSrc = src("Agent/ISH/ISHShellOutput.swift")
 check("source: mirror evicts the OLDEST lines once over the cap",
-      coordSrc.contains("while partialChars > Self.kMaxPartialOutputChars,\n                      partialLines.count - partialHead > 1 {"))
-check("source: snapshot reads from the head index",
-      coordSrc.contains("partialLines[partialHead...].joined(separator:"))
-/// Port of recordPartial / partialSnapshot.
+      coordSrc.contains("ISHShellOutputTail(limit: Self.kMaxPartialOutputChars)")
+      && coordSrc.contains("partial.append(line)")
+      && tailSrc.contains("while cost + line.cost > limit, let oldest = lines.popFirst()"))
+check("source: snapshot reads only the live lines",
+      coordSrc.contains("return retained.snapshot()")
+      && tailSrc.contains("lines.lazy.map(\\.text).joined(separator:"))
+/// Reference implementation for the whole-line eviction policy.
 final class Mirror {
     var store: [String] = []; var head = 0; var chars = 0; var truncated = false
     var lines: [String] { Array(store[head...]) }

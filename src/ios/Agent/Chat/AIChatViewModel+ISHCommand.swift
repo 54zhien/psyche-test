@@ -16,7 +16,7 @@ extension AIChatViewModel {
 
     /// Execute a command via ISHExecutionCoordinator (serialized, mount-safe).
     /// Returns clean stdout+stderr output without any TTY artifacts, plus the exit code.
-    func executeCommand(_ command: String, timeout: TimeInterval? = nil, lineCallback: @escaping (String) -> Void) async throws -> CommandResult {
+    func executeCommand(_ command: String, timeout: TimeInterval? = nil, lineCallback: @escaping @MainActor (String) -> Void) async throws -> CommandResult {
         let effectiveTimeout = timeout ?? defaultCommandTimeout
         logger.info("Executing command via coordinator (timeout: \(Int(effectiveTimeout))s): \(command)")
 
@@ -78,7 +78,7 @@ extension AIChatViewModel {
     /// precisely (M5) and self-healed inline rather than failing the command.
     private func runViaBash(_ script: String, sessionId sid: String,
                             timeout: TimeInterval,
-                            lineCallback: @escaping (String) -> Void,
+                            lineCallback: @escaping @MainActor (String) -> Void,
                             allowReinstall: Bool = true) async throws -> CommandResult {
         // [T-heredoc-trailing-newline] Same heredoc-terminator rule applies to
         // the decoded script bash runs: a heredoc that ends the file with no
@@ -115,7 +115,7 @@ extension AIChatViewModel {
     /// per the §4.2 trigger rules (non-zero exit, OR any silent-class hit).
     private func runWithReminder(_ command: String, sessionId sid: String,
                                  timeout: TimeInterval, reminder: String?, silentClass: Bool,
-                                 lineCallback: @escaping (String) -> Void) async throws -> CommandResult {
+                                 lineCallback: @escaping @MainActor (String) -> Void) async throws -> CommandResult {
         let result = try await runRaw(command, sessionId: sid, timeout: timeout, lineCallback: lineCallback)
         guard let reminder else { return result }
         let shouldAppend = result.exitCode != 0 || silentClass
@@ -126,7 +126,7 @@ extension AIChatViewModel {
     /// The original coordinator call + output sanitation/truncation, factored
     /// out so the bash/sh/reminder wrappers share one implementation.
     private func runRaw(_ command: String, sessionId sid: String, timeout: TimeInterval,
-                        lineCallback: @escaping (String) -> Void) async throws -> CommandResult {
+                        lineCallback: @escaping @MainActor (String) -> Void) async throws -> CommandResult {
         let effectiveTimeout = timeout
 
         let cmdIdx = await ShellCommandRingBuffer.shared.didStart(command: command, sessionId: sid)

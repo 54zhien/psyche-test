@@ -108,7 +108,10 @@ enum PsycheURLMarker {
 
     /// Returns (cleaned text with markers removed, captured URL strings).
     static func extract(from text: String) -> (cleaned: String, urls: [String]) {
-        guard text.contains("PsycheOpenURL="),
+        // A marker needs both ESC and either BEL or ST (ESC + backslash).
+        // Ordinary logs, including ANSI colours, skip the regex and UTF-16 bridge.
+        guard text.utf8.contains(0x1B),
+              text.utf8.contains(0x07) || text.utf8.contains(0x5C),
               let regex = compiledRegex else {
             return (text, [])
         }

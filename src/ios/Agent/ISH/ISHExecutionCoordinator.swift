@@ -330,51 +330,21 @@ actor ISHExecutionCoordinator {
             // runs on `killQueue`, so the two genuinely race. The lock is a
             // per-call local, so there is no cross-command contention.
             let partialLock = NSLock()
-            var partialLines: [String] = []
-            /// Index of the oldest line still kept. Lines before it have been
-            /// evicted; the array is compacted lazily so eviction stays O(1).
-            var partialHead = 0
-            /// Total characters mirrored, tracked separately so the cap can be
-            /// enforced without re-measuring the whole array on every line.
-            var partialChars = 0
-            /// True once the cap dropped at least one line.
-            var partialTruncated = false
+            var partial = ISHShellOutputTail(limit: Self.kMaxPartialOutputChars)
 
             func recordPartial(_ line: String) {
                 partialLock.lock()
                 defer { partialLock.unlock() }
-                // Bound the mirror. A runaway command (a tight loop printing
-                // for its whole timeout) would otherwise let this grow without
-                // limit in a path whose entire purpose is failure handling.
-                // The caller truncates for the model separately; this cap only
-                // stops the mirror itself becoming the problem.
-                //
-                // [T-ish-shell-timeout-keep-tail] Keep the TAIL, not the head.
-                // The line that explains a hang (the last error, the prompt it
-                // is waiting on) is printed right before it, so dropping new
-                // lines once full threw away exactly the part this mirror
-                // exists to preserve. Evict the oldest lines instead, always
-                // keeping at least the newest one.
-                partialLines.append(line)
-                partialChars += line.count + 1
-                while partialChars > Self.kMaxPartialOutputChars,
-                      partialLines.count - partialHead > 1 {
-                    partialChars -= partialLines[partialHead].count + 1
-                    partialHead += 1
-                    partialTruncated = true
-                }
-                if partialHead > 4096, partialHead * 2 > partialLines.count {
-                    partialLines.removeFirst(partialHead)
-                    partialHead = 0
-                }
+                partial.append(line)
             }
 
-            /// Snapshot of the newest output the command printed before it
-            /// was killed.
+            /// Take a copy-on-write snapshot under the lock. Joining the
+            /// retained lines must not hold up the main queue.
             func partialSnapshot() -> (text: String, truncated: Bool) {
                 partialLock.lock()
-                defer { partialLock.unlock() }
-                return (partialLines[partialHead...].joined(separator: "\n"), partialTruncated)
+                let retained = partial
+                partialLock.unlock()
+                return retained.snapshot()
             }
 
             let pid = ISHShellExecutor.executeExecutable(
@@ -407,11 +377,12 @@ actor ISHExecutionCoordinator {
                     output += "\n(exit code: \(result.exitCode))"
                 }
 
-                if output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let whitespace = CharacterSet.whitespacesAndNewlines
+                if output.unicodeScalars.allSatisfy({ whitespace.contains($0) }) {
                     output = "(command completed with no output)"
                 }
 
-                logger.info("Command completed. Exit code: \(result.exitCode), output: \(output.count) chars")
+                logger.info("Command completed. Exit code: \(result.exitCode), output: \(output.utf8.count) bytes")
                 continuation.resume(returning: ISHCommandResult(output: output, exitCode: Int(result.exitCode)))
             })
 

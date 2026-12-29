@@ -50,7 +50,10 @@ print("\n══ [2] source ══")
 let coord = source("Agent/ISH/ISHExecutionCoordinator.swift")
 let cmd = source("Agent/Chat/AIChatViewModel+ISHCommand.swift")
 let bg = source("Agent/Chat/AIChatViewModel+BackgroundTask.swift")
-check("in-flight entries carry the issuing session", coord.contains("let ownerId: String?") && coord.contains("InflightExec(id: myId, ownerId: ownerId, startTime: Date())"))
+check("in-flight entries carry the issuing session",
+      coord.contains("let ownerId: String?")
+      && coord.contains("let entry = InflightExec(id: myId, ownerId: ownerId")
+      && coord.contains("perSessionInflight[sessionId, default: []].append(entry)"))
 check("the lock-free snapshot keeps the owner", coord.contains("OwnedPid(pid: $0.pid, ownerId: $0.ownerId)"))
 check("stop filters by owner (unowned = the workspace key)", coord.contains("if let ownerId, (entry.ownerId ?? sid) != ownerId { continue }"))
 check("shell_execute files commands under the shared workspace but owned by this session",

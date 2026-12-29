@@ -592,52 +592,17 @@ extension AIChatViewModel {
             // much of it came from AOT images.
             let aojitToken = await AOJITShellStats.begin()
             let result: CommandResult
+            var preview = ISHShellOutputPreview()
+            // runRaw delivers lines synchronously on the main actor. A second
+            // queued hop can land after the tool finishes or its row is reused.
+            let publishPreview: @MainActor (String) -> Void = { [weak self] text in
+                guard let self, self.messages.indices.contains(msgIdx),
+                      self.messages[msgIdx].blocks.indices.contains(blockIdx),
+                      self.messages[msgIdx].blocks[blockIdx].toolUseId == tu.id else { return }
+                self.messages[msgIdx].blocks[blockIdx].content = text
+                self.scrollToBottomSignal.send()
+            }
             do {
-                var lineBuffer: [String] = []
-                var lastFlush = Date.distantPast
-                let kMaxStreamingDisplayChars = 30_000
-                // Hop to the main actor before
-                // touching `messages`.
-                //
-                // This closure runs on ISHShellExecutor's reader queue (it is
-                // `executeCommand`'s per-line callback), but `messages` is
-                // @Published on a @MainActor view model and
-                // `scrollToBottomSignal` drives UI. Writing both from a
-                // background queue is a data race on SwiftUI state — the kind
-                // that corrupts the view graph rather than failing cleanly.
-                //
-                // The buffer drain stays OUTSIDE the hop and remains
-                // synchronous: `lineBuffer` and `lastFlush` belong to the
-                // reader queue, and deferring their reset would let the next
-                // callback re-read lines this flush already claimed. So the
-                // lines are taken here, and only the UI write is hopped.
-                //
-                // The bounds check moves inside the hop with the access it
-                // guards — checking on the reader queue and using the value on
-                // the main actor would be checking a snapshot that could have
-                // changed by the time it is used.
-                let flushLines: () -> Void = { [weak self] in
-                    guard let self, !lineBuffer.isEmpty else { return }
-                    let joined = lineBuffer.joined(separator: "\n")
-                    lineBuffer.removeAll()
-                    lastFlush = Date()
-                    Task { @MainActor in
-                        guard msgIdx < self.messages.count,
-                              blockIdx < self.messages[msgIdx].blocks.count else { return }
-                        let current = self.messages[msgIdx].blocks[blockIdx].content
-                        var newContent: String
-                        if current.hasSuffix("Executing...") {
-                            newContent = joined
-                        } else {
-                            newContent = current + "\n" + joined
-                        }
-                        if newContent.count > kMaxStreamingDisplayChars {
-                            newContent = "…[output truncated]…\n" + String(newContent.suffix(kMaxStreamingDisplayChars))
-                        }
-                        self.messages[msgIdx].blocks[blockIdx].content = newContent
-                        self.scrollToBottomSignal.send()
-                    }
-                }
                 // Durable, written BEFORE the command
                 // launches. `[ToolLifecycle] COMPLETED` only lands after a tool
                 // returns, so a process killed mid-execution (watchdog SIGKILL,
@@ -653,28 +618,20 @@ extension AIChatViewModel {
                 #endif
                 try Task.checkCancellation()
                 result = try await executeCommand(command, timeout: timeout) { [weak self] line in
-                    guard let self else { return }
+                    guard self != nil, !preview.isFinished else { return }
                     let (cleanedLine, capturedURLs) = PsycheURLMarker.extract(from: line)
-                    if !capturedURLs.isEmpty {
-                        Task { @MainActor in
-                            for raw in capturedURLs {
-                                if let u = URL(string: raw),
-                                   PsycheOpenURLBroker.isSupportedScheme(u.scheme) {
-                                    PsycheOpenURLBroker.shared.offer(u)
-                                }
-                            }
+                    for raw in capturedURLs {
+                        if let u = URL(string: raw), PsycheOpenURLBroker.isSupportedScheme(u.scheme) {
+                            PsycheOpenURLBroker.shared.offer(u)
                         }
                     }
                     if cleanedLine.isEmpty && !line.isEmpty { return }
-                    lineBuffer.append(cleanedLine)
-                    if Date().timeIntervalSince(lastFlush) >= 0.2 {
-                        flushLines()
-                    }
+                    if let text = preview.append(cleanedLine) { publishPreview(text) }
                 }
-                flushLines()
             } catch {
                 result = CommandResult(output: "Error: \(error.localizedDescription)", exitCode: -1)
             }
+            if let text = preview.finish() { publishPreview(text) }
             await AOJITShellStats.end(aojitToken, command: command, exitCode: result.exitCode)
             // Pair for the STARTING line above. The
             // existing `[ToolLifecycle] COMPLETED` covers every tool, but it
@@ -686,22 +643,17 @@ extension AIChatViewModel {
                 "[ToolExec] FINISHED shell_execute id=\(tu.id.prefix(20)) exit=\(result.exitCode)"
             )
             #endif
-            if msgIdx < messages.count, blockIdx < messages[msgIdx].blocks.count {
-                let existingContent = messages[msgIdx].blocks[blockIdx].content
-                let hasStreamedContent = !existingContent.isEmpty
-                    && !existingContent.hasSuffix("Executing...")
-                if !hasStreamedContent {
-                    let (cleaned, capturedURLs) = PsycheURLMarker.extract(from: result.output)
-                    for raw in capturedURLs {
-                        if let u = URL(string: raw),
-                           PsycheOpenURLBroker.isSupportedScheme(u.scheme) {
-                            PsycheOpenURLBroker.shared.offer(u)
-                        }
+            if !preview.hasOutput, messages.indices.contains(msgIdx), messages[msgIdx].blocks.indices.contains(blockIdx),
+               messages[msgIdx].blocks[blockIdx].toolUseId == tu.id {
+                let (cleaned, capturedURLs) = PsycheURLMarker.extract(from: result.output)
+                for raw in capturedURLs {
+                    if let u = URL(string: raw), PsycheOpenURLBroker.isSupportedScheme(u.scheme) {
+                        PsycheOpenURLBroker.shared.offer(u)
                     }
-                    let resultTrimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !resultTrimmed.isEmpty {
-                        messages[msgIdx].blocks[blockIdx].content = resultTrimmed
-                    }
+                }
+                let resultTrimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !resultTrimmed.isEmpty {
+                    messages[msgIdx].blocks[blockIdx].content = resultTrimmed
                 }
             }
             if commandCancelledByUser {
