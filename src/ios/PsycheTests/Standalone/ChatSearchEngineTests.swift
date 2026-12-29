@@ -67,6 +67,25 @@ result("query is trimmed, inner space kept", M.normalizedQuery("  a b \n") == "a
 result("empty query finds nothing", M.ranges(of: "", in: "abc").isEmpty)
 result("limit respected", M.count(of: "a", in: String(repeating: "a", count: 50), limit: 7) == 7)
 result("NSRange is UTF-16 (emoji before match)", M.nsRanges(of: "x", in: "😀x") == [NSRange(location: 2, length: 1)])
+for (text, needle) in [
+    ("aAaaA", "AA"), ("@[\\]^_ " + String(repeating: "{|}~", count: 3), "["),
+    ("test\r\nTeST\nTEST", "test"), ("X\r\nY", "\n"), ("d\u{00}D", "d"),
+    ("CAFÉ cafe\u{301} Café", "cafe"), ("x猫X猫", "x猫"), ("🧑🏽‍💻oOo", "o"),
+    (String(repeating: "a", count: 140), String(repeating: "A", count: 33)),
+    (String(repeating: "X", count: 65_537) + "end", "END")
+] {
+    var reference: [NSRange] = []
+    var start = text.startIndex
+    while start < text.endIndex, let hit = text.range(of: needle, options: M.compareOptions,
+                                                       range: start..<text.endIndex), !hit.isEmpty {
+        reference.append(NSRange(hit, in: text))
+        start = hit.upperBound
+    }
+    let indices = M.ranges(of: needle, in: text).map { NSRange($0, in: text) }
+    result("count, highlights and Foundation agree for \(needle.debugDescription)",
+           reference == indices && M.nsRanges(of: needle, in: text) == reference &&
+           M.count(of: needle, in: text, limit: 2) == min(reference.count, 2))
+}
 
 // [2] engine
 let units = [unit(1, "foo bar foo"), unit(2, "nothing"), unit(3, "FOO", block: 30)]
@@ -75,6 +94,16 @@ result("matches in display order then ordinal",
        r.matches == [ChatSearchMatch(key: units[0].key, ordinal: 0), ChatSearchMatch(key: units[0].key, ordinal: 1),
                      ChatSearchMatch(key: units[2].key, ordinal: 0)])
 result("per-unit counts", r.countByUnit[units[0].key] == 2 && r.countByUnit[units[2].key] == 1 && r.countByUnit[units[1].key] == nil)
+result("unbounded limits do not overflow when probing one extra match",
+       ChatSearchEngine.search(units: units, query: "foo", perUnitLimit: .max, totalLimit: .max) == r)
+let cut = ChatSearchEngine.search(units: units, query: "foo", totalLimit: 1)!
+result("the first unit alone can overflow the total", cut.matches.count == 1 && cut.truncated)
+var probes = 0
+let cancelledLast = ChatSearchEngine.search(units: units, query: "foo", isCancelled: {
+    probes += 1
+    return probes > 1
+})
+result("cancellation in the final batch suppresses results", cancelledLast == nil)
 result("blank query = no results", ChatSearchEngine.search(units: units, query: "   ")! == .empty)
 let big = [unit(1, String(repeating: "ab ", count: 300))]
 let capped = ChatSearchEngine.search(units: big, query: "ab")!

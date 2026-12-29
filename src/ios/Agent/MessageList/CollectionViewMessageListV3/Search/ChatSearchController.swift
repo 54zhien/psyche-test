@@ -62,10 +62,12 @@ final class ChatSearchController: ObservableObject {
     private var pendingWork: DispatchWorkItem?
     private var searchTask: Task<Void, Never>?
     private var contentSub: AnyCancellable?
-    private var contentRefreshScheduled = false
+    private var contentRefresh: DispatchWorkItem?
+    private var refreshAfterSearch = false
+    private var searchedSignature: Int?
     private var noticeClear: DispatchWorkItem?
     /// Search text of assistant text blocks, keyed by block id. Rebuilt for a
-    /// block only when its length or finalised state changes.
+    /// block only when its revision or finalised state changes.
     private var textCache: [UUID: ChatSearchTextCacheEntry] = [:]
     private let logger = AppLogger(category: "ChatSearch")
 
@@ -103,8 +105,9 @@ final class ChatSearchController: ObservableObject {
         logger.info("[ChatSearch] close query=\(query.count) chars results=\(matches.count)")
         isActive = false
         contentSub = nil
-        contentRefreshScheduled = false
         cancelSearch()
+        textCache.removeAll()
+        searchedSignature = nil
         setQuerySilently("")
         apply(result: .empty, query: "", landOnNewest: false)
         notice = nil
@@ -136,12 +139,19 @@ final class ChatSearchController: ObservableObject {
     }
 
     private func cancelSearch() {
+        cancelRefresh()
         pendingWork?.cancel()
         pendingWork = nil
         searchTask?.cancel()
         searchTask = nil
         generation += 1
         isSearching = false
+    }
+
+    private func cancelRefresh() {
+        contentRefresh?.cancel()
+        contentRefresh = nil
+        refreshAfterSearch = false
     }
 
     /// Runs a search after `delay`, replacing any search not yet finished.
@@ -167,8 +177,10 @@ final class ChatSearchController: ObservableObject {
         }
     }
 
-    private func runSearch(landOnNewest: Bool) {
+    private func runSearch(landOnNewest: Bool, signature: Int? = nil) {
         pendingWork = nil
+        // This snapshot includes every change observed so far.
+        cancelRefresh()
         let query = normalizedQuery
         guard isActive, !query.isEmpty, let vm = viewModel else {
             cancelSearch()
@@ -183,7 +195,7 @@ final class ChatSearchController: ObservableObject {
         // observable objects the UI keeps mutating, so the background task
         // must never read them.
         let pending = ChatSearchUnitBuilder.snapshot(messages: vm.messages)
-        searchedSignature = contentSignature()
+        searchedSignature = signature ?? ChatSearchUnitBuilder.contentSignature(messages: vm.messages)
         let cache = textCache
         let snapshotMs = (CFAbsoluteTimeGetCurrent() - started) * 1000
         searchTask = Task.detached(priority: .userInitiated) { [weak self] in
@@ -199,6 +211,10 @@ final class ChatSearchController: ObservableObject {
                 let totalMs = (CFAbsoluteTimeGetCurrent() - started) * 1000
                 self.logger.info("[ChatSearch] searched units=\(unitCount) matches=\(result.matches.count)\(result.truncated ? "+" : "") snapshot=\(String(format: "%.1f", snapshotMs))ms total=\(String(format: "%.1f", totalMs))ms landOnNewest=\(landOnNewest)")
                 self.apply(result: result, query: query, landOnNewest: landOnNewest)
+                if self.refreshAfterSearch {
+                    self.refreshAfterSearch = false
+                    self.refreshIfChanged()
+                }
             }
         }
     }
@@ -242,46 +258,29 @@ final class ChatSearchController: ObservableObject {
     }
 
     private func contentDidChange() {
-        guard isActive, !contentRefreshScheduled, !normalizedQuery.isEmpty else { return }
-        contentRefreshScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.streamingThrottle) { [weak self] in
+        guard isActive, contentRefresh == nil, !refreshAfterSearch,
+              pendingWork == nil, !normalizedQuery.isEmpty else { return }
+        let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            self.contentRefreshScheduled = false
-            // A query search still pending owns the next result; do not race it.
-            guard self.isActive, self.pendingWork == nil, !self.isSearching else { return }
-            // The view model also publishes for scroll flags, focus and the
-            // like; only a change to what is shown is worth a search.
-            let signature = self.contentSignature()
-            guard signature != self.searchedSignature else { return }
-            self.runSearch(landOnNewest: false)
+            self.contentRefresh = nil
+            self.refreshIfChanged()
         }
+        contentRefresh = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.streamingThrottle, execute: work)
     }
 
-    /// Signature of the content searched last.
-    private var searchedSignature: Int?
-
-    /// Cheap fingerprint of everything the unit snapshot reads: lengths and
-    /// ids rather than the text itself, which is enough to notice streaming,
-    /// new messages, compaction, errors and expanded cards.
-    private func contentSignature() -> Int {
-        guard let vm = viewModel else { return 0 }
-        var h = Hasher()
-        h.combine(vm.messages.count)
-        for m in vm.messages {
-            h.combine(m.id)
-            h.combine(m.content.utf16.count)
-            h.combine(m.error?.utf16.count ?? -1)
-            h.combine(m.attachments.count)
-            h.combine(m.blocks.count)
-            for b in m.blocks {
-                h.combine(b.id)
-                h.combine(b.content.utf16.count)
-                h.combine(b.toolSummary?.utf16.count ?? -1)
-                h.combine(b.isAnswerExpanded)
-                h.combine(b.cachedMarkdown != nil || b.cachedAttributedString != nil)
-            }
+    private func refreshIfChanged() {
+        guard isActive, pendingWork == nil, let vm = viewModel, !query.isEmpty else { return }
+        if searchTask != nil {
+            // A large conversation can take longer than the throttle interval.
+            // Let that pass finish, then check once for the newest snapshot.
+            // Otherwise a stream can starve the search or lose its final edit.
+            refreshAfterSearch = true
+            return
         }
-        return h.finalize()
+        let signature = ChatSearchUnitBuilder.contentSignature(messages: vm.messages)
+        guard signature != searchedSignature else { return }
+        runSearch(landOnNewest: false, signature: signature)
     }
 
     // MARK: - Notices

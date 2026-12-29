@@ -107,7 +107,7 @@ enum ChatSearchUnitSource {
     /// a block with a prebuilt parse or attributed string renders its full
     /// markdown; a streaming one renders its prefix and shows the unparsed
     /// table tail as plain text.
-    case markdown(raw: String, blocks: [BlockNode]?, finalised: Bool)
+    case markdown(raw: String, revision: Int, blocks: [BlockNode]?, finalised: Bool)
 }
 
 struct ChatSearchPendingUnit {
@@ -117,12 +117,51 @@ struct ChatSearchPendingUnit {
 
 /// Cached search text of one assistant text block.
 struct ChatSearchTextCacheEntry {
-    let length: Int
+    let revision: Int
     let finalised: Bool
     let text: String
 }
 
 enum ChatSearchUnitBuilder {
+    /// An edit can replace a whole reply without changing its length. The
+    /// models already track text writes, so a scroll or focus event need not
+    /// walk the UTF-16 view of every earlier reply to detect changes.
+    @MainActor
+    static func contentSignature(messages: [ChatMessage]) -> Int {
+        var h = Hasher()
+        h.combine(messages.count)
+        for message in messages {
+            h.combine(message.id)
+            h.combine(message.contentRevision)
+            h.combine(message.error)
+            h.combine(message.isQueued)
+            for file in message.attachments {
+                h.combine(file.id)
+                h.combine(file.displayName)
+                h.combine(file.pastedId)
+            }
+            h.combine(message.blocks.count)
+            for block in message.blocks {
+                switch block.kind {
+                case .text:
+                    h.combine(block.id)
+                    h.combine(block.contentRevision)
+                    h.combine(block.cachedMarkdown != nil || block.cachedAttributedString != nil)
+                case .userAskTool:
+                    h.combine(block.id)
+                    h.combine(block.contentRevision)
+                    h.combine(block.isAnswerExpanded)
+                    h.combine(UserAskCardPhase.callEnded(block.toolStatus))
+                    h.combine(block.toolUseId)
+                default:
+                    // Thinking and ordinary tool output have no search units.
+                    continue
+                }
+            }
+        }
+        return h.finalize()
+    }
+
     /// Reads every searchable text off the live models, in display order.
     /// Main thread: `ChatMessage` / `AssistantBlock` are observable objects
     /// the UI mutates. Only copies strings (and an already-parsed block tree);
@@ -165,7 +204,8 @@ enum ChatSearchUnitBuilder {
                         let finalised = block.cachedAttributedString != nil || block.cachedMarkdown != nil
                         out.append(ChatSearchPendingUnit(
                             key: ChatSearchUnitKey(messageId: mid, blockId: bid, field: .body),
-                            source: .markdown(raw: block.content, blocks: block.cachedMarkdown?.blocks,
+                            source: .markdown(raw: block.content, revision: block.contentRevision,
+                                              blocks: block.cachedMarkdown?.blocks,
                                               finalised: finalised)))
                     case .userAskTool:
                         addUserAsk(block, messageId: mid, add: add)
@@ -236,21 +276,21 @@ enum ChatSearchUnitBuilder {
         var units: [ChatSearchUnit] = []
         units.reserveCapacity(pending.count)
         var newCache: [UUID: ChatSearchTextCacheEntry] = [:]
+        newCache.reserveCapacity(min(cache.count, pending.count))
         for (i, p) in pending.enumerated() {
             if i % 32 == 0, isCancelled() { return nil }
             switch p.source {
             case .plain(let text):
                 units.append(ChatSearchUnit(key: p.key, text: text))
-            case .markdown(let raw, let blocks, let finalised):
+            case .markdown(let raw, let revision, let blocks, let finalised):
                 guard let blockId = p.key.blockId else { continue }
-                let length = raw.utf16.count
                 let text: String
-                if let hit = cache[blockId], hit.length == length, hit.finalised == finalised {
+                if let hit = cache[blockId], hit.revision == revision, hit.finalised == finalised {
                     text = hit.text
                 } else {
                     text = resolveMarkdown(raw: raw, blocks: blocks, finalised: finalised)
                 }
-                newCache[blockId] = ChatSearchTextCacheEntry(length: length, finalised: finalised, text: text)
+                newCache[blockId] = ChatSearchTextCacheEntry(revision: revision, finalised: finalised, text: text)
                 units.append(ChatSearchUnit(key: p.key, text: text))
             }
         }

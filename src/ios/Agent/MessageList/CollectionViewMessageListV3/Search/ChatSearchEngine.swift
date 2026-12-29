@@ -69,32 +69,69 @@ enum ChatSearchMatcher {
         raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Non-overlapping occurrences of `query` in `text`, first to last, at
-    /// most `limit`. Empty for an empty query.
-    static func ranges(of query: String, in text: String, limit: Int = .max) -> [Range<String.Index>] {
-        guard !query.isEmpty, !text.isEmpty, limit > 0 else { return [] }
-        var out: [Range<String.Index>] = []
+    /// Counting and drawing share the same non-overlapping matches. A count
+    /// does not allocate a range array and TextKit gets UTF-16 ranges directly.
+    @discardableResult
+    private static func scan(_ query: String, in text: String, limit: Int,
+                             onMatch: (Range<String.Index>) -> Void) -> Int {
+        guard !query.isEmpty, !text.isEmpty, limit > 0 else { return 0 }
+        // Bytewise case folding is exact only when BOTH strings are ASCII.
+        // Bound the preflight on long replies and leave long patterns to
+        // Foundation instead of repeatedly comparing a large common prefix.
+        if query.utf8.count <= 32, text.utf8.count <= 65_536,
+           query.utf8.allSatisfy({ $0 < 128 }), text.utf8.allSatisfy({ $0 < 128 }) {
+            var input = text, phrase = query
+            return input.withUTF8 { bytes in
+                phrase.withUTF8 { needle in
+                    func lower(_ c: UInt8) -> UInt8 {
+                        (65...90).contains(c) ? c + 32 : c
+                    }
+                    var i = 0, count = 0
+                    let lastStart = bytes.count - needle.count
+                    while i <= lastStart {
+                        var j = 0
+                        while j < needle.count, lower(bytes[i + j]) == lower(needle[j]) {
+                            j += 1
+                        }
+                        guard j == needle.count else { i += 1; continue }
+                        let start = text.utf8.index(text.startIndex, offsetBy: i)
+                        onMatch(start..<text.utf8.index(start, offsetBy: j))
+                        count += 1
+                        if count == limit { break }
+                        i += j
+                    }
+                    return count
+                }
+            }
+        }
+
+        var count = 0
         var from = text.startIndex
         while from < text.endIndex,
-              let r = text.range(of: query, options: compareOptions, range: from..<text.endIndex) {
-            // A match never has zero length for a non-empty query, but guard
-            // against an infinite loop on any surprising normalisation.
-            guard !r.isEmpty else { break }
-            out.append(r)
-            if out.count >= limit { break }
-            from = r.upperBound
+              let range = text.range(of: query, options: compareOptions, range: from..<text.endIndex),
+              !range.isEmpty {
+            onMatch(range)
+            count += 1
+            if count == limit { break }
+            from = range.upperBound
         }
-        return out
+        return count
     }
 
-    /// Same as `ranges`, as UTF-16 ranges (what TextKit and NSString use).
+    static func ranges(of query: String, in text: String, limit: Int = .max) -> [Range<String.Index>] {
+        var results: [Range<String.Index>] = []
+        scan(query, in: text, limit: limit) { results.append($0) }
+        return results
+    }
+
     static func nsRanges(of query: String, in text: String, limit: Int = .max) -> [NSRange] {
-        ranges(of: query, in: text, limit: limit).map { NSRange($0, in: text) }
+        var results: [NSRange] = []
+        scan(query, in: text, limit: limit) { results.append(NSRange($0, in: text)) }
+        return results
     }
 
-    /// Number of occurrences, capped at `limit`.
     static func count(of query: String, in text: String, limit: Int) -> Int {
-        ranges(of: query, in: text, limit: limit).count
+        scan(query, in: text, limit: limit) { _ in }
     }
 }
 
@@ -136,15 +173,22 @@ enum ChatSearchEngine {
                 }
                 continue
             }
-            let n = ChatSearchMatcher.count(of: query, in: unit.text, limit: min(perUnitLimit, remaining + 1))
+            // Probe one extra match only if the unit can exceed the remaining
+            // budget. This also permits Int.max as an unlimited total.
+            let probe = remaining < perUnitLimit ? remaining + 1 : perUnitLimit
+            let n = ChatSearchMatcher.count(of: query, in: unit.text, limit: probe)
             guard n > 0 else { continue }
-            let kept = min(n, remaining, perUnitLimit)
-            if n > remaining { truncated = true }
+            let kept = min(n, remaining)
             countByUnit[unit.key] = kept
             for ordinal in 0..<kept {
                 matches.append(ChatSearchMatch(key: unit.key, ordinal: ordinal))
             }
+            if n > remaining {
+                truncated = true
+                break
+            }
         }
+        guard !isCancelled() else { return nil }
         return ChatSearchResult(matches: matches, countByUnit: countByUnit, truncated: truncated)
     }
 }
