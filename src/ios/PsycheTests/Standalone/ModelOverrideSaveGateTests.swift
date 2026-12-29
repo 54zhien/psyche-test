@@ -88,21 +88,18 @@ func sheetFields(_ e: Entry) -> (ctxText: String, thinking: Bool, modality: Set<
      e.effectiveModality)
 }
 
-/// Verbatim port of the FIXED save gate (ProviderInstanceDetailView.swift ~:1800).
-func saveGate(entry e: Entry, ctxText: String, thinking: Bool, modality: Set<String>) -> Overrides {
-    var out = Overrides()
+/// Reproduce a change to the displayed fields using the latest stored overrides.
+func saveGate(entry e: Entry, ctxText: String, thinking: Bool, modality: Set<String>,
+              edited: Bool = true, reset: Bool = false, latest: Overrides? = nil) -> Overrides {
+    var out = reset ? Overrides() : (latest ?? e.overrides)
     let trimmed = ctxText.trimmingCharacters(in: .whitespaces)
     let typed: Int? = trimmed.isEmpty ? nil : Int(trimmed)
 
-    let baselineModality = e.overrides.modality ?? e.base.modality
-    if modality != baselineModality || e.overrides.modality != nil { out.modality = modality }
-
-    out.contextWindow = typed
-
-    let baselineThinking = e.effectiveSupportsReasoning ?? false
-    if thinking != baselineThinking || e.overrides.supportsReasoning != nil {
-        out.supportsReasoning = thinking
-    }
+    let baselineModality = reset ? e.base.modality : e.effectiveModality
+    if modality != baselineModality { out.modality = modality }
+    if edited { out.contextWindow = typed }
+    let baselineThinking = reset ? e.base.supportsReasoning : e.effectiveSupportsReasoning
+    if thinking && baselineThinking != true { out.supportsReasoning = true }
     return out
 }
 
@@ -169,7 +166,7 @@ do {
                   overrides: Overrides(contextWindow: 400_000, supportsReasoning: true))
     let f = sheetFields(e)
 
-    let saved = saveGate(entry: e, ctxText: f.ctxText, thinking: f.thinking, modality: f.modality)
+    let saved = saveGate(entry: e, ctxText: f.ctxText, thinking: f.thinking, modality: f.modality, edited: false)
     checkEq("ctx override survives a no-op re-save", saved.contextWindow, 400_000)
     checkEq("thinking override survives too", saved.supportsReasoning, true)
 
@@ -195,7 +192,18 @@ do {
     let e = Entry(base: Base(contextWindow: 128_000, supportsReasoning: false, modality: textOnly),
                   overrides: Overrides())
     let f = sheetFields(e)
-    let saved = saveGate(entry: e, ctxText: f.ctxText, thinking: f.thinking, modality: f.modality)
+    let saved = saveGate(entry: e, ctxText: f.ctxText, thinking: f.thinking, modality: f.modality, edited: false)
+    check("opening and saving does not pin a provider window", saved.contextWindow == nil)
+    let concurrent = Overrides(contextWindow: 64_000, supportsReasoning: true, modality: ["text", "image"])
+    let untouched = saveGate(entry: e, ctxText: f.ctxText, thinking: f.thinking, modality: f.modality,
+                             edited: false, latest: concurrent)
+    checkEq("saving untouched fields keeps concurrent edits", untouched, concurrent)
+    let reset = saveGate(entry: e, ctxText: f.ctxText, thinking: f.thinking, modality: f.modality,
+                         edited: false, reset: true, latest: concurrent)
+    check("reset clears overrides without pinning prefilled values", reset.isEmpty)
+    let retyped = saveGate(entry: e, ctxText: f.ctxText, thinking: f.thinking, modality: f.modality,
+                           reset: true, latest: concurrent)
+    checkEq("an explicit edit after reset can pin the same value", retyped.contextWindow, 128_000)
     check("a toggle left alone records no override", saved.supportsReasoning == nil)
     check("modality left alone records no override", saved.modality == nil)
 
@@ -214,22 +222,26 @@ print("\n▶️  5. shipping source still carries the fix")
 do {
     let src = codeOnly(source("Views/Providers/ProviderInstanceDetailView.swift"))
     if src.isEmpty { print("  ⏭  source not readable") } else {
-        check("contextWindow is recorded unconditionally from the typed value",
+        check("both custom and catalog text fields track user input independently of prefill",
+              src.components(separatedBy: "text: contextWindowInput").count - 1 == 2 &&
+              src.contains("contextWindowEdited = true") && src.contains("if contextWindowEdited {") &&
               src.contains("newOverrides.contextWindow = typedContextWindow"))
+        check("reset discards prior input", src.contains("resetRequested = true\n        contextWindowEdited = false"))
         check("…and the old base comparison is gone",
               !src.contains("if typedContextWindow != entry.baseModel.contextWindow {"))
-        check("modality baselines against the EFFECTIVE value",
-              src.contains("let baselineModality = entry.model.modalityOverride"))
-        check("…and keeps an existing override alive",
-              src.contains("|| entry.overrides.modalityOverride != nil {"))
-        check("thinking baselines against the EFFECTIVE value",
-              src.contains("let baselineThinking = entry.model.supportsReasoning ?? false"))
-        check("…and keeps an existing override alive",
-              src.contains("|| entry.overrides.supportsReasoning != nil {"))
+        check("untouched fields inherit the latest overrides unless reset",
+              src.contains("var newOverrides = current.overrides") && src.contains("if resetRequested { newOverrides = .init() }"))
+        check("modality and thinking compare against the displayed baseline",
+              src.contains("let baseline = resetRequested ? entry.baseModel : entry.model") &&
+              src.contains("let baselineModality = baseline.modalityOverride") &&
+              src.contains("baselineModality.symmetricDifference(modality).intersection(editable)") &&
+              src.contains("existing.subtracting(changed).union(modality.intersection(changed))") &&
+              src.contains("if supportsThinking && baseline.supportsReasoning != true {"))
         // baseModel must remain API truth — the file's own comment explains why
         // anything written there dies at the next refresh.
         check("baseModel is still copied through untouched",
-              src.contains("contextWindow: entry.baseModel.contextWindow,"))
+              src.contains("var updatedBaseModel = current.baseModel") &&
+              src.contains("contextWindow: base.contextWindow,"))
     }
 }
 

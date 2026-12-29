@@ -252,11 +252,9 @@ check("deepseek is checked before grok", {
 }())
 check("the terminal default is 128_000, not 64K", {
     guard let r = src.range(of: "var contextWindowTokens: Int {") else { return false }
-    let body = String(src[r.upperBound...]).prefix(3000)
-    guard let marker = body.range(of: "// Default: assume a modern long-context model rather than 64K")
-    else { return false }
-    // The last statement of the function is the generic default.
-    return body[marker.upperBound...].contains("return 128_000")
+    let body = src[r.upperBound...]
+    guard let end = body.range(of: "\n    }") else { return false }
+    return body[..<end.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("return 128_000")
 }())
 check("the Grok rationale (models.dev still overrides) is still documented",
       src.contains("[T-ios-grok-context-underestimate]"))

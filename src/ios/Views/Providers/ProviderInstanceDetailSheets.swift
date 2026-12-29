@@ -212,12 +212,24 @@ struct ModelEntryDetailSheet: View {
     @State private var imageOutput: Bool = false
     @State private var audioOutput: Bool = false
     @State private var contextWindowText: String = ""
+    @State private var contextWindowEdited = false
+    @State private var loaded = false
+    @State private var duplicateError: String?
     @State private var supportsThinking: Bool = false
     @State private var maxTokensText: String = ""
     /// Presents the modality-matched Quick Test sheet.
     @State private var showQuickTest: Bool = false
     @State private var showForceThinkingAlert: Bool = false
     @State private var showResetAlert: Bool = false
+
+    // Only TextField writes are edits. Showing the provider value, returning
+    // from Quick Test, and prefilling after Reset must not pin that value.
+    private var contextWindowInput: Binding<String> {
+        Binding(get: { contextWindowText }, set: { value in
+            contextWindowText = value
+            contextWindowEdited = true
+        })
+    }
 
     var body: some View {
         NavigationStack {
@@ -237,6 +249,7 @@ struct ModelEntryDetailSheet: View {
                                 .multilineTextAlignment(.trailing)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
+                                .onChange(of: modelId) { _ in duplicateError = nil }
                         } else {
                             Text(entry.model.id)
                                 .font(PsycheTypography.code)
@@ -278,6 +291,12 @@ struct ModelEntryDetailSheet: View {
                 } header: {
                     Text("Identity")
                         .psycheSectionHeaderText()
+                } footer: {
+                    if let duplicateError {
+                        Text(duplicateError)
+                            .foregroundStyle(PsycheColors.statusErrorText)
+                            .settingsSectionFooter()
+                    }
                 }
                 .listSectionSeparator(.hidden)
 
@@ -286,7 +305,7 @@ struct ModelEntryDetailSheet: View {
                         HStack {
                             Text(AppLocalized("Context Window"))
                             Spacer()
-                            TextField("128000", text: $contextWindowText)
+                            TextField("128000", text: contextWindowInput)
                                 .keyboardType(.numberPad)
                                 .multilineTextAlignment(.trailing)
                                 .monospacedDigit()
@@ -307,7 +326,7 @@ struct ModelEntryDetailSheet: View {
                             Spacer()
                             TextField(
                                 "\(entry.baseModel.contextWindowTokens)",
-                                text: $contextWindowText
+                                text: contextWindowInput
                             )
                             .keyboardType(.numberPad)
                             .multilineTextAlignment(.trailing)
@@ -546,6 +565,8 @@ struct ModelEntryDetailSheet: View {
     }
 
     private func loadFromEntry() {
+        guard !loaded else { return }
+        loaded = true
         // Show the effective (user-visible) name — this is `baseModel.displayName` overlaid
         // with any existing displayName override.
         displayName = entry.model.displayName
@@ -581,6 +602,7 @@ struct ModelEntryDetailSheet: View {
     private func resetToDefault() {
         // Keep Reset local until Save so that dismissing the sheet is lossless.
         resetRequested = true
+        contextWindowEdited = false
 
         let base = entry.baseModel
         displayName = base.displayName
@@ -613,7 +635,7 @@ struct ModelEntryDetailSheet: View {
         let trimmedMaxTokens = maxTokensText.trimmingCharacters(in: .whitespaces)
         let parsedMaxTokens: Int? = trimmedMaxTokens.isEmpty ? nil : Int(trimmedMaxTokens)
 
-        var modality: ModelModality = [.textInput, .textOutput]
+        var modality: ModelModality = []
         if imageInput { modality.insert(.imageInput) }
         if pdfInput { modality.insert(.pdfInput) }
         if audioInput { modality.insert(.audioInput) }
@@ -637,6 +659,13 @@ struct ModelEntryDetailSheet: View {
         guard let current = store.entry(for: entry.uuid), current.uuid == entry.uuid else { return }
         var updatedBaseModel = current.baseModel
         if finalId != entry.baseModel.id {
+            // updateEntry looks up the destination by provider/model. Do not
+            // let an ID edit replace a different model's stored settings.
+            if let target = store.entry(for: "\(current.providerInstanceId)/\(finalId)"),
+               target.uuid != current.uuid {
+                duplicateError = AppLocalized("Model ID \"\(finalId)\" already exists.")
+                return
+            }
             let base = current.baseModel
             updatedBaseModel = LLMModel(
                 id: finalId, displayName: base.displayName, provider: base.provider,
@@ -675,44 +704,51 @@ struct ModelEntryDetailSheet: View {
         var newOverrides = current.overrides
         if resetRequested { newOverrides = .init() }
 
-        let effectiveTypedName = trimmedName.isEmpty ? updatedBaseModel.displayName : trimmedName
-        newOverrides.displayName = effectiveTypedName != updatedBaseModel.displayName ? effectiveTypedName : nil
+        let baseline = resetRequested ? entry.baseModel : entry.model
+        if trimmedName != baseline.displayName {
+            let effectiveTypedName = trimmedName.isEmpty ? updatedBaseModel.displayName : trimmedName
+            newOverrides.displayName = effectiveTypedName != updatedBaseModel.displayName ? effectiveTypedName : nil
+        }
+        if parsedMaxTokens != (resetRequested ? nil : entry.overrides.maxOutputTokens) {
+            newOverrides.maxOutputTokens = parsedMaxTokens
+        }
 
-        newOverrides.maxOutputTokens = parsedMaxTokens
-
-        // All three fields below are loaded from `effective` (see loadFromEntry) and so
-        // must be recorded against what the sheet SHOWED, never against baseModel.
-        //
-        // Toggles have no empty state, so "the user filled it in" is not expressible for
-        // them; what IS expressible is "this still differs from the API's own value".
-        // Compare against the value the sheet displayed — i.e. keep an existing override
-        // alive when the vendor later catches up to it, instead of silently dropping it.
-        // Worked example of the old behaviour: base=false + override=true, a refresh sets
-        // base=true, the user re-saves unchanged, `true == true` clears the override, and
-        // a later vendor flip back to false loses the user's choice entirely.
-        let baseline = resetRequested ? updatedBaseModel : entry.model
+        // Only the six visible toggles can be edited here. A voice-only entry
+        // must not gain text support on save or lose a provider-only output.
         let baselineModality = baseline.modalityOverride ?? baseline.capabilities.supportedModalities
-        if modality != baselineModality {
-            newOverrides.modalityOverride = modality
+        let editable: ModelModality = [.imageInput, .pdfInput, .audioInput, .videoInput, .imageOutput, .audioOutput]
+        let changed = baselineModality.symmetricDifference(modality).intersection(editable)
+        if !changed.isEmpty {
+            let latest = resetRequested ? updatedBaseModel : current.model
+            let existing = latest.modalityOverride ?? latest.capabilities.supportedModalities
+            newOverrides.modalityOverride = existing.subtracting(changed).union(modality.intersection(changed))
         }
 
         // Text fields are allowed to clear explicit overrides. Merely opening
         // the sheet should not pin a value that came from the provider.
-        if typedContextWindow != baseline.contextWindow {
+        if contextWindowEdited {
             newOverrides.contextWindow = typedContextWindow
         }
         if supportsThinking && baseline.supportsReasoning != true {
             newOverrides.supportsReasoning = true
         }
 
+        let hidden = isHidden == entry.isHidden ? current.isHidden : isHidden
+        // An unchanged save would stamp a fresh edit, invalidate provider
+        // caches, and publish a redundant sync snapshot.
+        guard updatedBaseModel.id != current.baseModel.id || newOverrides != current.overrides || hidden != current.isHidden else {
+            dismiss()
+            return
+        }
         let updatedEntry = ModelEntry(
             uuid: entry.uuid,
             providerInstanceId: entry.providerInstanceId,
             model: updatedBaseModel,
             overrides: newOverrides,
-            isCustom: entry.isCustom,
-            isHidden: isHidden,
-            userModifiedAt: newOverrides.isEmpty && !isHidden ? nil : Date()
+            isCustom: current.isCustom,
+            isHidden: hidden,
+            userModifiedAt: current.userModifiedAt,
+            absentSince: current.absentSince
         )
         store.updateEntry(updatedEntry)
         dismiss()
