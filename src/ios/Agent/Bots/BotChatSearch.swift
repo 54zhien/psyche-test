@@ -72,85 +72,122 @@ enum BotChatSearch {
             .filter { !$0.isEmpty }
     }
 
-    static func search(parts: [BotChatSearchPart], query: String, limit: Int = 20) -> [BotChatSearchHit] {
-        let capped = max(1, min(limit, 50))
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let tokens = tokenize(trimmed)
-        var hits: [BotChatSearchHit] = []
+    /// Keep only the best rows. A part delivered by the database has no
+    /// messages attached, so a winner never retains a page of unrelated text.
+    struct Ranking {
+        private struct Candidate {
+            let part: BotChatSearchPart
+            let message: BotChatSearchMessage
+            let score: Int
 
-        for part in parts {
-            if trimmed.isEmpty {
-                let recent = part.messages.sorted { $0.sortOrder < $1.sortOrder }.suffix(capped)
-                for message in recent {
-                    hits.append(BotChatSearchHit(
-                        sessionId: part.sessionId,
-                        partIndex: part.partIndex,
-                        title: part.title,
-                        isArchived: part.isArchived,
-                        role: message.role,
-                        snippet: bounded(message.text, limit: maxSnippetChars),
-                        score: 0,
-                        sortOrder: message.sortOrder,
-                        updatedAt: part.updatedAt
-                    ))
-                }
-                continue
+            func precedes(_ other: Self) -> Bool {
+                if score != other.score { return score > other.score }
+                if part.updatedAt != other.part.updatedAt { return part.updatedAt > other.part.updatedAt }
+                if part.partIndex != other.part.partIndex { return part.partIndex > other.part.partIndex }
+                return message.sortOrder > other.message.sortOrder
             }
+        }
 
-            let lowerNeedle = trimmed.lowercased()
-            for message in part.messages {
-                let text = message.text
-                guard !text.isEmpty else { continue }
-                let lower = text.lowercased()
-                let phraseMatch = lower.contains(lowerNeedle)
+        let limit: Int
+        let phrase: String
+        let tokens: [String]
+        private let lowerPhrase: String
+        private let needsLowercase: Bool
+        private var best: [Candidate] = []
+        var recent: Bool { phrase.isEmpty }
+        var isFull: Bool { best.count == limit }
+
+        init(query: String, limit: Int) {
+            self.limit = max(1, min(limit, 50))
+            phrase = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            tokens = tokenize(phrase)
+            lowerPhrase = phrase.lowercased()
+            needsLowercase = lowerPhrase != phrase.uppercased()
+            best.reserveCapacity(self.limit)
+        }
+
+        /// When reading recent messages only, an older segment cannot
+        /// outrank the last accepted row. Equal segment keys still compete.
+        func canStop(before part: BotChatSearchPart) -> Bool {
+            guard recent, isFull, let last = best.last?.part else { return false }
+            return part.updatedAt < last.updatedAt ||
+                (part.updatedAt == last.updatedAt && part.partIndex < last.partIndex)
+        }
+
+        mutating func consider(_ message: BotChatSearchMessage, in part: BotChatSearchPart) {
+            let score: Int
+            if recent {
+                score = 0
+            } else {
+                guard !message.text.isEmpty else { return }
+                let text = needsLowercase ? message.text.lowercased() : message.text
                 var tokenMatches = 0
                 var occurrences = 0
-                for token in tokens where lower.contains(token) {
-                    tokenMatches += 1
-                    occurrences += countOccurrences(of: token, in: lower)
+                for token in tokens {
+                    // Past 20 only the presence of each remaining token
+                    // matters. A repeated query token still contributes.
+                    let count = countOccurrences(of: token, in: text, limit: max(1, 20 - occurrences))
+                    if count > 0 {
+                        tokenMatches += 1
+                        occurrences += count
+                    }
                 }
-                guard phraseMatch || tokenMatches > 0 else { continue }
+                let phraseMatch = tokens.count == 1 && tokens[0] == lowerPhrase
+                    ? tokenMatches != 0 : text.contains(lowerPhrase)
+                guard phraseMatch || tokenMatches > 0 else { return }
+                score = (phraseMatch ? 12 : 0) + tokenMatches * 4 + min(occurrences, 20)
+                    + (message.role == "user" ? 1 : 0)
+            }
 
-                var score = (phraseMatch ? 12 : 0) + tokenMatches * 4 + min(occurrences, 20)
-                if message.role == "user" { score += 1 }
+            let candidate = Candidate(part: part, message: message, score: score)
+            if isFull, let last = best.last, !candidate.precedes(last) { return }
+            // Insert after ties, just like the stable sort on the full list.
+            var low = 0
+            var high = best.count
+            while low < high {
+                let mid = (low + high) / 2
+                if candidate.precedes(best[mid]) { high = mid } else { low = mid + 1 }
+            }
+            if isFull { best.removeLast() }
+            best.insert(candidate, at: low)
+        }
 
-                hits.append(BotChatSearchHit(
-                    sessionId: part.sessionId,
-                    partIndex: part.partIndex,
-                    title: part.title,
-                    isArchived: part.isArchived,
-                    role: message.role,
-                    snippet: snippet(from: text, matching: trimmed, tokens: tokens),
-                    score: score,
-                    sortOrder: message.sortOrder,
-                    updatedAt: part.updatedAt
-                ))
+        func results() -> [BotChatSearchHit] {
+            best.map { item in
+                let text = item.message.text
+                let excerpt = recent ? bounded(text, limit: maxSnippetChars)
+                    : snippet(from: text, matching: phrase, tokens: tokens)
+                return BotChatSearchHit(
+                    sessionId: item.part.sessionId, partIndex: item.part.partIndex,
+                    title: item.part.title, isArchived: item.part.isArchived,
+                    role: item.message.role, snippet: excerpt, score: item.score,
+                    sortOrder: item.message.sortOrder, updatedAt: item.part.updatedAt
+                )
             }
         }
-
-        if trimmed.isEmpty {
-            return Array(hits.sorted {
-                if $0.updatedAt != $1.updatedAt { return $0.updatedAt > $1.updatedAt }
-                if $0.partIndex != $1.partIndex { return $0.partIndex > $1.partIndex }
-                return $0.sortOrder > $1.sortOrder
-            }.prefix(capped))
-        }
-
-        return Array(hits.sorted {
-            if $0.score != $1.score { return $0.score > $1.score }
-            if $0.updatedAt != $1.updatedAt { return $0.updatedAt > $1.updatedAt }
-            if $0.partIndex != $1.partIndex { return $0.partIndex > $1.partIndex }
-            return $0.sortOrder > $1.sortOrder
-        }.prefix(capped))
     }
 
-    private static func countOccurrences(of needle: String, in haystack: String) -> Int {
+    static func search(parts: [BotChatSearchPart], query: String, limit: Int = 20) -> [BotChatSearchHit] {
+        var ranking = Ranking(query: query, limit: limit)
+        for part in parts {
+            if ranking.recent {
+                for message in part.messages.sorted(by: { $0.sortOrder < $1.sortOrder }).suffix(ranking.limit) {
+                    ranking.consider(message, in: part)
+                }
+            } else {
+                for message in part.messages { ranking.consider(message, in: part) }
+            }
+        }
+        return ranking.results()
+    }
+
+    private static func countOccurrences(of needle: String, in haystack: String, limit: Int) -> Int {
         guard !needle.isEmpty else { return 0 }
         var count = 0
         var searchRange = haystack.startIndex..<haystack.endIndex
         while let found = haystack.range(of: needle, options: [], range: searchRange) {
             count += 1
-            if count >= 50 { break }
+            if count >= limit { break }
             if found.upperBound == searchRange.upperBound { break }
             searchRange = found.upperBound..<haystack.endIndex
         }
@@ -159,8 +196,9 @@ enum BotChatSearch {
 
     private static func bounded(_ text: String, limit: Int) -> String {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard clean.count > limit else { return clean }
-        return String(clean.prefix(limit)) + "…"
+        guard let end = clean.index(clean.startIndex, offsetBy: limit, limitedBy: clean.endIndex),
+              end < clean.endIndex else { return clean }
+        return String(clean[..<end]) + "…"
     }
 
     private static func snippet(from text: String, matching phrase: String, tokens: [String]) -> String {
@@ -168,7 +206,8 @@ enum BotChatSearch {
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\n", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard clean.count > maxSnippetChars else { return clean }
+        guard let cut = clean.index(clean.startIndex, offsetBy: maxSnippetChars, limitedBy: clean.endIndex),
+              cut < clean.endIndex else { return clean }
 
         let needles = [phrase] + tokens
         var matchRange: Range<String.Index>?
