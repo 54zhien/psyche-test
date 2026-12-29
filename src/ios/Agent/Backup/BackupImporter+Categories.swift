@@ -2,6 +2,47 @@ import Foundation
 
 private let logger = AppLogger(category: "Backup")
 
+/// Map legacy per-device model UUIDs to the stable provider/model identity.
+/// A bare wire model name is deliberately never matched across providers.
+struct BackupSessionModelReferences {
+    private var entries: [String: ModelEntry] = [:]
+    private var wireIds: [String: Set<String>] = [:]
+
+    init(_ models: [ModelEntry]) {
+        for model in models {
+            wireIds[model.baseModel.id, default: []].insert(model.id)
+            entries[model.id] = model
+            entries[model.uuid] = model
+            entries[model.legacyColonCompositeKey] = model
+        }
+    }
+
+    func normalized(_ binding: SessionModelBinding) -> SessionModelBinding {
+        var result = binding
+        result.primarySource = normalized(binding.primarySource)
+        result.subModelSource = binding.subModelSource.map { normalized($0) }
+        return result
+    }
+
+    /// Old chat records may carry only the wire name. Resolve it only when
+    /// the package identifies exactly one provider for that name.
+    func legacySource(_ reference: String) -> SessionModelSource {
+        if let entry = entries[reference] { return entry.sessionSource }
+        if let ids = wireIds[reference], ids.count == 1, let id = ids.first, let entry = entries[id] {
+            return entry.sessionSource
+        }
+        return .directEntry(modelEntryId: reference, compositeKey: nil)
+    }
+
+    private func normalized(_ source: SessionModelSource) -> SessionModelSource {
+        switch source {
+        case .directEntry(let id, let composite):
+            guard let entry = entries[composite ?? id] else { return source }
+            return .directEntry(modelEntryId: entry.uuid, compositeKey: entry.id)
+        }
+    }
+}
+
 /// What was captured before a category was touched, so it can be undone.
 ///
 /// §8.1 says the snapshot covers "only the categories that will be modified".
@@ -153,6 +194,21 @@ final class BackupRoomHistorySpool {
     }
 
     func file(for roomId: String) -> URL? { files[roomId] }
+}
+
+extension ChatStore {
+    /// Restore a staged history one record at a time inside the room savepoint.
+    /// A read error or invalid message rolls back the room and all of its rows.
+    func restoreRoom(_ room: BotRoom, historyFile: URL?) throws -> Bool {
+        let reader = historyFile.map { BackupJSONLReader<BotRoomMessage>(files: [$0], preciseDates: true) }
+        return try restoreRoomRecords(room, createOnly: true) {
+            let message = try reader?.next()
+            if message == nil, let reader, reader.unreadable > 0 {
+                throw BackupImporter.ImportError.unreadablePackage("Invalid staged room history")
+            }
+            return message
+        }
+    }
 }
 
 extension BackupImporter {

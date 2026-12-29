@@ -166,21 +166,9 @@ extension ChatStore {
         return (try? restoreRoomRecords(room, createOnly: createOnly) { iterator.next() }) ?? false
     }
 
-    /// Restore a staged history one record at a time inside the room savepoint.
-    /// A read error or invalid message rolls back the room and all of its rows.
-    func restoreRoom(_ room: BotRoom, historyFile: URL?) throws -> Bool {
-        let reader = historyFile.map { BackupJSONLReader<BotRoomMessage>(files: [$0], preciseDates: true) }
-        return try restoreRoomRecords(room, createOnly: true) {
-            let message = try reader?.next()
-            if message == nil, let reader, reader.unreadable > 0 {
-                throw BackupImporter.ImportError.unreadablePackage("Invalid staged room history")
-            }
-            return message
-        }
-    }
-
-    private func restoreRoomRecords(_ room: BotRoom, createOnly: Bool,
-                                    next: () throws -> BotRoomMessage?) throws -> Bool {
+    /// Consume in-memory or staged records in the same room savepoint.
+    func restoreRoomRecords(_ room: BotRoom, createOnly: Bool,
+                            next: () throws -> BotRoomMessage?) throws -> Bool {
         guard !room.id.isEmpty, !room.id.contains("/"), !room.id.contains("\\"),
               room.id != ".", room.id != "..", !room.memberBotIds.isEmpty,
               Set(room.memberBotIds).count == room.memberBotIds.count else { return false }

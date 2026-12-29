@@ -257,13 +257,13 @@ struct BotProfile: Identifiable, Codable, Equatable, Hashable, Sendable {
     var flatShape: BotAvatarShape
     var flatExpression: BotAvatarExpression
     var modelIdOverride: String?
-    /// Stores `ThinkingLevel.rawValue` ("off", "low", "medium", "high", "xhigh") so
-    /// BotModels stays Foundation-only with zero dependency on Providers/LLMTypes.
+    /// Keep the wire value independent of the provider catalog. Only legacy
+    /// "off" needs migration. Unknown levels must round-trip unchanged.
     var thinkingLevelOverrideRaw: String?
 
     private static func normalizedEffort(_ raw: String?) -> String? {
         guard let raw else { return nil }
-        return ThinkingLevel.parse(raw) == .off ? ThinkingLevel.low.rawValue : raw
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "off" ? "low" : raw
     }
     var toolPolicy: BotToolPolicy
     /// The Bot's current active ChatSession ID (latest continuous segment).

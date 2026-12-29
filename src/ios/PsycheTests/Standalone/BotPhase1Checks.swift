@@ -97,6 +97,16 @@ enum BotPhase1Checks {
         )
 
         let decoded = try roundTrip(profile)
+        for (wire, expected) in [("OFF", "low"), (" \nOff\t", "low"), ("LOW", "LOW"),
+                                 ("ultra", "ultra"), ("future-tier", "future-tier")] {
+            let bot = BotProfile(id: "migration", name: "Test", thinkingLevelOverrideRaw: wire)
+            precondition(bot.thinkingLevelOverrideRaw == expected)
+            var legacy = bot
+            legacy.thinkingLevelOverrideRaw = wire
+            let restored = try roundTrip(legacy)
+            precondition(restored.thinkingLevelOverrideRaw == expected)
+        }
+        precondition(BotProfile(id: "inherit", name: "Test").thinkingLevelOverrideRaw == nil)
         assert(decoded == profile, "BotProfile JSON round-trip")
         assert(decoded.id == "bot-phase1-check", "profile id survives JSON")
         assert(decoded.createdAt == created, "createdAt survives JSON")
