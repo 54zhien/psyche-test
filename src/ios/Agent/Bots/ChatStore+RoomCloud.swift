@@ -90,7 +90,7 @@ extension ChatStore {
     }
 
     func roomDocument(_ id: String) throws -> RoomSyncDocument? {
-        guard let (room, messages) = roomArchive(roomId: id) else { return nil }
+        guard let (room, messages) = try checkedRoomArchive(roomId: id) else { return nil }
         let profiles = room.memberBotIds.compactMap { getBot($0) }
         let doc = RoomSyncDocument(room: room, profiles: profiles, messages: messages, editedAt: roomEditTime(room))
         try doc.validate(for: id)
@@ -120,10 +120,8 @@ extension ChatStore {
             updated.postBudget = local?.postBudget ?? .empty
             guard upsertRoom(updated), stampRoomEdit(id, at: incoming.editedAt) else { return false }
             let known = Set(prior?.messages.map(\.id) ?? [])
-            for line in incoming.messages where !known.contains(line.id) {
-                guard insertRoomHistory(line) else { return false }
-            }
-            return true
+            var additions = incoming.messages.lazy.filter { !known.contains($0.id) }.makeIterator()
+            return insertRoomHistory(roomId: id) { additions.next() }
         }
         if !ok { throw RoomSyncDocument.Conflict.invalidMember }
     }

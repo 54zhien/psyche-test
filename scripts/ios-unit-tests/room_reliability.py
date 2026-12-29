@@ -27,6 +27,9 @@ def room_schema():
     for name, event, room in events:
         statements.append(template.replace(r"\(name)", name).replace(r"\(event)", event)
                           .replace(r"\(room)", room))
+    statements.extend(re.findall(
+        r'exec\("(CREATE INDEX IF NOT EXISTS idx_bot_room[a-z_]+ ON bot_room[a-z_]+\([^"]+\))"\)',
+        SCHEMA))
     return statements
 
 

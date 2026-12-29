@@ -24,9 +24,11 @@ extension ChatStore {
     func roomDeliveries(roomId: String? = nil) -> [RoomDelivery] {
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
+        // A nullable parameter OR expression defeats the room_id index.
+        let scope = roomId == nil ? "" : "WHERE room_id = ?"
         let sql = """
             SELECT message_id, bot_id, room_id, state, note, created_at
-            FROM bot_room_deliveries WHERE ?1 IS NULL OR room_id = ?1 ORDER BY created_at, rowid
+            FROM bot_room_deliveries \(scope) ORDER BY created_at, rowid
             """
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
         if let roomId { bindText(stmt, index: 1, value: roomId) }
@@ -152,12 +154,19 @@ extension ChatStore {
     }
 
     func roomArchive(roomId: String) -> (room: BotRoom, messages: [BotRoomMessage])? {
+        try? checkedRoomArchive(roomId: roomId)
+    }
+
+    func checkedRoomArchive(roomId: String) throws -> (room: BotRoom, messages: [BotRoomMessage])? {
         guard var room = getRoom(roomId) else { return nil }
+        guard let messages = readRoomMessages(roomId: roomId) else {
+            throw RoomSyncDocument.Conflict.inconsistentHistory
+        }
         room.deliveries = []
         room.activities = []
         room.pointed = nil
         room.steerAddressee = nil
-        return (room, listRoomMessages(roomId: roomId, limit: Int(Int32.max)))
+        return (room, messages)
     }
 
     /// Restore does not enqueue turns or grant membership to an existing room.
@@ -189,18 +198,11 @@ extension ChatStore {
                       upsertRoom(restored), stampRoomEdit(room.id) else { return false }
             }
             do {
-                while let message = try next() {
-                    guard message.roomId == room.id, !message.id.isEmpty else { return false }
-                    if let existing = roomTrigger(roomId: room.id, messageId: message.id) {
-                        guard existing.senderKind == message.senderKind, existing.senderId == message.senderId,
-                              existing.text == message.text, existing.attachments == message.attachments else { return false }
-                    } else if !insertRoomHistory(message) { return false }
-                }
+                return try insertRoomHistory(roomId: room.id, verifyExisting: true, next: next)
             } catch {
                 failure = error
                 return false
             }
-            return true
         }
         if let failure { throw failure }
         return restored

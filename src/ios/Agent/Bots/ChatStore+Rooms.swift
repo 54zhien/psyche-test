@@ -15,53 +15,29 @@ extension ChatStore {
         room_settings_json
         """
 
-    /// Adds the nullable advanced-settings column to pre-existing databases.
-    /// Old rows keep NULL and decode with model defaults.
-    private func ensureRoomSettingsColumn() {
-        var infoStmt: OpaquePointer?
-        var hasColumn = false
-        if sqlite3_prepare_v2(db, "PRAGMA table_info(bot_rooms)", -1, &infoStmt, nil) == SQLITE_OK {
-            while sqlite3_step(infoStmt) == SQLITE_ROW {
-                if Self.colText(infoStmt, 1) == "room_settings_json" {
-                    hasColumn = true
-                    break
-                }
-            }
-        }
-        sqlite3_finalize(infoStmt)
-        guard !hasColumn else { return }
-        let alter = "ALTER TABLE bot_rooms ADD COLUMN room_settings_json TEXT"
-        if sqlite3_exec(db, alter, nil, nil, nil) != SQLITE_OK {
-            let err = db.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown"
-            logger.error("[Rooms] room_settings_json migration failed: \(err)")
-        }
-    }
-
-    private static let roomMessageSelectColumns = """
+    static let roomMessageSelectColumns = """
         id, room_id, sender_kind, sender_id, sender_name, text,
         mentioned_bot_ids_json, pass_index, created_at, attachments_json
         """
 
-    /// Adds the attachments column to pre-existing databases. Old rows keep the
-    /// `'[]'` default and decode with an empty attachment list.
-    private func ensureRoomMessageAttachmentsColumn() {
-        var infoStmt: OpaquePointer?
-        var hasColumn = false
-        if sqlite3_prepare_v2(db, "PRAGMA table_info(bot_room_messages)", -1, &infoStmt, nil) == SQLITE_OK {
-            while sqlite3_step(infoStmt) == SQLITE_ROW {
-                if Self.colText(infoStmt, 1) == "attachments_json" {
-                    hasColumn = true
-                    break
-                }
-            }
+    // SQLite already caches this metadata on each connection. Avoid preparing
+    // a PRAGMA and walking every column on every lookup. A rolled-back ALTER
+    // or a replaced database will be checked against the actual schema.
+    private func ensureRoomColumn(table: String, column: String, declaration: String) {
+        guard let db, sqlite3_table_column_metadata(db, "main", table, column, nil, nil, nil, nil, nil) != SQLITE_OK else { return }
+        let sql = "ALTER TABLE \(table) ADD COLUMN \(column) \(declaration)"
+        if sqlite3_exec(db, sql, nil, nil, nil) != SQLITE_OK {
+            logger.error("[Rooms] \(column) migration failed: \(String(cString: sqlite3_errmsg(db)))")
         }
-        sqlite3_finalize(infoStmt)
-        guard !hasColumn else { return }
-        let alter = "ALTER TABLE bot_room_messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'"
-        if sqlite3_exec(db, alter, nil, nil, nil) != SQLITE_OK {
-            let err = db.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown"
-            logger.error("[Rooms] attachments_json migration failed: \(err)")
-        }
+    }
+
+    private func ensureRoomSettingsColumn() {
+        ensureRoomColumn(table: "bot_rooms", column: "room_settings_json", declaration: "TEXT")
+    }
+
+    func ensureRoomMessageAttachmentsColumn() {
+        ensureRoomColumn(table: "bot_room_messages", column: "attachments_json",
+                         declaration: "TEXT NOT NULL DEFAULT '[]'")
     }
 
     // MARK: - Room Reads
@@ -379,39 +355,92 @@ extension ChatStore {
         return (Int(sqlite3_column_int64(stmt, 0)), Int(sqlite3_column_int64(stmt, 1)))
     }
 
-    func insertRoomHistory(_ message: BotRoomMessage) -> Bool {
-        ensureRoomMessageAttachmentsColumn()
-        guard !message.id.isEmpty, let mentionedJSON = Self.encodeRoomJSON(message.mentionedBotIds),
-              let attachmentsJSON = Self.encodeRoomJSON(message.attachments) else { return false }
-        let ts = message.createdAt.timeIntervalSince1970
+    private static let roomTriggerSQL = """
+        SELECT \(roomMessageSelectColumns) FROM bot_room_messages WHERE room_id = ? AND id = ?
+        """
 
+    private func insertRoomHistory(_ message: BotRoomMessage) -> Bool {
+        var iterator = CollectionOfOne(message).makeIterator()
+        return insertRoomHistory(roomId: message.roomId) { iterator.next() }
+    }
+
+    /// The caller owns the room savepoint. A restore can stream arbitrarily
+    /// many records through one insert and one identity lookup. Only update
+    /// the room timestamp once, using the newest *inserted* record.
+    func insertRoomHistory(roomId: String, verifyExisting: Bool = false,
+                           next: () throws -> BotRoomMessage?) rethrows -> Bool {
+        guard var message = try next() else { return true }
+        ensureRoomMessageAttachmentsColumn()
         let insertSQL = """
             INSERT INTO bot_room_messages (
                 \(Self.roomMessageSelectColumns)
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """
         var stmt: OpaquePointer?
-        defer { sqlite3_finalize(stmt) }
-        guard sqlite3_prepare_v2(db, insertSQL, -1, &stmt, nil) == SQLITE_OK else { return false }
-        do {
-            bindText(stmt, index: 1, value: message.id)
-            bindText(stmt, index: 2, value: message.roomId)
-            bindText(stmt, index: 3, value: message.senderKind.rawValue)
-            bindText(stmt, index: 4, value: message.senderId)
-            bindText(stmt, index: 5, value: message.senderName)
-            bindText(stmt, index: 6, value: message.text)
-            bindText(stmt, index: 7, value: mentionedJSON)
-            sqlite3_bind_int64(stmt, 8, Int64(message.passIndex))
-            sqlite3_bind_double(stmt, 9, ts)
-            bindText(stmt, index: 10, value: attachmentsJSON)
-            guard sqlite3_step(stmt) == SQLITE_DONE else { return false }
+        var lookup: OpaquePointer?
+        defer {
+            sqlite3_finalize(lookup)
+            sqlite3_finalize(stmt)
         }
+        guard sqlite3_prepare_v2(db, insertSQL, -1, &stmt, nil) == SQLITE_OK else { return false }
+        bindText(stmt, index: 2, value: roomId)
+        if verifyExisting {
+            guard sqlite3_prepare_v2(db, Self.roomTriggerSQL, -1, &lookup, nil) == SQLITE_OK else { return false }
+            bindText(lookup, index: 1, value: roomId)
+        }
+        var newest: Double?
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        func insert(_ line: BotRoomMessage) -> Bool {
+            guard line.roomId == roomId, !line.id.isEmpty, !Task.isCancelled else { return false }
+            if let lookup {
+                guard sqlite3_reset(lookup) == SQLITE_OK else { return false }
+                bindText(lookup, index: 2, value: line.id)
+                switch sqlite3_step(lookup) {
+                case SQLITE_ROW:
+                    guard let old = decodeRoomMessageRow(lookup, decoder: decoder) else { return false }
+                    return old.senderKind == line.senderKind && old.senderId == line.senderId
+                        && old.text == line.text && old.attachments == line.attachments
+                case SQLITE_DONE: break
+                default: return false
+                }
+            }
+            guard sqlite3_reset(stmt) == SQLITE_OK,
+                  let mentioned = Self.encodeRoomArray(line.mentionedBotIds, encoder: encoder),
+                  let attachments = Self.encodeRoomArray(line.attachments, encoder: encoder) else { return false }
+            let ts = line.createdAt.timeIntervalSince1970
+            bindText(stmt, index: 1, value: line.id)
+            bindText(stmt, index: 3, value: line.senderKind.rawValue)
+            bindText(stmt, index: 4, value: line.senderId)
+            bindText(stmt, index: 5, value: line.senderName)
+            bindText(stmt, index: 6, value: line.text)
+            bindText(stmt, index: 7, value: mentioned)
+            sqlite3_bind_int64(stmt, 8, Int64(line.passIndex))
+            sqlite3_bind_double(stmt, 9, ts)
+            bindText(stmt, index: 10, value: attachments)
+            guard sqlite3_step(stmt) == SQLITE_DONE else { return false }
+            newest = max(newest ?? ts, ts)
+            return true
+        }
+        while true {
+            guard insert(message) else { return false }
+            guard let following = try next() else { break }
+            message = following
+        }
+        guard let newest else { return true }
         return roomWrite("UPDATE bot_rooms SET updated_at = MAX(updated_at, CAST(? AS REAL)) WHERE id = ?",
-                         [String(ts), message.roomId], changed: true)
+                         [String(newest), roomId], changed: true)
+    }
+
+    private static func encodeRoomArray<T: Encodable>(_ values: [T], encoder: JSONEncoder) -> String? {
+        if values.isEmpty { return "[]" }
+        guard let data = try? encoder.encode(values) else { return nil }
+        return String(decoding: data, as: UTF8.self)
     }
 
     func roomTrigger(roomId: String, messageId: String) -> BotRoomMessage? {
-        let sql = "SELECT \(Self.roomMessageSelectColumns) FROM bot_room_messages WHERE room_id = ? AND id = ?"
+        ensureRoomMessageAttachmentsColumn()
+        let sql = Self.roomTriggerSQL
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
@@ -476,37 +505,49 @@ extension ChatStore {
         return result
     }
 
-    /// Returns oldest-first of the newest `limit` messages in `roomId`.
+    /// Return the latest page in display order. Scan the existing time index
+    /// backwards and reverse the decoded items in place, so SQLite never has
+    /// to build a second sort table with copies of every message body.
     func listRoomMessages(roomId: String, limit: Int = 100) -> [BotRoomMessage] {
+        readRoomMessages(roomId: roomId, limit: limit) ?? []
+    }
+
+    /// An archive needs every row in insertion order for equal timestamps.
+    /// An incomplete read is distinct from a room with no messages.
+    func readRoomMessages(roomId: String, limit: Int? = nil) -> [BotRoomMessage]? {
         ensureRoomMessageAttachmentsColumn()
-        let clampedLimit = min(Int(Int32.max), max(1, limit))
+        let order = limit == nil ? "created_at, rowid" : "created_at DESC, rowid DESC LIMIT ?"
         let sql = """
             SELECT \(Self.roomMessageSelectColumns)
-            FROM (
-                SELECT \(Self.roomMessageSelectColumns), rowid AS _rid
-                FROM bot_room_messages
-                WHERE room_id = ?
-                ORDER BY created_at DESC, _rid DESC
-                LIMIT ?
-            )
-            ORDER BY created_at ASC, _rid ASC
+            FROM bot_room_messages WHERE room_id = ?
+            ORDER BY \(order)
             """
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
-            sqlite3_finalize(stmt)
-            return []
-        }
         defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
         bindText(stmt, index: 1, value: roomId)
-        sqlite3_bind_int(stmt, 2, Int32(clampedLimit))
+        if let limit { sqlite3_bind_int(stmt, 2, Int32(clamping: max(1, limit))) }
+        return readRoomRows(stmt, newestFirst: limit != nil, archive: limit == nil)
+    }
 
+    func readRoomRows(_ stmt: OpaquePointer?, newestFirst: Bool, archive: Bool = false) -> [BotRoomMessage]? {
+        let decoder = JSONDecoder()
         var messages: [BotRoomMessage] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            if let msg = decodeRoomMessageRow(stmt) {
-                messages.append(msg)
+        while !Task.isCancelled {
+            switch sqlite3_step(stmt) {
+            case SQLITE_ROW:
+                if let message = decodeRoomMessageRow(stmt, decoder: decoder, requireComplete: archive) {
+                    messages.append(message)
+                } else if archive {
+                    return nil
+                }
+            case SQLITE_DONE:
+                if newestFirst { messages.reverse() }
+                return messages
+            default: return nil
             }
         }
-        return messages
+        return nil
     }
 
     func lastHumanMessageTimestamp(roomId: String) -> TimeInterval? {
@@ -673,19 +714,25 @@ extension ChatStore {
         return room
     }
 
-    private func decodeRoomMessageRow(_ stmt: OpaquePointer?) -> BotRoomMessage? {
+    private func decodeRoomMessageRow(_ stmt: OpaquePointer?, decoder: JSONDecoder = JSONDecoder(),
+                                      requireComplete: Bool = true) -> BotRoomMessage? {
         guard let stmt else { return nil }
         let id = Self.colText(stmt, 0)
         guard !id.isEmpty else { return nil }
         let senderKind = BotRoomMessageSenderKind(rawValue: Self.colText(stmt, 2)) ?? .system
-        let mentionedBotIds = Self.decodeRoomJSON(
-            [String].self,
-            from: Self.colText(stmt, 6)
-        ) ?? []
-        let attachments = Self.decodeRoomJSON(
-            [BotRoomAttachment].self,
-            from: Self.colText(stmt, 9)
-        ) ?? []
+        // Most lines have neither mentions nor attachments. Skip both String
+        // conversion and JSON decoding for the exact empty-array encoding.
+        func array<T: Decodable>(_ column: Int32) -> [T]? {
+            guard let bytes = sqlite3_column_text(stmt, column) else { return nil }
+            let count = Int(sqlite3_column_bytes(stmt, column))
+            if count == 2, bytes[0] == UInt8(ascii: "["), bytes[1] == UInt8(ascii: "]") { return [] }
+            return try? decoder.decode([T].self, from: Data(bytes: bytes, count: count))
+        }
+        let mentionedBotIds: [String]? = array(6)
+        let attachments: [BotRoomAttachment]? = array(9)
+        // The UI can still display the text of a damaged record. A backup,
+        // sync or replay cannot treat missing metadata as an empty list.
+        if requireComplete && (mentionedBotIds == nil || attachments == nil) { return nil }
 
         return BotRoomMessage(
             id: id,
@@ -694,10 +741,10 @@ extension ChatStore {
             senderId: Self.colText(stmt, 3),
             senderName: Self.colText(stmt, 4),
             text: Self.colText(stmt, 5),
-            mentionedBotIds: mentionedBotIds,
+            mentionedBotIds: mentionedBotIds ?? [],
             passIndex: Int(sqlite3_column_int64(stmt, 7)),
             createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 8)),
-            attachments: attachments
+            attachments: attachments ?? []
         )
     }
 

@@ -56,6 +56,91 @@ final class ChatStore {
 
 @main
 enum RoomStoreChecks {
+    static func historyChecks(_ schema: String) throws {
+        let store = ChatStore(schema: schema)
+        let room = BotRoom(name: "Archive", memberBotIds: ["a"])
+        let latest = Date(timeIntervalSince1970: room.updatedAt.timeIntervalSince1970.rounded() + 120)
+        let lines = (0..<80).map { i in
+            BotRoomMessage(id: "t\(i)", roomId: room.id, senderKind: .person,
+                           senderId: "user", senderName: "User", text: "消息 \(i)",
+                           mentionedBotIds: i == 0 ? ["a"] : [],
+                           createdAt: i == 0 ? latest : room.createdAt)
+        }
+        // Count statement compilation, independently of machine speed.
+        var insertPrepares = 0
+        withUnsafeMutablePointer(to: &insertPrepares) { pointer in
+            precondition(sqlite3_set_authorizer(store.db, { context, action, table, _, _, _ in
+                if action == SQLITE_INSERT, let table, String(cString: table) == "bot_room_messages" {
+                    context!.assumingMemoryBound(to: Int.self).pointee += 1
+                }
+                return SQLITE_OK
+            }, pointer) == SQLITE_OK)
+            defer { sqlite3_set_authorizer(store.db, nil, nil) }
+            precondition(store.restoreRoom(room, messages: lines))
+        }
+        precondition(insertPrepares == 1, "bulk restore compiled \(insertPrepares) inserts")
+        precondition(store.getRoom(room.id)?.updatedAt == latest)
+        precondition(store.listRoomMessages(roomId: room.id, limit: 2).map(\.id) == ["t79", "t0"])
+        precondition(store.listRoomMessages(roomId: room.id, limit: 0).first?.mentionedBotIds == ["a"])
+        precondition(store.roomHistoryPage(roomId: room.id, before: "t79", limit: 2)?.map(\.id) == ["t77", "t78"])
+        precondition(store.roomHistoryPage(roomId: room.id, after: "t78", limit: 2)?.map(\.id) == ["t79", "t0"])
+        let revision = store.roomSyncRevision(room.id)
+        precondition(store.restoreRoom(room, messages: lines))
+        precondition(store.roomSyncRevision(room.id) == revision)
+        let extra = BotRoomMessage(id: "extra", roomId: room.id, senderKind: .person,
+                                   senderId: "user", senderName: "User", text: "new")
+        let conflict = BotRoomMessage(id: lines[1].id, roomId: room.id, senderKind: .person,
+                                      senderId: "user", senderName: "User", text: "changed")
+        precondition(!store.restoreRoom(room, messages: [extra, conflict]))
+        precondition(store.roomTrigger(roomId: room.id, messageId: extra.id) == nil)
+        precondition(store.roomSyncRevision(room.id) == revision)
+        store.exec("CREATE TEMP TRIGGER fail_stamp BEFORE UPDATE OF updated_at ON bot_rooms BEGIN SELECT RAISE(ABORT,'timestamp'); END")
+        precondition(!store.restoreRoom(room, messages: [extra]))
+        precondition(store.roomSyncRevision(room.id) == revision)
+        store.exec("DROP TRIGGER fail_stamp")
+
+        // Malformed attachment metadata must not be backed up as a valid
+        // empty attachment list. The local conversation can still be read.
+        store.exec("UPDATE bot_room_messages SET attachments_json = '{' WHERE id = 't0'")
+        precondition(store.listRoomMessages(roomId: room.id, limit: 1).last?.text == lines[0].text)
+        precondition(store.roomArchive(roomId: room.id) == nil)
+        precondition(!store.restoreRoom(room, messages: lines))
+        store.exec("UPDATE bot_room_messages SET attachments_json = '[]' WHERE id = 't0'")
+
+        // The legacy column may be migrated inside a rolled-back transaction.
+        // A subsequent read must retry the migration on this connection.
+        store.exec("ALTER TABLE bot_room_messages RENAME COLUMN attachments_json TO legacy_attachments")
+        store.exec("SAVEPOINT upgrade")
+        precondition(store.roomTrigger(roomId: room.id, messageId: "t0")?.attachments.isEmpty == true)
+        store.exec("ROLLBACK TO upgrade; RELEASE upgrade")
+        precondition(store.roomHistoryPage(roomId: room.id, containing: "t79", limit: 2)?.count == 2)
+
+        // Interrupt after the cursor produced its first row. A prefix of the
+        // archive must be discarded just like a failed statement preparation.
+        precondition(sqlite3_trace_v2(store.db, UInt32(SQLITE_TRACE_ROW), { _, _, raw, _ in
+            let stmt = OpaquePointer(raw)
+            if let sql = sqlite3_sql(stmt), String(cString: sql).contains("FROM bot_room_messages") {
+                sqlite3_progress_handler(sqlite3_db_handle(stmt), 1, { _ in 1 }, nil)
+            }
+            return 0
+        }, nil) == SQLITE_OK)
+        precondition(store.roomArchive(roomId: room.id) == nil)
+        sqlite3_progress_handler(store.db, 0, nil, nil)
+        sqlite3_trace_v2(store.db, 0, nil, nil)
+        precondition(store.roomArchive(roomId: room.id)?.messages.count == lines.count)
+
+        // An unreadable transcript must never produce an empty cloud snapshot.
+        precondition(sqlite3_set_authorizer(store.db, { _, action, table, _, _, _ in
+            if action == SQLITE_READ, let table, String(cString: table) == "bot_room_messages" { return SQLITE_DENY }
+            return SQLITE_OK
+        }, nil) == SQLITE_OK)
+        defer { sqlite3_set_authorizer(store.db, nil, nil) }
+        precondition(store.roomArchive(roomId: room.id) == nil)
+        do { _ = try store.roomDocument(room.id); fatalError("unexpected empty cloud transcript") }
+        catch RoomSyncDocument.Conflict.inconsistentHistory {}
+        print("Room batch writes, equal timestamps, rollback and read failures passed.")
+    }
+
     static func main() throws {
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
@@ -89,6 +174,7 @@ enum RoomStoreChecks {
         }
         print("Backup credential scope, redaction and room paths passed.")
         let schema = try String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8)
+        try historyChecks(schema)
         let store = ChatStore(schema: schema)
         let room = BotRoom(name: "Research", memberBotIds: ["b", "a"])
         precondition(store.upsertRoom(room))
