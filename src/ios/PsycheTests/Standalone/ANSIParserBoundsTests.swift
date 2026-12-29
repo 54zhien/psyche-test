@@ -152,6 +152,21 @@ do {
     let big = String(repeating: "x", count: 10_000)
     let delivered = oscDispatches(feed(p2, Array("\u{1B}]0;\(big)\u{07}".utf8)))
     expect("a 10 KB OSC payload is delivered intact", delivered.first?.payload.count == 10_000)
+    let split = ANSIParser()
+    let title = "目录 🗂️ / 数据"
+    let pieces = Array("\u{1b}]2;\(title)\u{07}".utf8).flatMap { feed(split, [$0]) }
+    expect("OSC decodes UTF-8 even across byte-by-byte reads",
+           oscDispatches(pieces).first?.payload == title)
+    let exact = String(repeating: "🐰", count: 262_144)
+    let prefix = Array("\u{1b}]2;".utf8)
+    expect("the OSC byte limit counts the original UTF-8 once",
+           oscDispatches(feed(split, prefix + exact.utf8 + [7])).first?.payload == exact)
+    expect("one more byte drops the whole OSC",
+           oscDispatches(feed(split, prefix + exact.utf8 + [65, 7])).isEmpty)
+    expect("legacy Latin-1 titles remain readable",
+           oscDispatches(feed(split, prefix + [0xE9, 7])).first?.payload == "é")
+    expect("invalid high bytes cannot expand beyond the OSC limit",
+           oscDispatches(feed(split, prefix + Array(repeating: 0xFF, count: 524_289) + [7])).isEmpty)
 }
 do {
     let p = ANSIParser()
@@ -178,6 +193,17 @@ do {
     p4.feed(data) { out.append($0) }
     expect("Data feed with invalid UTF-8 still emits the printable byte",
            printed(out) == "B")
+    let p5 = ANSIParser()
+    let valid = "é中🐰\u{10FFFF}"
+    let scalars = Array(valid.utf8).flatMap { feed(p5, [$0]) }
+    expect("split scalars survive across reads", printed(scalars) == valid)
+    let bad: [UInt8] = [0xc0, 0xaf, 0xe0, 0x80, 0xae, 0xed, 0xa0, 0x80,
+                        0xf0, 0x80, 0x80, 0x80, 0xf4, 0x90, 0x80, 0x80, 0xf7, 0xbf, 0xbf, 0xbf]
+    expect("overlong, surrogate and out-of-range values are ignored",
+           printed(feed(p5, bad + [0x41])) == "A")
+    _ = feed(p5, [0xe4])
+    p5.reset()
+    expect("reset discards a pending scalar", printed(feed(p5, [0xb8, 0xad, 0x42])) == "B")
 }
 
 // [6] reset() clears an overflowed parser.
@@ -203,13 +229,14 @@ print("ANSIParser behaviour")
 // same flags after the tool prefix.
 let xcrun = "/usr/bin/xcrun"
 let useXcrun = FileManager.default.isExecutableFile(atPath: xcrun)
-let compiler = useXcrun ? xcrun : "/usr/bin/swiftc"
-let compilerPrefix = useXcrun ? ["swiftc"] : []
+let compiler = useXcrun ? xcrun : "/usr/bin/env"
+let compilerPrefix = ["swiftc"]
 let (cc, ccOut) = run(compiler, compilerPrefix + ["-suppress-warnings"]
                         + ["ANSIParser.swift", "main.swift"].map { tmp.appendingPathComponent($0).path }
                         + ["-o", bin.path])
 if cc != 0 { print(ccOut); exit(1) }
-let (_, out) = run(bin.path, [])
+let (status, out) = run(bin.path, [])
+guard status == 0, out.contains("RESULT ") else { print(out); exit(1) }
 for line in out.split(separator: "\n") where line.hasPrefix("RESULT") {
     check(String(line.dropFirst(12)), line.hasPrefix("RESULT pass"))
 }
@@ -225,7 +252,8 @@ check("parser caps the CSI parameter count",
       && parserSource.contains("csiParams.count < Self.maxCSIParameters"))
 check("parser caps the OSC payload and tracks its byte cost",
       parserSource.contains("private static let maxOSCPayloadBytes = 1_048_576")
-      && parserSource.contains("guard oscPayloadBytes + cost <= Self.maxOSCPayloadBytes else"))
+      && parserSource.contains("guard oscPayload.count < Self.maxOSCPayloadBytes else")
+      && parserSource.contains("guard payload.count + highBytes <= Self.maxOSCPayloadBytes else"))
 check("ISHTerminalView bounds its coalescing buffer",
       terminalView.contains("let maxPendingBytes = 4 << 20")
       && terminalView.contains("pendingData.count + data.count > maxPendingBytes"))

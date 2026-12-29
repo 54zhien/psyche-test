@@ -73,24 +73,43 @@ final class ANSIParser {
 
     // OSC accumulation
     private var oscCommand: Int = 0
-    private var oscPayload: String = ""
+    // Store wire bytes until BEL or ST. A UTF-8 scalar can straddle reads.
+    private var oscPayload: [UInt8] = []
     private var oscHasCommand: Bool = false
-    /// [T-ansi-parser-bounds] UTF-8 byte cost of `oscPayload`, tracked so the
-    /// cap check does not walk the string per byte.
-    private var oscPayloadBytes: Int = 0
     private var oscOverflow: Bool = false
 
     // ESC intermediate
     private var escIntermediate: Character?
 
-    // UTF-8 decoding
-    private var utf8Buffer: [UInt8] = []
+    // Accumulate a scalar without allocating a byte array and a temporary
+    // String for each non-ASCII character.
+    private var utf8Value: UInt32 = 0
+    private var utf8Minimum: UInt32 = 0
     private var utf8Remaining: Int = 0
 
     /// Feed raw data to the parser, emitting actions via the callback
     func feed(_ data: Data, action: (ParsedAction) -> Void) {
-        for byte in data {
-            processByte(byte, action: action)
+        feed(data, printableASCII: { bytes in
+            for byte in bytes { action(.printable(Character(UnicodeScalar(byte)))) }
+        }, action: action)
+    }
+
+    /// Only the ground state can consume a run of printable ASCII directly.
+    /// The run is borrowed from Data and is valid only during the callback.
+    func feed(_ data: Data, printableASCII: (UnsafeRawBufferPointer) -> Void,
+              action: (ParsedAction) -> Void) {
+        data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            var i = 0
+            while i < bytes.count {
+                if state == .ground, utf8Remaining == 0, (0x20...0x7E).contains(bytes[i]) {
+                    let start = i
+                    repeat { i += 1 } while i < bytes.count && (0x20...0x7E).contains(bytes[i])
+                    printableASCII(UnsafeRawBufferPointer(rebasing: bytes[start..<i]))
+                } else {
+                    processByte(bytes[i], action: action)
+                    i += 1
+                }
+            }
         }
     }
 
@@ -109,13 +128,8 @@ final class ANSIParser {
         hasParam = false
         csiIntermediate = nil
         csiOverflow = false
-        oscCommand = 0
-        oscPayload = ""
-        oscHasCommand = false
-        oscPayloadBytes = 0
-        oscOverflow = false
+        resetOSCAccumulation()
         escIntermediate = nil
-        utf8Buffer = []
         utf8Remaining = 0
     }
 
@@ -185,9 +199,8 @@ final class ANSIParser {
 
     private func resetOSCAccumulation() {
         oscCommand = 0
-        oscPayload = ""
+        oscPayload = []
         oscHasCommand = false
-        oscPayloadBytes = 0
         oscOverflow = false
     }
 
@@ -200,7 +213,18 @@ final class ANSIParser {
         resetOSCAccumulation()
         state = .ground
         guard !dropped else { return }
-        action(.oscDispatch(command: command, payload: payload))
+        if let string = String(bytes: payload, encoding: .utf8) {
+            action(.oscDispatch(command: command, payload: string))
+        } else {
+            // Preserve legacy Latin-1 payloads, also bounding their expanded
+            // UTF-8 size. Each high byte requires two bytes in the String.
+            let highBytes = payload.reduce(0) { $0 + ($1 >= 0x80 ? 1 : 0) }
+            guard payload.count + highBytes <= Self.maxOSCPayloadBytes else { return }
+            var string = ""
+            string.reserveCapacity(payload.count + highBytes)
+            for byte in payload { string.unicodeScalars.append(UnicodeScalar(byte)) }
+            action(.oscDispatch(command: command, payload: string))
+        }
     }
 
     // MARK: - Private
@@ -209,19 +233,17 @@ final class ANSIParser {
         // Handle UTF-8 continuation bytes in ground state
         if utf8Remaining > 0 {
             if byte & 0xC0 == 0x80 {
-                utf8Buffer.append(byte)
+                utf8Value = (utf8Value << 6) | UInt32(byte & 0x3F)
                 utf8Remaining -= 1
-                if utf8Remaining == 0 {
-                    if let str = String(bytes: utf8Buffer, encoding: .utf8),
-                       let char = str.first {
-                        action(.printable(char))
-                    }
-                    utf8Buffer.removeAll()
+                // Reject overlong forms. UnicodeScalar also rejects surrogate
+                // code points and values above U+10FFFF.
+                if utf8Remaining == 0, utf8Value >= utf8Minimum,
+                   let scalar = UnicodeScalar(utf8Value) {
+                    action(.printable(Character(scalar)))
                 }
                 return
             } else {
                 // Invalid continuation — discard and reprocess
-                utf8Buffer.removeAll()
                 utf8Remaining = 0
             }
         }
@@ -263,15 +285,18 @@ final class ANSIParser {
             break
         case 0xC0...0xDF:
             // UTF-8 2-byte start
-            utf8Buffer = [byte]
+            utf8Value = UInt32(byte & 0x1F)
+            utf8Minimum = 0x80
             utf8Remaining = 1
         case 0xE0...0xEF:
             // UTF-8 3-byte start
-            utf8Buffer = [byte]
+            utf8Value = UInt32(byte & 0x0F)
+            utf8Minimum = 0x800
             utf8Remaining = 2
         case 0xF0...0xF7:
             // UTF-8 4-byte start
-            utf8Buffer = [byte]
+            utf8Value = UInt32(byte & 0x07)
+            utf8Minimum = 0x10000
             utf8Remaining = 3
         default:
             // 0x80-0xBF or 0xF8+: invalid as start byte, ignore
@@ -422,20 +447,15 @@ final class ANSIParser {
         case 0x20...0x7E, 0x80...0xFF:
             // Printable or high byte — accumulate, bounded. [T-ansi-parser-bounds]
             guard !oscOverflow else { break }
-            // One UTF-8 byte for ASCII, two for the Latin-1 scalar this parser
-            // produces for a high byte (Character(UnicodeScalar(byte))).
-            let cost = byte < 0x80 ? 1 : 2
-            guard oscPayloadBytes + cost <= Self.maxOSCPayloadBytes else {
+            guard oscPayload.count < Self.maxOSCPayloadBytes else {
                 // Over the cap: stop building the string and swallow the rest
                 // of the sequence until BEL/ESC resets the parser. Keeps the
                 // byte stream in sync with the next real sequence.
                 oscOverflow = true
-                oscPayload = ""
-                oscPayloadBytes = 0
+                oscPayload = []
                 break
             }
-            oscPayload.append(Character(UnicodeScalar(byte)))
-            oscPayloadBytes += cost
+            oscPayload.append(byte)
         default:
             // Control chars in OSC — ignore
             break

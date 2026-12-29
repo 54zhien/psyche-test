@@ -143,4 +143,61 @@ final class TerminalBufferTests: XCTestCase {
             XCTAssertEqual(buffer.cursorCol, Int(width))
         }
     }
+
+    func testTerminalBatchesMatchSingleByteFeedAcrossEscapeAndWrapBoundaries() {
+        let esc = "\u{1b}"
+        let stream = """
+        \(esc)]2;工作目录🐰\u{07}\(esc)[31;1m红色-abcdefghijk\(esc)[0m!\r\n
+        \(esc)[2;2H中日\(esc)[2;3Hhello-world\(esc)[?7lABCDEF0123456789\r\n
+        \(esc)[?7h\(esc)[2;3rwrapped text with 語 and more text\r\n
+        \(esc)[?1049hscratch screen\(esc)[?1049l\(esc)[4;1Htail
+        """
+        let data = Data(stream.utf8)
+        for width in [1, 2, 7, 40] {
+            let reference = TerminalEmulator(cols: width, rows: 4)
+            for byte in data { reference.feed(Data([byte])) }
+            for size in [3, 16, data.count] {
+                let batched = TerminalEmulator(cols: width, rows: 4)
+                for start in stride(from: 0, to: data.count, by: size) {
+                    batched.feed(data[start..<min(start + size, data.count)])
+                }
+                XCTAssertEqual(batched.title, "工作目录🐰")
+                for (a, b) in [(batched.primaryBuffer, reference.primaryBuffer),
+                               (batched.alternateBuffer, reference.alternateBuffer)] {
+                    XCTAssertEqual(a.grid, b.grid)
+                    XCTAssertEqual(Array(a.scrollback), Array(b.scrollback))
+                    XCTAssertEqual(a.scrollbackHeadIndex, b.scrollbackHeadIndex)
+                    XCTAssertEqual(a.cursorCol, b.cursorCol)
+                    XCTAssertEqual(a.cursorRow, b.cursorRow)
+                    XCTAssertEqual(a.wrapPending, b.wrapPending)
+                }
+            }
+        }
+    }
+
+    func testPrintableRunsMatchIndividualStyledWrites() {
+        let data = Data(UInt8(0x20)...0x7E)
+        let style = CursorStyle(foreground: .rgb(10, 20, 30), background: .indexed(8),
+                                attributes: [.bold, .italic, .underline])
+        for wrap in [true, false] {
+            for length in [1, 2, 5, 6, data.count] {
+                let expected = screen(["中日ab", "🙂🙂cd", "123456"])
+                let actual = screen(["中日ab", "🙂🙂cd", "123456"])
+                expected.moveCursorTo(col: 1, row: 0)
+                actual.moveCursorTo(col: 1, row: 0)
+                for byte in data.prefix(length) {
+                    expected.writeChar(Character(UnicodeScalar(byte)), style: style, autoWrap: wrap)
+                }
+                data.prefix(length).withUnsafeBytes { bytes in
+                    actual.writeASCII(bytes, style: style, autoWrap: wrap)
+                }
+                XCTAssertEqual(actual.grid, expected.grid)
+                XCTAssertEqual(Array(actual.scrollback), Array(expected.scrollback))
+                XCTAssertEqual(actual.scrollbackHeadIndex, expected.scrollbackHeadIndex)
+                XCTAssertEqual(actual.cursorCol, expected.cursorCol)
+                XCTAssertEqual(actual.cursorRow, expected.cursorRow)
+                XCTAssertEqual(actual.wrapPending, expected.wrapPending)
+            }
+        }
+    }
 }

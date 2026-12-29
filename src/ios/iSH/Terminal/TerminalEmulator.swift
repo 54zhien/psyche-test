@@ -81,9 +81,11 @@ final class TerminalEmulator: ObservableObject {
 
     // MARK: - Feed Data
 
-    /// Feed raw terminal output data. Thread-safe — dispatches to main for publishing.
+    /// The terminal view delivers coalesced data on the main queue.
     func feed(_ data: Data) {
-        parser.feed(data) { [self] action in
+        parser.feed(data, printableASCII: { [self] bytes in
+            activeBuffer.writeASCII(bytes, style: cursorStyle, autoWrap: autoWrap)
+        }) { [self] action in
             handleAction(action)
         }
         // Single version bump per feed call (batched)

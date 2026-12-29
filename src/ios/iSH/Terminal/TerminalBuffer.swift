@@ -120,6 +120,57 @@ final class TerminalBuffer {
 
     // MARK: - Writing Characters
 
+    /// A few KiB of immutable cells shared across all screens. ANSIParser
+    /// guarantees that a run contains only printable bytes (0x20...0x7E).
+    private static let asciiCells = (UInt8(0x20)...0x7E).map {
+        TerminalCell(character: Character(UnicodeScalar($0)))
+    }
+
+    /// Mutate each row once for a contiguous run from the parser. This
+    /// borrows the input for the duration of the call and stores only cells.
+    func writeASCII(_ bytes: UnsafeRawBufferPointer, style: CursorStyle, autoWrap: Bool) {
+        guard cols > 0, rows > 0 else { return }
+        var start = 0
+        while start < bytes.count {
+            if wrapPending && autoWrap {
+                carriageReturn()
+                lineFeed()
+            }
+            let count = min(bytes.count - start, cols - cursorCol)
+            Self.putASCII(bytes[start..<(start + count)], at: cursorCol,
+                          style: style, in: &grid[cursorRow])
+            start += count
+            cursorCol += count
+            wrapPending = cursorCol == cols
+            if wrapPending {
+                cursorCol = cols - 1
+                if !autoWrap && start < bytes.count {
+                    // With wrapping disabled all further bytes overwrite the
+                    // very same column. Only the final one is visible.
+                    writeChar(Character(UnicodeScalar(bytes[bytes.count - 1])),
+                              style: style, autoWrap: false)
+                    return
+                }
+            }
+        }
+    }
+
+    private static func putASCII(_ bytes: Slice<UnsafeRawBufferPointer>, at col: Int,
+                                 style: CursorStyle, in row: inout [TerminalCell]) {
+        let end = col + bytes.count
+        if col > 0 && row[col].isWideTrailer { row[col - 1] = .blank }
+        if end < row.count && row[end - 1].width == 2 { row[end] = .blank }
+        var i = col
+        for byte in bytes {
+            var cell = asciiCells[Int(byte) - 0x20]
+            cell.foreground = style.foreground
+            cell.background = style.background
+            cell.attributes = style.attributes
+            row[i] = cell
+            i += 1
+        }
+    }
+
     /// Write a character at the cursor position with the given style
     func writeChar(_ char: Character, style: CursorStyle, autoWrap: Bool) {
         var cell = style.makeCell(character: char)
