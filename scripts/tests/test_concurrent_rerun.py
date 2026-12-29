@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from test_chat_review import ENTITY, HELPERS, STORE, method, src
+from test_chat_review import HELPERS, STORE, method, sqlite_flags, src, transaction_fixture
 
 LOAD = "Agent/Chat/AIChatViewModel+Persistence+LoadSession.swift"
 RERUN = "Agent/Chat/AIChatViewModel+Rerun.swift"
@@ -317,30 +317,6 @@ print("ConcurrentRerun PASS: SQLite, real results, snapshots, merged sources, or
 '''
 
 
-def sqlite_flags(out):
-    if platform.system() != "Linux":
-        return [], []
-    # Minimal WSL installations may have the runtime and xtool SDK only.
-    header = Path("/usr/include/sqlite3.h")
-    if not header.exists():
-        sdk = Path.home() / ".config/xtool/components/xcode/Xcode.app/Contents/Developer/Platforms"
-        header = sdk / "iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/usr/include/sqlite3.h"
-    (out / "module.modulemap").write_text(f'module SQLite3 {{ header "{header}" export * }}\n')
-    return ["-I", str(out)], ["-Xlinker", "-l:libsqlite3.so.0"]
-
-
-def transaction_fixture():
-    # Keep the same production members as the macOS test_chat_review fixture.
-    template = src("PsycheTests/Standalone/ChatTransactionFixture.swift.in")
-    methods = "".join(method(STORE, name) for name in (
-        "func appendMessage(", "func appendMessages(", "func truncateForRetry(",
-        "private func removeVerifiedTail("))
-    methods += "".join(method(HELPERS, "func " + name + "(") for name in (
-        "nextSortOrder", "touchSession", "bindText", "bindOptionalText"))
-    identity = method(ENTITY, "static func identifier(") + method(ENTITY, "static func decode(")
-    return template.replace("// STORE_METHODS", methods).replace("// ENTITY_METHODS", identity)
-
-
 class ConcurrentRerunTests(unittest.TestCase):
     def test_chat_transaction_fixture(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -349,7 +325,7 @@ class ConcurrentRerunTests(unittest.TestCase):
             main = out / "main.swift"
             main.write_text(transaction_fixture(), encoding="utf-8")
             subprocess.run(["swiftc", "-typecheck", *imports, str(main)], check=True, timeout=100)
-            # macOS already runs it via xcrun in test_chat_review.
+            # Exercise a non-optimized build alongside the optimized Linux fixture.
             if platform.system() == "Linux":
                 subprocess.run(["swiftc", *imports, *linker, str(main), "-o", str(out / "check")],
                                check=True, timeout=100)

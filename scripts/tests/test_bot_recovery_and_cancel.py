@@ -1,15 +1,14 @@
 """Exercise the iOS Bot recovery and Stop paths with an in-memory transcript."""
 from pathlib import Path
-import platform
 import re
 import subprocess
 import tempfile
 import unittest
 
 if __package__:
-    from .test_chat_review import HELPERS, IOS, SEND, STORE, method, src
+    from .test_chat_review import HELPERS, IOS, SEND, STORE, method, sqlite_flags, src
 else:
-    from test_chat_review import HELPERS, IOS, SEND, STORE, method, src
+    from test_chat_review import HELPERS, IOS, SEND, STORE, method, sqlite_flags, src
 
 
 BOT = "Agent/Bots/BotAPITriggerDispatcher.swift"
@@ -520,14 +519,8 @@ class BotRecoveryAndCancelTests(unittest.TestCase):
         main = out / "Regression.swift"
         main.write_text(fixture(), encoding="utf-8")
         cls.binary = out / "check"
-        flags = []
-        if platform.system() == "Linux":
-            header = Path("/usr/include/sqlite3.h")
-            if not header.exists():
-                sdk = Path.home() / ".config/xtool/components/xcode/Xcode.app/Contents/Developer/Platforms"
-                header = sdk / "iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/usr/include/sqlite3.h"
-            (out / "module.modulemap").write_text(f'module SQLite3 {{ header "{header}" export * }}\n')
-            flags = ["-I", str(out), "-Xlinker", "-l:libsqlite3.so.0"]
+        imports, linker = sqlite_flags(out)
+        flags = imports + linker
         result = subprocess.run(["swiftc", *flags, str(main), str(IOS / "Agent/Bots/BotAPIThreadStore.swift"),
                                  "-o", str(cls.binary)], capture_output=True, text=True, timeout=100)
         if result.returncode:

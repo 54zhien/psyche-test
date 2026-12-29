@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from test_chat_review import IOS, method, src
+from test_chat_review import IOS, method, sqlite_flags, src
 
 
 def adapters():
@@ -52,22 +52,13 @@ def room_benchmark(tmp, binary):
              "ChatStore+RoomCloud", "ChatStore+RoomDeliveries", "ChatStore+RoomHistory"]
     sources = [IOS / "Agent/Bots" / (name + ".swift") for name in names]
     rooms = IOS / "Agent/Bots/ChatStore+Rooms.swift"
-    flags = ["-lsqlite3"]
+    imports, linker = sqlite_flags(tmp)
     if sys.platform.startswith("linux"):
         # os.log is only imported. The fixture supplies the app's logger.
         portable = tmp / rooms.name
         portable.write_text(rooms.read_text(encoding="utf-8").replace("import os.log\n", ""), encoding="utf-8")
         rooms = portable
-        header = Path("/usr/include/sqlite3.h")
-        if not header.is_file():
-            header = (Path.home() / ".config/xtool/components/xcode/Xcode.app/Contents/Developer"
-                      / "Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/usr/include/sqlite3.h")
-        if not header.is_file():
-            raise SystemExit("The room benchmark needs sqlite3.h. Install libsqlite3-dev.")
-        (tmp / "module.modulemap").write_text(
-            f'module SQLite3 [system] {{ header "{header}" export * }}\n', encoding="utf-8")
-        flags = ["-I", tmp, "-Xlinker", "-l:libsqlite3.so.0"]
-    subprocess.run(["swiftc", "-O", "-whole-module-optimization", "-swift-version", "5", *flags,
+    subprocess.run(["swiftc", "-O", "-whole-module-optimization", "-swift-version", "5", *imports, *linker,
                     *sources, rooms, fixture, Path(__file__).with_name("RoomStoreBench.swift"),
                     "-o", binary], check=True)
     return [binary, schema]

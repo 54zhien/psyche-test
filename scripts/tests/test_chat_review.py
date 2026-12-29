@@ -27,6 +27,32 @@ SEND = "Agent/Chat/AIChatViewModel+Send.swift"
 ENTITY = "Agent/Intents/UserMessageEntity.swift"
 
 
+def sqlite_flags(out):
+    if platform.system() != "Linux":
+        return [], []
+    # Minimal WSL installations may have the runtime and xtool SDK only.
+    header = Path("/usr/include/sqlite3.h")
+    if not header.exists():
+        sdk = Path.home() / ".config/xtool/components/xcode/Xcode.app/Contents/Developer/Platforms"
+        header = sdk / "iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/usr/include/sqlite3.h"
+    if not header.is_file():
+        raise FileNotFoundError("Swift SQLite fixtures need sqlite3.h from libsqlite3-dev or the xtool SDK")
+    (out / "module.modulemap").write_text(f'module SQLite3 [system] {{ header "{header}" export * }}\n')
+    return ["-I", str(out)], ["-Xlinker", "-l:libsqlite3.so.0"]
+
+
+def transaction_fixture():
+    # Compile the same production methods in the interactive and optimized checks.
+    template = src("PsycheTests/Standalone/ChatTransactionFixture.swift.in")
+    methods = "".join(method(STORE, name) for name in (
+        "func appendMessage(", "func appendMessages(", "func truncateForRetry(",
+        "private func removeVerifiedTail("))
+    methods += "".join(method(HELPERS, "func " + name + "(") for name in (
+        "nextSortOrder", "touchSession", "bindText", "bindOptionalText"))
+    identity = method(ENTITY, "static func identifier(") + method(ENTITY, "static func decode(")
+    return template.replace("// STORE_METHODS", methods).replace("// ENTITY_METHODS", identity)
+
+
 class ReviewRegressionTests(unittest.TestCase):
     def test_share_does_not_read_or_emit_secrets(self):
         export = method("Providers/ProviderConfigStore+Instances.swift", "func exportInstanceJSON(")
@@ -90,23 +116,18 @@ class ReviewRegressionTests(unittest.TestCase):
         self.assertLess(native.index("guard blockedRemoteURL == nil"), native.index("ChatImageLoader.load"))
         self.assertIn("!remoteLoadApproved, !ChatImageLoader.autoLoad", src(md + "Attachments/ImageAttachment.swift"))
 
-    @unittest.skipUnless(platform.system() == "Darwin", "requires the macOS Swift and SQLite3 modules")
     def test_swift_transactions_and_stable_identity(self):
-        # Compile the production members with minimal collaborators. The actual
-        # insert, batch transaction, replacement and retry code runs against SQLite.
-        code = src("PsycheTests/Standalone/ChatTransactionFixture.swift.in")
-        methods = "".join(method(STORE, name) for name in (
-            "func appendMessage(", "func appendMessages(", "func truncateForRetry(",
-            "private func removeVerifiedTail("))
-        methods += "".join(method(HELPERS, "func " + name + "(") for name in (
-            "nextSortOrder", "touchSession", "bindText", "bindOptionalText"))
-        code = code.replace("// STORE_METHODS", methods)
-        code = code.replace("// ENTITY_METHODS", method(ENTITY, "static func identifier(")
-                            + method(ENTITY, "static func decode("))
         with tempfile.TemporaryDirectory() as tmp:
-            main = Path(tmp) / "main.swift"
-            main.write_text(code, encoding="utf-8")
-            subprocess.run(["xcrun", "swift", str(main)], check=True, timeout=100)
+            out = Path(tmp)
+            main = out / "main.swift"
+            main.write_text(transaction_fixture(), encoding="utf-8")
+            if platform.system() == "Darwin":
+                subprocess.run(["xcrun", "swift", str(main)], check=True, timeout=100)
+            else:
+                imports, linker = sqlite_flags(out)
+                subprocess.run(["swiftc", "-O", *imports, *linker, main, "-o", out / "check"],
+                               check=True, timeout=100)
+                subprocess.run([out / "check"], check=True, timeout=30)
 
 
 if __name__ == "__main__":
