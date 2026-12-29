@@ -35,8 +35,7 @@ extension AIChatViewModel {
                 self.autoRetryAttempt = attempt
                 // Show the network error on the message during countdown
                 if let lastError {
-                    let desc = (lastError as? LocalizedError)?.errorDescription ?? String(describing: lastError)
-                    chatMessage?.error = desc
+                    chatMessage?.error = Self.readableErrorDescription(lastError)
                 }
                 // [T-retry-log-sheet] One row per countdown, with the real
                 // ladder length (this call's `retryDelays`, not the static one).
@@ -290,6 +289,6 @@ extension AIChatViewModel {
     }
 
     nonisolated static func retryLogReason(_ error: Error) -> String {
-        (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        readableErrorDescription(error)
     }
 }

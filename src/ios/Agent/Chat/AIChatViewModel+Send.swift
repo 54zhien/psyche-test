@@ -501,7 +501,7 @@ extension AIChatViewModel {
                 if self.turnWasStopped {   // [T-stop-queued-cancel-error]
                     self.finishStoppedTurn()
                 } else {
-                    let displayDesc = Self.friendlyErrorMessage((error as? LocalizedError)?.errorDescription ?? rawDesc)
+                    let displayDesc = Self.friendlyErrorMessage(Self.readableErrorDescription(error))
                     // [T-ios-retry-tool-blocks-invisible / T-stream-empty-banner-trace]
                     // Resolve the streaming assistant by the last ASSISTANT row,
                     // not messages.last. A queued .user message (enqueuePrompt
@@ -727,7 +727,7 @@ extension AIChatViewModel {
                 if self.turnWasStopped {   // [T-stop-queued-cancel-error]
                     self.finishStoppedTurn()
                 } else {
-                    let displayDesc = Self.friendlyErrorMessage((error as? LocalizedError)?.errorDescription ?? rawDesc)
+                    let displayDesc = Self.friendlyErrorMessage(Self.readableErrorDescription(error))
                     // [T-ios-retry-tool-blocks-invisible / T-stream-empty-banner-trace]
                     // Resolve the streaming assistant by the last ASSISTANT row,
                     // not messages.last. A queued .user message (enqueuePrompt
@@ -873,7 +873,7 @@ extension AIChatViewModel {
                 if self.turnWasStopped {   // [T-stop-queued-cancel-error]
                     self.finishStoppedTurn()
                 } else {
-                    let displayDesc = Self.friendlyErrorMessage((error as? LocalizedError)?.errorDescription ?? rawDesc)
+                    let displayDesc = Self.friendlyErrorMessage(Self.readableErrorDescription(error))
                     // [T-ios-retry-tool-blocks-invisible / T-stream-empty-banner-trace]
                     // Resolve the streaming assistant by the last ASSISTANT row,
                     // not messages.last. A queued .user message (enqueuePrompt
@@ -994,7 +994,7 @@ extension AIChatViewModel {
                 if self.turnWasStopped {   // [T-stop-queued-cancel-error]
                     self.finishStoppedTurn()
                 } else {
-                    let displayDesc = Self.friendlyErrorMessage((error as? LocalizedError)?.errorDescription ?? rawDesc)
+                    let displayDesc = Self.friendlyErrorMessage(Self.readableErrorDescription(error))
                     // runAgentLoop appended the assistant row, so this attaches
                     // to the bubble; reportTurnFailure is the fallback for the
                     // window before that append. [T-ios-error-banner-lost]

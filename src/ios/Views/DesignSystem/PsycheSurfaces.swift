@@ -176,10 +176,13 @@ struct PsycheLiquidGlassContainer<Content: View>: View {
 }
 
 /// The system owns the material and edges. Actions and selection states
-/// belong to the content so they never tint the glass itself.
+/// belong to the content so they never tint the glass itself, except when
+/// a semantic status surface (such as an error banner) explicitly passes `tint`.
 struct PsycheFloatingGlassSurface<S: InsettableShape>: ViewModifier {
     let shape: S
     var interactive: Bool = true
+    var tint: Color? = nil
+    var opaqueFallback: Color? = nil
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -190,17 +193,25 @@ struct PsycheFloatingGlassSurface<S: InsettableShape>: ViewModifier {
                 .contentShape(shape)
         } else if reduceTransparency || MacOS27GlassWorkaround.isActive {
             content
-                .background(PsycheColors.bgElevatedPrimary, in: shape)
+                .background(opaqueFallback ?? PsycheColors.bgElevatedPrimary, in: shape)
                 .contentShape(shape)
         } else {
             content
-                .background(.regularMaterial, in: shape)
+                .background {
+                    shape.fill(.regularMaterial)
+                        .overlay {
+                            if let tint {
+                                shape.fill(tint)
+                            }
+                        }
+                }
                 .contentShape(shape)
         }
     }
 
     @available(iOS 26.0, *)
     private var resolvedGlass: Glass {
-        interactive ? Glass.regular.interactive() : .regular
+        let base: Glass = tint.map { Glass.regular.tint($0) } ?? .regular
+        return interactive ? base.interactive() : base
     }
 }

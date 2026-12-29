@@ -300,7 +300,7 @@ extension AIChatViewModel {
                 if self.turnWasStopped {   // [T-stop-queued-cancel-error]
                     self.finishStoppedTurn()
                 } else {
-                    let displayDesc = Self.friendlyErrorMessage((error as? LocalizedError)?.errorDescription ?? rawDesc)
+                    let displayDesc = Self.friendlyErrorMessage(Self.readableErrorDescription(error))
                     // [T-ios-retry-tool-blocks-invisible / T-stream-empty-banner-trace]
                     // Resolve the streaming assistant by the last ASSISTANT row,
                     // not messages.last. A queued .user message (enqueuePrompt

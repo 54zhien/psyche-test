@@ -119,45 +119,61 @@ extension AIChatView {
     // MARK: - Error Banner
 
     private func errorBanner(_ error: String) -> some View {
-        // [T-error-detail-visible issue #368] `.top` alignment and lineLimit(8),
-        // was a centered HStack with lineLimit(2). The banner shows the same
-        // composed string as the bubble error — a "⚠️ <model> (<instance>):
-        // <reason>" line per attempted group entry, then the real upstream
-        // description last — so two lines only ever showed the trail and clipped
-        // the reason. With a multi-line body the icon and the dismiss button must
-        // sit at the top rather than float against the vertical centre.
-        HStack(alignment: .top, spacing: 6) {
-            PsycheIconView(systemName: "exclamationmark.triangle.fill", size: PsycheIconMetrics.badge)
-                .foregroundStyle(.red)
-            Text(error)
-                .font(.caption)
-                .foregroundStyle(.red)
-                .lineLimit(8)
+        // [T-error-detail-visible issue #368] `.top` alignment and `.lineLimit(8)`
+        // so multi-line fallback trails + upstream reasons stay readable.
+        let summary = RecoveryErrorSummary.parse(error)
+        return HStack(alignment: .top, spacing: 6) {
+            HStack(alignment: .top, spacing: PsycheSpacing.smPlus) {
+                PsycheIconView(.warning, size: 24)
+                    .foregroundStyle(PsycheColors.statusErrorText)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: summary.title)
+                        .font(.footnote.weight(summary.detail == nil ? .medium : .semibold))
+                        .foregroundStyle(PsycheColors.textPrimary)
+                        .lineLimit(8)
+                        .lineSpacing(2)
+                    if let detail = summary.detail {
+                        Text(verbatim: detail)
+                            .font(.caption)
+                            .foregroundStyle(PsycheColors.textPrimary.opacity(0.8))
+                            .lineLimit(8)
+                            .lineSpacing(1.5)
+                    }
+                }
+                .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-            Spacer()
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+            .contentShape(Rectangle())
+            .onLongPressGesture(minimumDuration: 0.4) {
+                UIPasteboard.general.string = error
+                PsycheToast.showCopied(in: nil)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAction(named: Text("Copy Error")) {
+                UIPasteboard.general.string = error
+                PsycheToast.showCopied(in: nil)
+            }
             Button { vm.errorMessage = nil } label: {
-                PsycheIconView(systemName: "xmark", size: PsycheIconMetrics.badge)
-                    .foregroundStyle(ChatColors.secondaryText)
-                    // A ~14 pt glyph was the whole target. The
-                    // hit shape grows 16 pt on every side (≈ 46 x 45 pt, past
-                    // the 44 pt minimum) while layout and look stay the same.
-                    .contentShape(Rectangle().inset(by: -16))
+                PsycheIconView(.close, size: 18)
+                    .foregroundStyle(PsycheColors.textPrimary)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle().inset(by: -8))
             }
             // Otherwise announced as "xmark".
             .accessibilityLabel(Text("Dismiss error", comment: "VoiceOver label for the button that dismisses the error banner"))
         }
-        .contentShape(Rectangle())
-        .onLongPressGesture {
-            UIPasteboard.general.string = error
-            PsycheHaptics.play(.tap)
-        }
-        // The error glyph carries the status color over the shared material.
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .buttonStyle(.plain)
+        .padding(.leading, PsycheSpacing.mdPlus)
+        .padding(.trailing, PsycheSpacing.xsPlus)
+        .padding(.vertical, PsycheSpacing.smPlus)
         .modifier(PsycheFloatingGlassSurface(
-            shape: RoundedRectangle(cornerRadius: 14, style: .continuous),
-            interactive: false
+            shape: RoundedRectangle(cornerRadius: 20, style: .continuous),
+            interactive: false,
+            tint: PsycheColors.glassErrorTint,
+            opaqueFallback: PsycheColors.statusErrorBg
         ))
         .padding(.horizontal, 12)
         .padding(.top, 6)
@@ -270,6 +286,7 @@ private struct ConversationRecoveryNotice: View {
     @State private var dismissed: UUID?
     @ObservedObject private var retryLog = RetryLogStore.shared
     @State private var showRetryLog = false
+    private static let failureDetailLineLimit = 2
 
     private var retrying: Bool {
         vm.autoRetryAttempt > 0 || (vm.isProcessing && retryLog.isRetrying(key: vm.retryLogKey))
@@ -320,6 +337,7 @@ private struct ConversationRecoveryNotice: View {
 
     private var notice: some View {
         let peer = vm.currentTurnIsPeerAssignment
+        let isFailure = !retrying && issue == nil && !interrupted && failure != nil
         return HStack(spacing: PsycheSpacing.sm) {
             if retrying {
                 Button {
@@ -364,62 +382,170 @@ private struct ConversationRecoveryNotice: View {
                         .foregroundStyle(PsycheColors.statusWarningText)
                     Text("Interrupted — tap Resume to continue")
                 } else if let failure {
-                    PsycheIconView(.warning, size: 20)
-                        .foregroundStyle(PsycheColors.statusErrorText)
-                    Text(verbatim: failure)
-                        .lineLimit(3)
-                        .contextMenu {
-                            Button("Copy Error") {
-                                UIPasteboard.general.string = failure
-                                PsycheHaptics.play(.tap)
+                    let summary = RecoveryErrorSummary.parse(failure)
+                    HStack(alignment: .center, spacing: PsycheSpacing.smPlus) {
+                        PsycheIconView(.warning, size: 26)
+                            .foregroundStyle(PsycheColors.statusErrorText)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: summary.title)
+                                .font(.footnote.weight(summary.detail == nil ? .medium : .semibold))
+                                .foregroundStyle(PsycheColors.textPrimary)
+                                .lineLimit(summary.detail == nil ? 3 : 1)
+                                .lineSpacing(2)
+                            if let detail = summary.detail {
+                                Text(verbatim: detail)
+                                    .font(.caption)
+                                    .foregroundStyle(PsycheColors.textPrimary.opacity(0.8))
+                                    .lineLimit(Self.failureDetailLineLimit)
+                                    .lineSpacing(1.5)
                             }
                         }
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onLongPressGesture(minimumDuration: 0.4) {
+                        UIPasteboard.general.string = failure
+                        PsycheToast.showCopied(in: nil)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAction(named: Text("Copy Error")) {
+                        UIPasteboard.general.string = failure
+                        PsycheToast.showCopied(in: nil)
+                    }
                 } else {
                     PsycheIconView(.checkCircle, size: 20)
                     Text(peer ? AppLocalized("Ask the requesting Bot to try again.") : AppLocalized("Model ready. Retry your message."))
                 }
-                Spacer(minLength: 0)
-                if !peer {
-                    Button {
-                        if interrupted { vm.resume() } else { vm.retry() }
-                        if vm.isProcessing { PsycheHaptics.play(.tap) }
-                        vm.forceScrollToBottom.send()
-                    } label: {
-                        HStack(spacing: 4) {
-                            PsycheIconView(systemName: interrupted ? "play.fill" : "arrow.clockwise", size: 14)
-                            Text(interrupted ? AppLocalized("Resume") : AppLocalized("Retry"))
-                                .font(.footnote.weight(.semibold))
+                if !isFailure {
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: PsycheSpacing.xs) {
+                    if !peer {
+                        Button {
+                            if interrupted { vm.resume() } else { vm.retry() }
+                            if vm.isProcessing { PsycheHaptics.play(.tap) }
+                            vm.forceScrollToBottom.send()
+                        } label: {
+                            HStack(spacing: 4) {
+                                PsycheIconView(systemName: interrupted ? "play.fill" : "arrow.clockwise", size: 14)
+                                Text(interrupted ? AppLocalized("Resume") : AppLocalized("Retry"))
+                                    .font(.footnote.weight(.semibold))
+                            }
+                            .fixedSize()
+                            .foregroundStyle(Color.black)
+                            .padding(.horizontal, PsycheSpacing.md)
+                            .frame(minHeight: 34)
+                            .background(Color.yellow, in: Capsule())
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
-                        .fixedSize()
-                        .foregroundStyle(Color.black)
-                        .padding(.horizontal, PsycheSpacing.md)
-                        .frame(minHeight: 34)
-                        .background(Color.yellow, in: Capsule())
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                        .disabled(vm.isProcessing)
                     }
-                    .disabled(vm.isProcessing)
+                    Button {
+                        dismissed = vm.messages.last?.id
+                        BackgroundInterruptionTracker.shared.dismiss()
+                        if modelNotice { vm.errorMessage = nil }
+                    } label: {
+                        PsycheIconView(.close, size: 20)
+                            .frame(width: 32, height: 44)
+                            .contentShape(Rectangle().inset(by: -6))
+                    }
+                    .accessibilityLabel(Text("Dismiss error"))
                 }
-                Button {
-                    dismissed = vm.messages.last?.id
-                    BackgroundInterruptionTracker.shared.dismiss()
-                    if modelNotice { vm.errorMessage = nil }
-                } label: {
-                    PsycheIconView(.close, size: 20)
-                        .frame(width: 40, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel(Text("Dismiss error"))
             }
         }
         .accessibilityIdentifier("chat.recovery")
         .font(.footnote)
         .foregroundStyle(PsycheColors.textPrimary)
         .buttonStyle(.plain)
-        .padding(.vertical, PsycheSpacing.xs)
-        .padding(.leading, PsycheSpacing.lg)
-        .padding(.trailing, PsycheSpacing.xxs)
+        .padding(.vertical, isFailure ? PsycheSpacing.sm : PsycheSpacing.xs)
+        .padding(.leading, isFailure ? PsycheSpacing.mdPlus : PsycheSpacing.lg)
+        .padding(.trailing, PsycheSpacing.xsPlus)
         .frame(maxWidth: .infinity)
-        .modifier(ConversationNoticeGlass())
+        .modifier(ConversationNoticeGlass(
+            tint: isFailure ? PsycheColors.glassErrorTint : nil,
+            opaqueFallback: isFailure ? PsycheColors.statusErrorBg : nil
+        ))
     }
 }
+
+// BEGIN RecoveryErrorSummary
+/// Splits a raw error string (including persisted `NSError.description` dumps
+/// like `Error Domain=NSURLErrorDomain Code=-1005 "网络连接已中断。" UserInfo={...}`)
+/// into a clean headline + optional secondary detail for the recovery banner.
+/// Long-press copy always preserves the full raw error text.
+struct RecoveryErrorSummary: Equatable {
+    let title: String
+    let detail: String?
+
+    static func parse(_ raw: String) -> RecoveryErrorSummary {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return RecoveryErrorSummary(title: raw, detail: nil) }
+
+        if trimmed.hasPrefix("Error Domain=") {
+            let head: String
+            if let uiRange = trimmed.range(of: "UserInfo=") {
+                head = String(trimmed[..<uiRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                head = trimmed
+            }
+            let domain = extractToken(after: "Error Domain=", in: head)
+            let code = extractToken(after: "Code=", in: head)
+            let quoted = extractQuotedText(in: head)
+            let meta = [domain, code].compactMap { $0 }.joined(separator: " · ")
+            if let quoted, !quoted.isEmpty {
+                return RecoveryErrorSummary(title: quoted, detail: meta.isEmpty ? nil : meta)
+            }
+            if !meta.isEmpty {
+                return RecoveryErrorSummary(title: meta, detail: nil)
+            }
+        }
+
+        let lines = trimmed
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard let first = lines.first else {
+            return RecoveryErrorSummary(title: trimmed, detail: nil)
+        }
+        let restLines = lines.dropFirst()
+
+        if let sep = first.range(of: ": ") {
+            let prefix = String(first[..<sep.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let body = String(first[sep.upperBound...]).trimmingCharacters(in: .whitespaces)
+            let lowerPrefix = prefix.lowercased()
+            if !prefix.isEmpty, !body.isEmpty, prefix.count <= 36,
+               !lowerPrefix.hasPrefix("http"), !prefix.contains("://") {
+                let extra = restLines.isEmpty ? nil : restLines.joined(separator: " · ")
+                let combinedDetail = [body, extra].compactMap { $0 }.joined(separator: " · ")
+                return RecoveryErrorSummary(title: prefix, detail: combinedDetail)
+            }
+        }
+
+        if !restLines.isEmpty {
+            return RecoveryErrorSummary(title: first, detail: restLines.joined(separator: " · "))
+        }
+
+        return RecoveryErrorSummary(title: first, detail: nil)
+    }
+
+    private static func extractToken(after prefix: String, in text: String) -> String? {
+        guard let range = text.range(of: prefix) else { return nil }
+        let tail = text[range.upperBound...]
+        let token = tail.prefix { !$0.isWhitespace && $0 != "\"" && $0 != "," }
+        return token.isEmpty ? nil : String(token)
+    }
+
+    private static func extractQuotedText(in text: String) -> String? {
+        guard let open = text.firstIndex(of: "\"") else { return nil }
+        let afterOpen = text.index(after: open)
+        guard afterOpen < text.endIndex,
+              let close = text[afterOpen...].firstIndex(of: "\"") else { return nil }
+        let inside = text[afterOpen..<close].trimmingCharacters(in: .whitespacesAndNewlines)
+        return inside.isEmpty ? nil : inside
+    }
+}
+// END RecoveryErrorSummary

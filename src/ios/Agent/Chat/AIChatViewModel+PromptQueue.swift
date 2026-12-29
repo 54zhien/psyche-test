@@ -348,7 +348,7 @@ extension AIChatViewModel {
                 if self.turnWasStopped {   // [T-stop-queued-cancel-error]
                     self.finishStoppedTurn()
                 } else {
-                    let displayDesc = Self.friendlyErrorMessage((error as? LocalizedError)?.errorDescription ?? rawDesc)
+                    let displayDesc = Self.friendlyErrorMessage(Self.readableErrorDescription(error))
                     // [T-stream-empty-banner-trace] Diagnostic: log the
                     // messages-tail state when an agent-loop error
                     // surfaces so we can tell whether the placeholder

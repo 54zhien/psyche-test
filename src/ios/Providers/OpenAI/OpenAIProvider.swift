@@ -673,7 +673,12 @@ final class OpenAIProvider: LLMProvider {
 
         if !(200..<300).contains(statusCode) {
             var body = ""
-            for try await line in byteStream.lines { body += line }
+            do {
+                for try await line in byteStream.lines { body += line }
+            } catch {
+                session.finishTasksAndInvalidate()
+                throw error
+            }
             session.finishTasksAndInvalidate()
             throw mapHTTPError(statusCode: statusCode, body: body)
         }
@@ -1068,7 +1073,12 @@ final class OpenAIProvider: LLMProvider {
 
         if !(200..<300).contains(statusCode) {
             var body = ""
-            for try await line in byteStream.lines { body += line }
+            do {
+                for try await line in byteStream.lines { body += line }
+            } catch {
+                session.finishTasksAndInvalidate()
+                throw error
+            }
             session.finishTasksAndInvalidate()
             throw mapHTTPError(statusCode: statusCode, body: body)
         }

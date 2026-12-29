@@ -390,6 +390,22 @@ extension AIChatViewModel {
         return resized.jpegData(compressionQuality: quality)
     }
 
+    /// Produce a human-readable error message without leaking raw `NSError`
+    /// `Error Domain=... UserInfo={...}` dumps into user-facing chat banners.
+    nonisolated static func readableErrorDescription(_ error: Error) -> String {
+        if let desc = (error as? LocalizedError)?.errorDescription, !desc.isEmpty {
+            return desc
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain || nsError.userInfo[NSLocalizedDescriptionKey] != nil {
+            let localized = nsError.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !localized.isEmpty {
+                return localized
+            }
+        }
+        return String(describing: error)
+    }
+
     /// Rewrite known provider error messages into friendlier guidance. The
     /// raw Anthropic 413 text is `"Downloaded image content cannot exceed
     /// 30MB"` — we keep the agent-visible record (`raw`) for diagnosis but

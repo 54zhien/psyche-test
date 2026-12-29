@@ -3,13 +3,19 @@ import SwiftUI
 /// A recovery notice owns its background suggestion, giving a single
 /// surface with independent recovery and settings actions.
 struct ConversationNoticeGlass: ViewModifier {
+    var tint: Color? = nil
+    var opaqueFallback: Color? = nil
+
     func body(content: Content) -> some View {
         VStack(spacing: 0) {
             content
             BackgroundInterruptionBanner(embedded: true)
         }
         .modifier(PsycheFloatingGlassSurface(
-            shape: RoundedRectangle(cornerRadius: 26, style: .continuous), interactive: false
+            shape: RoundedRectangle(cornerRadius: 26, style: .continuous),
+            interactive: false,
+            tint: tint,
+            opaqueFallback: opaqueFallback
         ))
     }
 }
