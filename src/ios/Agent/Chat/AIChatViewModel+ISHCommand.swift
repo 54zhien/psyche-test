@@ -190,9 +190,14 @@ extension AIChatViewModel {
         var output = Self.sanitizeTerminalOutput(result.output)
 
         // Apply truncation — keep head + tail so the model sees both the beginning and end
-        if output.count > Self.kMaxToolResultChars {
-            let totalChars = output.count
-            let totalLines = output.components(separatedBy: "\n").count
+        let totalChars = output.count
+        if totalChars > Self.kMaxToolResultChars {
+            // Count after ANSI stripping (an OSC can span lines). Leave CRLF
+            // boundaries to Foundation, as in the original split.
+            let totalLines = output.withUTF8 { bytes -> Int? in
+                guard !bytes.contains(0x0D) else { return nil }
+                return bytes.reduce(1) { $0 + ($1 == 0x0A ? 1 : 0) }
+            } ?? output.components(separatedBy: "\n").count
             let halfLen = Self.kMaxToolResultChars / 2
             let head = String(output.prefix(halfLen))
             let tail = String(output.suffix(halfLen))
@@ -225,34 +230,9 @@ extension AIChatViewModel {
     /// as plain text; stripping them produces clean output the model can reason about.
     static func sanitizeTerminalOutput(_ raw: String) -> String {
         // ── Pass 1: carriage-return folding ──────────────────────────────────────
-        let crFolded: String
-        if !raw.contains("\r") {
-            crFolded = raw
-        } else {
-            var lines: [String] = []
-            for chunk in raw.components(separatedBy: "\n") {
-                if !chunk.contains("\r") {
-                    lines.append(chunk)
-                } else {
-                    // Split on \r; the last non-empty segment is what the terminal shows.
-                    let segments = chunk.components(separatedBy: "\r")
-                    let final = segments.last(where: { !$0.isEmpty }) ?? segments.last ?? ""
-                    lines.append(final)
-                }
-            }
-            // Collapse consecutive blank lines left by folding.
-            var collapsed: [String] = []
-            var blankRun = 0
-            for line in lines {
-                if line.isEmpty {
-                    blankRun += 1
-                    if blankRun <= 1 { collapsed.append(line) }
-                } else {
-                    blankRun = 0
-                    collapsed.append(line)
-                }
-            }
-            crFolded = collapsed.joined(separator: "\n")
+        var crFolded = raw
+        if crFolded.withUTF8({ $0.contains(0x0D) }) {
+            crFolded = crFolded.withUTF8(Self.foldCarriageReturns) ?? Self.foldWithFoundation(raw)
         }
 
         // ── Pass 2: ANSI / VT escape sequence stripping ──────────────────────────
@@ -260,12 +240,55 @@ extension AIChatViewModel {
         //   CSI sequences  \033[ … <final byte 0x40-0x7E>  (colours, cursor movement, erase)
         //   OSC sequences  \033] … \007  or  \033] … \033\\  (window title, hyperlinks)
         //   Single-char Fe  \033[A-Z@\[\\\]^_]  (e.g. \033M reverse index)
-        //   Literal ESC     \033  (bare, not followed by anything matched above)
-        guard crFolded.contains("\u{1B}") else { return crFolded }
+        //   Doubled ESC     \033\033  (a lone trailing ESC is preserved)
+        guard crFolded.withUTF8({ $0.contains(0x1B) }) else { return crFolded }
 
         guard let regex = Self.ansiEscapeRegex else { return crFolded }
         let range = NSRange(crFolded.startIndex..., in: crFolded)
         return regex.stringByReplacingMatches(in: crFolded, range: range, withTemplate: "")
+    }
+
+    // CR and LF cannot occur inside a multibyte scalar. Copy the last
+    // non-empty segment of each line instead of materializing every update.
+    private static func foldCarriageReturns(_ bytes: UnsafeBufferPointer<UInt8>) -> String? {
+        var folded: [UInt8] = []
+        var previousBlank: Bool?  // nil before the first line
+        var start = 0
+        // Treat EOF as a delimiter so a trailing LF produces an empty line.
+        for newline in 0...bytes.count where newline == bytes.count || bytes[newline] == 0x0A {
+            var end = newline
+            // Foundation can treat CRLF as a single character.
+            if newline < bytes.count, end > start, bytes[end - 1] == 0x0D { return nil }
+            while end > start && bytes[end - 1] == 0x0D { end -= 1 }
+            if let cr = bytes[start..<end].lastIndex(of: 0x0D) {
+                // A combining mark after CR can make contains("\r") false.
+                if bytes[cr + 1] >= 0x80 {
+                    let chunk = String(decoding: bytes[start..<newline], as: UTF8.self)
+                    guard chunk.contains("\r") else { return nil }
+                }
+                start = cr + 1
+            }
+            if start < end || previousBlank != true {
+                if previousBlank != nil { folded.append(0x0A) }
+                folded.append(contentsOf: bytes[start..<end])
+            }
+            previousBlank = start == end
+            start = newline + 1
+        }
+        return String(decoding: folded, as: UTF8.self)
+    }
+
+    private static func foldWithFoundation(_ raw: String) -> String {
+        guard raw.contains("\r") else { return raw }
+        var lines: [String] = []
+        for chunk in raw.components(separatedBy: "\n") {
+            var line = chunk
+            if chunk.contains("\r") {
+                line = chunk.components(separatedBy: "\r").last(where: { !$0.isEmpty }) ?? ""
+            }
+            if !line.isEmpty || lines.last != "" { lines.append(line) }
+        }
+        return lines.joined(separator: "\n")
     }
 
     private static let ansiEscapeRegex: NSRegularExpression? = {
