@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Run the real host metadata writer against a temporary fakefs database.
+# Add --bench to measure registration and shell snapshots after the checks.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 tmp="$(mktemp -d -t FakeFSMetadata.XXXXXXXX)"
@@ -15,4 +16,4 @@ if [[ "$(uname -s)" == Linux ]]; then
 fi
 swiftc -O -swift-version 5 "${flags[@]}" src/ios/iSH/ISHHostFileTree.swift src/ios/iSH/FakeFSMetadata.swift \
     scripts/ios-unit-tests/FakeFSMetadataRegression.swift -o "$tmp/check"
-"$tmp/check"
+"$tmp/check" "$@"

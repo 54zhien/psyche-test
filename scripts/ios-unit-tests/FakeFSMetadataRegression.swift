@@ -3,6 +3,58 @@ import SQLite3
 
 @main
 enum FakeFSMetadataRegression {
+    // An optional performance probe, with no machine-dependent pass threshold.
+    // Use the same temporary WAL database as the regression checks.
+    private static func benchmark(_ meta: FakeFSMetadata, root: URL) throws {
+        func measure(_ name: String, _ run: (Int) throws -> Void) rethrows {
+            var samples: [Double] = []
+            for i in 0...7 {
+                let start = DispatchTime.now().uptimeNanoseconds
+                try run(i)
+                if i > 0 {
+                    samples.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6)
+                }
+            }
+            let median = samples.sorted()[samples.count / 2]
+            print(name, "median_ms", String(format: "%.3f", median), "samples_ms",
+                  samples.map { String(format: "%.3f", $0) }.joined(separator: " "))
+        }
+
+        func register(_ prefix: String, inserted: Int) throws {
+            var batch = FakeFSMetadata.Batch()
+            for i in 0..<300 {
+                batch.add("/\(prefix)/widgets/lib/\(i % 12)/sub/file_\(i)", isDirectory: false,
+                          mode: 0o100444, includingParents: true)
+            }
+            let result = try meta.register(batch, updatingModes: true)
+            precondition(result.checked == 327 && result.inserted == inserted && result.updated == 0)
+        }
+        try measure("fakefs.new-300") { i in try register("bench-\(i)", inserted: 327) }
+        try measure("fakefs.existing-300") { _ in try register("bench-0", inserted: 0) }
+
+        let fm = FileManager.default
+        let mount = root.appendingPathComponent("snapshot")
+        for dir in 0..<16 {
+            let folder = mount.appendingPathComponent("workspace/工作\(dir)")
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            for i in 0..<128 { try Data().write(to: folder.appendingPathComponent("file \(i).txt")) }
+        }
+        let path = mount.appendingPathComponent("workspace/工作0/file 0.txt")
+        let when = Date(timeIntervalSince1970: 1_700_000_000)
+        try fm.setAttributes([.modificationDate: when], ofItemAtPath: path.path)
+        try measure("shell.before-after-2048") { i in
+            let before = try ISHShellFileSnapshot(at: mount, linuxPrefix: "/var/psyche")
+            let new = mount.appendingPathComponent("workspace/new \(i).txt")
+            try Data([UInt8(i)]).write(to: new)
+            try Data([UInt8(i)]).write(to: path, options: .atomic)
+            try fm.setAttributes([.modificationDate: when], ofItemAtPath: path.path)
+            try fm.createSymbolicLink(at: mount.appendingPathComponent("workspace/link\(i)"),
+                                      withDestinationURL: root.appendingPathComponent("meta.db"))
+            let changed = try before.changedPaths()
+            precondition(changed == ["/var/psyche/workspace/new \(i).txt", "/var/psyche/workspace/工作0/file 0.txt"])
+        }
+    }
+
     static func main() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("fakefs-\(UUID().uuidString)")
@@ -154,5 +206,8 @@ enum FakeFSMetadataRegression {
             fatalError("Cancelled scan returned a partial file list")
         } catch is CancellationError {}
         print("PASS shell snapshots, same-time replacements, hidden files, symlink targets and cancellation")
+        if CommandLine.arguments.dropFirst().contains("--bench") {
+            try benchmark(meta, root: root)
+        }
     }
 }
