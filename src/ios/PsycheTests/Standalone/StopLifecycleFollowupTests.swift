@@ -97,12 +97,18 @@ print("\nsource")
 let vm = chatViewModelSource()
 let pp = source("Agent/Chat/AIChatViewModel+ProgrammaticPrompt.swift")
 check("M1: guard records a skipped drain", vm.contains("self.drainRequestedWhileBusy = true\n            return"))
-check("M1: releasing the guard re-offers it",
-      vm.contains("if self.drainRequestedWhileBusy {\n                self.drainRequestedWhileBusy = false\n                if !self.promptQueue.isEmpty {\n                    self.startDrainIfIdle(reason: \"drain-handover\")"))
+let code = vm.split(separator: "\n").map {
+    String($0.prefix(upTo: $0.range(of: "//")?.lowerBound ?? $0.endIndex))
+}.joined(separator: "\n").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+check("M1: releasing the guard re-offers conversation inputs and queued prompts",
+      code.contains("self.isDrainingQueue = false if self.drainRequestedWhileBusy { self.drainRequestedWhileBusy = false if self.conversationInputs.hasNewInput || !self.promptQueue.isEmpty { self.startDrainIfIdle(reason: \"drain-handover\")"))
 check("M6: settlePendingStop cleans only when a Stop is pending",
       vm.contains("func settlePendingStop(before site: String) {\n        guard userDidCancel else { return }"))
 for fn in ["send", "retry", "resume", "resumeUnansweredUserTurn", "retryFromMessage", "deleteFromMessage", "retryFromToolBlock"] {
-    check("M6: \(fn)() settles first", vm.contains("settlePendingStop(before: \"\(fn)\")  // [T-stop-cleanup-before-new-turn]"))
+    let declaration = code.range(of: "func \(fn)(")
+    let body = declaration.flatMap { code[$0.upperBound...].firstIndex(of: "{") }
+    check("M6: \(fn)() settles first",
+          body.map { code[$0...].hasPrefix("{ settlePendingStop(before: \"\(fn)\")") } ?? false)
 }
 check("M6: startDrainIfIdle settles before resetting the flag",
       vm.contains("self.settlePendingStop(before: \"startDrainIfIdle\")\n            self.userDidCancel = false"))

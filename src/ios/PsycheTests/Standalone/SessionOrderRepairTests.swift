@@ -20,7 +20,7 @@
 // statements, no actor); section 5 checks the production files still wire the
 // rules in.
 //
-// Run: swift SessionOrderRepairTests.swift   (macOS; uses the system SQLite)
+// Run: swift SessionOrderRepairTests.swift   (macOS or Linux with SQLite)
 
 import Foundation
 
@@ -311,7 +311,19 @@ func sh(_ args: [String]) -> (Int32, String) {
     return (p.terminationStatus, String(data: data, encoding: .utf8) ?? "")
 }
 let bin = tmp.appendingPathComponent("harness").path
-let (rc, out) = sh(["xcrun", "swiftc", "-O", "-o", bin,
+#if os(Linux)
+let systemHeader = "/usr/include/sqlite3.h"
+let sdkHeader = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+    ".config/xtool/components/xcode/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/usr/include/sqlite3.h"
+).path
+let header = FileManager.default.fileExists(atPath: systemHeader) ? systemHeader : sdkHeader
+try "module SQLite3 [system] { header \"\(header)\" export * }\n".write(
+    to: tmp.appendingPathComponent("module.modulemap"), atomically: true, encoding: .utf8)
+let compiler = ["swiftc", "-I", tmp.path, "-Xlinker", "-l:libsqlite3.so.0"]
+#else
+let compiler = ["xcrun", "swiftc"]
+#endif
+let (rc, out) = sh(compiler + ["-O", "-o", bin,
                     tmp.appendingPathComponent("Rules.swift").path, tmp.appendingPathComponent("main.swift").path])
 guard rc == 0 else { print("❌ harness did not compile:\n\(out)"); exit(1) }
 let resultsPath = tmp.appendingPathComponent("r.json").path
@@ -377,7 +389,7 @@ check("repairSessionIfNeeded heals a stale preview first",
       maintenance.contains("if storedPreviewIsStale(sessionId: sessionId) {"))
 check("updateStoredPreview uses the shared SQL and binds the 5th parameter",
       preview.contains("SessionOrderRules.storedPreviewUpdateSQL(comparison: comparison)")
-      && preview.contains("sqlite3_bind_text(stmt, 5, (sessionId as NSString).utf8String, -1, nil)"))
+      && preview.contains("bindText(stmt, index: 5, value: sessionId)"))
 check("persistAgentMessage caps the count baseline at the post-prune count",
       persistence.contains("lastKnownDbCount = min(lastKnownDbCount + 1, stats.count)"))
 check("loadSession sets the order-hash baseline from the rows it loaded",

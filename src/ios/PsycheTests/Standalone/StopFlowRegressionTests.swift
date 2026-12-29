@@ -123,11 +123,17 @@ do {
 final class DrainVM {
     var userDidCancel = true, canResume = true, isProcessing = false
     var drained = 0, cleanups = 0
-    func resumeQueueAfterCancel(settleMs: UInt64) -> Task<Void, Never> {
-        Task { @MainActor in
+    var generation = 1
+    var hasStoppedRow = true
+    func stopAndResumeQueue(settleMs: UInt64) -> Task<Void, Never> {
+        userDidCancel = true
+        // Stop owns the row. A second Stop cannot clean it up again.
+        if hasStoppedRow { cleanups += 1; hasStoppedRow = false }
+        userDidCancel = false
+        let scheduledGeneration = generation
+        return Task { @MainActor in
             try? await Task.sleep(nanoseconds: settleMs * 1_000_000)
-            guard !Task.isCancelled else { return }
-            self.cleanups += 1
+            guard !Task.isCancelled, !self.isProcessing, self.generation == scheduledGeneration else { return }
             self.userDidCancel = false
             self.canResume = false
             self.isProcessing = true
@@ -139,7 +145,7 @@ final class DrainVM {
 print("\n══ [4] single Stop with a queued prompt ══")
 do {
     let vm = await DrainVM()
-    _ = await vm.resumeQueueAfterCancel(settleMs: 20).value
+    _ = await vm.stopAndResumeQueue(settleMs: 20).value
     check("queued prompt is drained once", await vm.drained == 1)
     check("cleanup ran once, flag reset, Resume banner cleared, turn running",
           await vm.cleanups == 1 && !vm.userDidCancel && !vm.canResume && vm.isProcessing)
@@ -148,12 +154,20 @@ do {
 print("\n══ [5] second Stop inside the settle wait ══")
 do {
     let vm = await DrainVM()
-    let d1 = await vm.resumeQueueAfterCancel(settleMs: 50)
-    d1.cancel()                                             // Stop #2 cancels d1 …
-    let d2 = await vm.resumeQueueAfterCancel(settleMs: 50)  // … and spawns its own drain
+    let d1 = await vm.stopAndResumeQueue(settleMs: 50)
+    d1.cancel()
+    let d2 = await vm.stopAndResumeQueue(settleMs: 50)
     _ = await d1.value; _ = await d2.value
     check("queued prompt drained exactly once", await vm.drained == 1)
     check("cleanup ran exactly once", await vm.cleanups == 1)
+}
+
+do {
+    let vm = await DrainVM()
+    let drain = await vm.stopAndResumeQueue(settleMs: 20)
+    vm.generation += 1
+    _ = await drain.value
+    check("a newer turn supersedes the queued drain", vm.drained == 0 && !vm.isProcessing)
 }
 
 // MARK: - finishStoppedTurn decision per cancel source
@@ -192,13 +206,34 @@ print("\n══ [8] source: normal paths intact ══")
 let vm = chatViewModelSource()
 let fb = source("Agent/Chat/AIChatViewModel+Fallback.swift")
 
-check("cancel() still sets the flag before cancelling the task",
-      vm.contains("userDidCancel = true\n        currentTask?.cancel()\n        currentTask = nil\n        dropPresetsOfStoppedTurn()  // [T-preset-cleared-on-stop]\n        autoRetryAttempt = 0"))
-check("cancel() still restarts the drain when prompts are queued",
-      vm.contains("if !promptQueue.isEmpty && !isCompacting {") && vm.contains("resumeQueueAfterCancel()\n        }"))
-check("drain still: cleanup → flag reset → canResume=false → isProcessing=true → drain",
-      vm.contains("self.handleUserCancelledCleanup()\n            self.userDidCancel = false")
-      && vm.contains("self.canResume = false\n            self.isProcessing = true\n            self.beginBackgroundProcessing()\n            logger.info(\"📨[DRAIN] Resuming queue in new task"))
+func methodBody(_ signature: String, in text: String) -> String {
+    guard let start = text.range(of: signature),
+          let end = text[start.upperBound...].range(of: "\n    }") else { return "" }
+    return text[start.upperBound..<end.lowerBound].split(separator: "\n").map {
+        String($0.prefix(upTo: $0.range(of: "//")?.lowerBound ?? $0.endIndex))
+    }.joined(separator: "\n")
+}
+func ordered(_ text: String, _ steps: [String]) -> Bool {
+    var tail = text[...]
+    for step in steps {
+        guard let match = tail.range(of: step) else { return false }
+        tail = tail[match.upperBound...]
+    }
+    return true
+}
+let cancel = methodBody("func cancel(resumeQueued:", in: vm)
+let drain = methodBody("func resumeQueueAfterCancel()", in: vm)
+check("Stop marks the turn and stops new inputs before cancelling the task",
+      ordered(cancel, ["userDidCancel = true", "conversationInputs.stop()", "currentTask?.cancel()",
+                       "currentTask = nil", "dropPresetsOfStoppedTurn()", "autoRetryAttempt = 0", "autoRetryCountdown = 0"]))
+check("Stop finishes its row before handing queued work to the drain",
+      ordered(cancel, ["handleUserCancelledCleanup()", "if resumeQueued && !promptQueue.isEmpty && !isCompacting",
+                       "resumeQueueAfterCancel()"]))
+check("only the current drain starts a new turn, without cleaning up a second time",
+      !drain.contains("handleUserCancelledCleanup()") && ordered(drain, [
+          "let scheduledGeneration = activeTurnGeneration", "guard !Task.isCancelled", "!self.isProcessing",
+          "self.activeTurnGeneration == scheduledGeneration", "self.userDidCancel = false", "self.canResume = false",
+          "self.isProcessing = true", "self.beginBackgroundProcessing()", "await self.drainQueuedPrompts()"]))
 check("model switch still marks the cancel as user-initiated",
       vm.contains("userDidCancel = true\n            currentTask?.cancel()"))
 check("iteration commit still advances the rollback mark",

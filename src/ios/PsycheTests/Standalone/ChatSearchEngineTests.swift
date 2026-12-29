@@ -34,11 +34,14 @@ let engine = source("Agent/MessageList/CollectionViewMessageListV3/Search/ChatSe
 let mdText = source("Agent/MessageList/CollectionViewMessageListV3/Search/ChatSearchMarkdownText.swift")
 let parser = source("Agent/Markdown/PsycheMarkdownParser.swift")
 guard !engine.isEmpty, !mdText.isEmpty,
-      let typesEnd = parser.range(of: "// MARK: - MarkdownContent") else {
+      let typesStart = parser.range(of: "enum BlockNode:"),
+      let typesEnd = parser.range(of: "// MARK: - MarkdownContent"),
+      typesStart.lowerBound < typesEnd.lowerBound else {
     print("❌ sources not found"); exit(1)
 }
-let nodeTypes = String(parser[..<typesEnd.lowerBound])
-    .components(separatedBy: "\n").filter { !$0.hasPrefix("import cmark") }.joined(separator: "\n")
+// The parser also registers the cmark extensions at file scope. Extract
+// just the value types consumed by the text projection.
+let nodeTypes = "import Foundation\n" + parser[typesStart.lowerBound..<typesEnd.lowerBound]
 
 let tests = #"""
 import Foundation
@@ -169,8 +172,10 @@ let files = ["engine", "mdtext", "nodes", "main"].map { tmp.appendingPathCompone
 let (cc, ccOut) = run("/usr/bin/env", ["swiftc"] + files + ["-o", bin.path])
 check("pure files compile standalone", cc == 0)
 if cc != 0 { print(ccOut); exit(1) }
-let (_, out) = run(bin.path, [])
-for line in out.split(separator: "\n") where line.hasPrefix("RESULT") {
+let (rc, out) = run(bin.path, [])
+let results = out.split(separator: "\n").filter { $0.hasPrefix("RESULT") }
+guard rc == 0, !results.isEmpty else { print("❌ search harness failed\n\(out)"); exit(1) }
+for line in results {
     let pass = line.hasPrefix("RESULT pass")
     check(String(line.dropFirst(12)), pass)
 }
