@@ -189,43 +189,57 @@ enum BotRecallTool {
     // MARK: - Search
 
     static func matches(records: [BotRecallRecord], words query: String, limit: Int = maxMatches) -> [BotRecallMatch] {
-        let tokens = BotRecallTool.tokens(in: query)
-        guard !tokens.isEmpty else { return [] }
-        let cap = max(0, limit)
-        guard cap > 0 else { return [] }
-
-        var results: [BotRecallMatch] = []
-        for record in records.reversed() {
-            let displayName = record.toolName.isEmpty ? "a tool" : record.toolName
-            let haystack = "\(displayName)\n\(record.arguments)\n\(record.text)".lowercased()
-            guard tokens.allSatisfy({ haystack.contains($0) }) else { continue }
-
-            var score = 0
-            for token in tokens {
-                score += max(0, haystack.components(separatedBy: token).count - 1)
-            }
-            let snippetSource = record.text.isEmpty ? record.arguments : record.text
-            let snippet = makeSnippet(in: snippetSource, tokens: tokens)
-            results.append(
-                BotRecallMatch(
-                    callId: record.callId,
-                    toolName: record.toolName,
-                    score: score,
-                    snippet: snippet,
-                    text: record.text,
-                    messageIndex: record.messageIndex
-                )
-            )
-            if results.count >= cap { break }
+        let terms = tokens(in: query)
+        return ranked(records, terms: terms, limit: limit).map { hit in
+            let record = hit.record
+            let source = record.text.isEmpty ? record.arguments : record.text
+            return BotRecallMatch(callId: record.callId, toolName: record.toolName, score: hit.score,
+                                  snippet: makeSnippet(in: source, tokens: terms), text: record.text,
+                                  messageIndex: record.messageIndex)
         }
-        // Ties keep the newest-first discovery order; only strictly higher
-        // scores move ahead.
-        return results.enumerated().sorted { lhs, rhs in
-            if lhs.element.score != rhs.element.score {
-                return lhs.element.score > rhs.element.score
+    }
+
+    private struct Hit {
+        let record: BotRecallRecord
+        let score: Int
+    }
+
+    /// Search only until the newest eligible results fill the window. Ranking
+    /// reorders that window, never pulls an older result ahead of a newer one.
+    private static func ranked(_ records: [BotRecallRecord], terms: [String], limit: Int) -> [Hit] {
+        guard !terms.isEmpty, limit > 0 else { return [] }
+        // A token cannot span the newline between fields. File names, paths
+        // and diagnostics often have an ASCII separator or digit absent from
+        // the entire log. These bytes are invariant under Unicode lowercasing.
+        let probe = terms.lazy.compactMap { term -> (String, UInt8)? in
+            guard let byte = term.utf8.first(where: { byte in
+                switch byte {
+                case 45...58, 64, 95: return true // - . / 0...9 : @ _
+                default: return false
+                }
+            }) else { return nil }
+            return (term, byte)
+        }.first
+        var results: [Hit] = []
+        for record in records.reversed() {
+            let displayName = displayName(for: record.toolName)
+            if let (term, byte) = probe, record.text.utf8.count > 1024,
+               !record.text.utf8.contains(byte),
+               !displayName.lowercased().contains(term),
+               !record.arguments.lowercased().contains(term) {
+                continue
             }
-            return lhs.offset < rhs.offset
-        }.map(\.element)
+            let haystack = "\(displayName)\n\(record.arguments)\n\(record.text)".lowercased()
+            guard terms.allSatisfy({ haystack.contains($0) }) else { continue }
+
+            // Swift String ranges count non-overlapping graphemes, as the
+            // original split did, without building all the intervening strings.
+            let score = terms.reduce(0) { $0 + haystack.ranges(of: $1).count }
+            results.append(Hit(record: record, score: score))
+            if results.count >= limit { break }
+        }
+        // Swift's stable sort keeps the newest-first order for ties.
+        return results.sorted { $0.score > $1.score }
     }
 
     private static func makeSnippet(in text: String, tokens: [String], radius: Int = 120) -> String {
@@ -277,43 +291,53 @@ enum BotRecallTool {
         return prefix + cutSuffix
     }
 
-    /// Full earlier result for one call_id, or an error sentence naming the id.
-    static func recall(messages: [BotRecallMessage], callId: String) -> String {
-        let query = callId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return emptyQueryMessage }
-        let records = records(from: messages)
-        guard let record = records.first(where: { $0.callId == query }) else {
-            return "No earlier result in this conversation has call_id \"\(query)\"."
+    /// Share the UTF-16 budget across headers, separators and results. Never
+    /// join multi-megabyte strings just to cut off everything past the limit.
+    private static func render(_ records: [BotRecallRecord]) -> String {
+        var units: [UInt16] = []
+        for (index, record) in records.enumerated() {
+            let fields = [index == 0 ? "Result of " : "\n\nResult of ",
+                          displayName(for: record.toolName), " (call_id \"", record.callId, "\"):\n",
+                          record.text]
+            for field in fields {
+                units.append(contentsOf: field.utf16.prefix(maxCharacters + 1 - units.count))
+                if units.count > maxCharacters {
+                    return String(decoding: units.prefix(maxCharacters), as: UTF16.self) + cutSuffix
+                }
+            }
         }
-        return cut(format(record))
+        return String(decoding: units, as: UTF16.self)
     }
 
-    /// Up to three matching earlier results, newest first, joined and cut at
-    /// 20,000 characters.
+    /// Already paired tool results from the live conversation skip the
+    /// intermediate message stream and never need a second call-id lookup.
+    static func recall(records: [BotRecallRecord], callId: String?, words: String?) -> String {
+        if let id = callId?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
+            guard let record = records.first(where: { $0.callId == id }) else {
+                return "No earlier result in this conversation has call_id \"\(id)\"."
+            }
+            return render([record])
+        }
+        let terms = tokens(in: words ?? "")
+        guard !terms.isEmpty else { return emptyQueryMessage }
+        let hits = ranked(records, terms: terms, limit: maxMatches)
+        guard !hits.isEmpty else {
+            return "No earlier result in this conversation contains all of: \(terms.joined(separator: " "))."
+        }
+        return render(hits.map(\.record))
+    }
+
+    static func recall(messages: [BotRecallMessage], callId: String) -> String {
+        recall(records: records(from: messages), callId: callId, words: nil)
+    }
+
     static func recall(messages: [BotRecallMessage], words: String) -> String {
-        let tokens = BotRecallTool.tokens(in: words)
-        guard !tokens.isEmpty else { return emptyQueryMessage }
-        let records = records(from: messages)
-        let matches = self.matches(records: records, words: words, limit: maxMatches)
-        guard !matches.isEmpty else {
-            return "No earlier result in this conversation contains all of: \(tokens.joined(separator: " "))."
-        }
-        let blocks = matches.map { match in
-            format(callId: match.callId, toolName: match.toolName, text: match.text)
-        }
-        return cut(blocks.joined(separator: "\n\n"))
+        recall(records: records(from: messages), callId: nil, words: words)
     }
 
     static func recall(messages: [BotRecallMessage], arguments: [String: Any]) -> String {
-        if let callId = arguments["call_id"] as? String,
-           !callId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return recall(messages: messages, callId: callId)
-        }
-        if let words = arguments["words"] as? String,
-           !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return recall(messages: messages, words: words)
-        }
-        return emptyQueryMessage
+        recall(records: records(from: messages), callId: arguments["call_id"] as? String,
+               words: arguments["words"] as? String)
     }
 
     static func recall(messages: [BotRecallMessage], argumentsJSON: String) -> String {

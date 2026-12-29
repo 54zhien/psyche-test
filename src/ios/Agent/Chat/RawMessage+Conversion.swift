@@ -313,6 +313,7 @@ extension RawMessage {
                 // was persisted) and are marked .cancelled.
                 let block = AssistantBlock(kind: kind, content: content, toolStatus: .running,
                                            toolUseId: tu.toolUseId, transcriptDate: createdAt)
+                block.originalToolName = tu.name
                 block.toolSummary = tu.description
                 block.toolInputArgs = tu.input
                 // Restore browserURL: use arg URL or inherit from last browser block

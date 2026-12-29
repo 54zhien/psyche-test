@@ -690,6 +690,7 @@ extension AIChatViewModel {
                         logger.info("[ToolUseId] APPEND tuId=\(tuId) name=\(name) rawIdWasDedupedFrom=\(rawTuId == tuId ? "n/a" : rawTuId) totalBlocksAfter=\(messages[msgIdx].blocks.count + 1)")
                         #endif
                         let toolBlock = AssistantBlock(kind: blockKind, content: "", toolStatus: .streaming(bytes: 0), toolUseId: tuId)
+                        toolBlock.originalToolName = name
                         toolBlock.toolStartTime = Date()
                         messages[msgIdx].blocks.append(toolBlock)
                         #if DEBUG

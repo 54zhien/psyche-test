@@ -169,8 +169,14 @@ extension AIChatViewModel {
             return (result.output, result.success)
 
         case BotRecallTool.name:
-            let messages = recallMessages()
-            let output = BotRecallTool.recall(messages: messages, arguments: args)
+            let callId = args["call_id"] as? String
+            let words = args["words"] as? String
+            let records = Self.recallRecords(from: messages)
+            // Only immutable values leave the main actor. Avoid searching,
+            // scoring and formatting long logs on the UI thread.
+            let output = await Task.detached(priority: .userInitiated) {
+                BotRecallTool.recall(records: records, callId: callId, words: words)
+            }.value
             return (output, true)
 
         case Self.roomActivityToolName:
@@ -186,45 +192,26 @@ extension AIChatViewModel {
 
     // MARK: - Recall projection
 
-    private func recallMessages() -> [BotRecallMessage] {
-        var result: [BotRecallMessage] = []
-        result.reserveCapacity(messages.count * 2)
-        for message in messages {
-            switch message.role {
-            case .user:
-                result.append(.user(message.content))
-            case .assistant:
-                var calls: [BotRecallToolCall] = []
-                var toolMessages: [BotRecallMessage] = []
-                var text = ""
-                for block in message.blocks {
-                    if block.kind == .text {
-                        text += block.content
-                        continue
-                    }
-                    if block.kind == .thinking { continue }
-                    let callId = block.toolUseId ?? ""
-                    let toolName = Self.recallToolName(for: block.kind)
-                    if !callId.isEmpty {
-                        calls.append(BotRecallToolCall(
-                            id: callId,
-                            name: toolName,
-                            arguments: block.toolInputArgs ?? ""
-                        ))
-                        toolMessages.append(.tool(
-                            callId: callId,
-                            name: toolName,
-                            content: block.content
-                        ))
-                    }
+    /// The UI has already paired a tool call with its result. Reading both
+    /// from one block also keeps reused ids in separate turns independent.
+    static func recallRecords(from messages: [ChatMessage]) -> [BotRecallRecord] {
+        var records: [BotRecallRecord] = []
+        for (index, message) in messages.enumerated() where message.role == .assistant {
+            for block in message.blocks {
+                guard let id = block.toolUseId, !id.isEmpty,
+                      block.kind != .text, block.kind != .thinking else { continue }
+                switch block.toolStatus {
+                case .streaming, .running: continue
+                case .success, .failed, .cancelled, nil: break
                 }
-                result.append(.assistant(content: text, toolCalls: calls))
-                result.append(contentsOf: toolMessages)
-            case .compactDivider, .systemInfo:
-                continue
+                let name = block.originalToolName ?? recallToolName(for: block.kind)
+                guard name != BotRecallTool.name else { continue }
+                records.append(BotRecallRecord(callId: id, toolName: name,
+                                               arguments: block.toolInputArgs ?? "",
+                                               text: block.content, messageIndex: index))
             }
         }
-        return result
+        return records
     }
 
     private static func recallToolName(for kind: AssistantBlockKind) -> String {

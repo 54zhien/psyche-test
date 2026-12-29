@@ -6,6 +6,7 @@ deps/lame-3.100/configure text eol=lf
 
 # These files were imported with CRLF. Keep checking for spaces before the CR.
 .github/workflows/ios-build.yml whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+src/ios/Agent/Bots/AIChatViewModel+BotExtraTools.swift whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 src/ios/Agent/Chat/AIChatViewModel+ConcurrentTools.swift whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 src/ios/Agent/Chat/AIChatViewModel.swift whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 src/ios/Debug/DebugJSONRPC+FileSystemAndShell.swift whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

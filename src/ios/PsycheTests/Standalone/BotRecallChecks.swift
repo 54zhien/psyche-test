@@ -59,6 +59,7 @@ enum BotRecallChecks {
         checkSearch()
         checkLimits()
         checkSearchHelper()
+        checkRecordsAndLargeResults()
         checkHandler()
 
         if failures > 0 {
@@ -272,6 +273,34 @@ enum BotRecallChecks {
             limit: 3
         )
         expect(ranked.map(\.callId) == ["high", "low"], "more occurrences rank first")
+    }
+
+    static func checkRecordsAndLargeResults() {
+        let records = [
+            BotRecallRecord(callId: "arg", toolName: "file_read", arguments: "build_42", text: "ok", messageIndex: 0),
+            BotRecallRecord(callId: "name", toolName: "build_42", arguments: "", text: "log", messageIndex: 1),
+            BotRecallRecord(callId: "later", toolName: "shell_execute", arguments: "", text: "BUILD_42 BUILD_42", messageIndex: 2),
+        ]
+        let result = BotRecallTool.recall(records: records, callId: nil, words: "build_42")
+        expect(result == records.reversed().map(BotRecallTool.format).joined(separator: "\n\n"),
+               "tool name, arguments and text are searched independently, preserving ties")
+        expect(BotRecallTool.recall(records: records, callId: " name  ", words: "BUILD_42") == BotRecallTool.format(records[1]),
+               "call_id has precedence over words")
+        let repeated = BotRecallTool.matches(records: records, words: "build_42 build_42")
+        expect(repeated.map(\.score) == [4, 2, 2], "repeated terms retain their weight")
+        let huge = String(repeating: "ab👋é中/", count: 100_000)
+        let long = BotRecallRecord(callId: "utf", toolName: "long", arguments: "", text: huge, messageIndex: 1)
+        let formatted = BotRecallTool.format(long)
+        let expected = String(decoding: formatted.utf16.prefix(20_000), as: UTF16.self) + BotRecallTool.cutSuffix
+        expect(BotRecallTool.recall(records: [long], callId: "utf", words: nil) == expected,
+               "large call_id results use the same UTF-16 budget and suffix")
+        let combo = [long, records[1]].reversed().map(BotRecallTool.format).joined(separator: "\n\n")
+        expect(BotRecallTool.recall(records: [long, records[1]], callId: nil, words: "l") == BotRecallTool.cut(combo),
+               "formatted separators and headers count toward a shared budget")
+        let normalized = BotRecallRecord(callId: "n", toolName: "t", arguments: "",
+                                         text: "cafe\u{0301} CAFÉ aaaa", messageIndex: 2)
+        expect(BotRecallTool.matches(records: [normalized], words: "café aa").first?.score == 4,
+               "nonoverlapping hits keep Unicode canonical equivalence")
     }
 
     static func checkHandler() {
