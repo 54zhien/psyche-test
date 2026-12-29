@@ -504,8 +504,11 @@ checkEq("tool-result builder is called from exactly one place in the view model"
         vm.components(separatedBy: "historyWithEmptyToolResultReminder()").count - 1, 1)
 checkEq("callback builder is called from exactly one place in the view model",
         vm.components(separatedBy: "historyWithEmptyCallbackReminder()").count - 1, 1)
-check("that place is the reminder request itself (messages: of streamWithAutoRetry)",
-      vm.contains("messages: applyRequestImageBudget(tailIsToolResult ? historyWithEmptyToolResultReminder() : historyWithEmptyCallbackReminder())"))
+check("only the budgeted reminder copy is sent to the retry stream",
+      vm.contains("let reminderInput = tailIsToolResult ? historyWithEmptyToolResultReminder() : historyWithEmptyCallbackReminder()")
+      && vm.contains("let reminderHistory = try await applyRequestImageBudget(reminderInput)")
+      && vm.contains("messages: reminderHistory,")
+      && !vm.contains("messages: reminderInput,"))
 check("the builders are never fed to persistAgentMessage / agentHistory",
       vm.contains("agentHistory = historyWithEmpty") || vm.contains("persistAgentMessage(historyWithEmpty")
         || persistence.contains("agentHistory = historyWithEmpty"), false)

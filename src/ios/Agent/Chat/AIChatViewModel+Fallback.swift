@@ -17,15 +17,18 @@ extension AIChatViewModel {
         maxTokens: Int,
         chatMessage: ChatMessage?,
         delays: [Int]? = nil,
-        entryId: String? = nil
+        entryId: String? = nil,
+        onRetrySwitch: (ModelEntry, any AgentProvider) -> (systemPrompt: String?, maxTokens: Int)
     ) async throws -> AsyncThrowingStream<AgentStreamEvent, Error> {
         var lastError: Error?
         var currentProvider = initialProvider
+        var request = (systemPrompt: systemPrompt, maxTokens: maxTokens)
         // [T-provider-live-check] The entry `currentProvider` was built for,
         // so each attempt can ask whether its provider instance still exists.
         var checkedEntryId = entryId
         let retryDelays = delays ?? Self.retryDelays
         for attempt in 0...retryDelays.count {
+            var changedEntry: ModelEntry?
             if attempt > 0 {
                 // [T-stop-queued-cancel-error] A stopped turn must not start a
                 // countdown: the failure it would show is most likely the
@@ -71,6 +74,7 @@ extension AIChatViewModel {
                     logger.info("🔄 Retry: model entry changed during countdown \(checkedEntryId ?? "unknown") → \(entry.id)")
                     currentProvider = await makeAgentProvider(for: entry)
                     checkedEntryId = entry.id
+                    changedEntry = entry
                 }
             }
             do {
@@ -86,11 +90,16 @@ extension AIChatViewModel {
                 guard currentProvider.model.allowsChatReasoning else {
                     throw LLMError.providerError(message: ChatModelIssue.reasoningRequired.message)
                 }
+                // Commit only a usable replacement, after the cancellation check.
+                // A second transient failure keeps these parameters for the next attempt.
+                if let changedEntry {
+                    request = onRetrySwitch(changedEntry, currentProvider)
+                }
                 let stream = try await currentProvider.streamAgentMessage(
                     messages: messages,
-                    systemPrompt: systemPrompt,
+                    systemPrompt: request.systemPrompt,
                     tools: tools,
-                    maxTokens: maxTokens,
+                    maxTokens: request.maxTokens,
                     thinkingLevel: thinkLvl
                 )
                 if attempt > 0 {

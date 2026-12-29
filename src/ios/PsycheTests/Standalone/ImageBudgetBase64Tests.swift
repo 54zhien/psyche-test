@@ -125,8 +125,11 @@ check("rawBytesForBase64Budget exists with the expected formula",
       vm.contains("return (base64Budget / 4) * 3"))
 check("message budget compares base64 bytes",
       vm.contains("(cumulativeImageBytes + compressedB64) > Self.kMessageImageMaxBytes"))
+let attachments = sourceOf("Agent/Chat/AIChatViewModel+Attachments.swift")
 check("per-image oversize check uses base64 bytes",
-      vm.contains("let stillOversize = compressedB64 > Self.kPerImageMaxBytes"))
+      attachments.contains("let bytes = AIChatViewModel.estimatedBase64Length(inline.final.count)") &&
+      attachments.contains("if route == .send && bytes > AIChatViewModel.kPerImageMaxBytes") &&
+      attachments.contains("cumulativeImageBytes: cumulativeImageBytes, compressedB64: bytes"))
 check("compressor is handed the RAW equivalent, not the base64 budget",
       vm.contains("targetMaxBytes: perImageRawTarget"))
 check("compressor is no longer handed the base64 budget directly",
@@ -144,15 +147,13 @@ print("\n[6] The budget is applied on the PRIMARY request, not just fallbacks")
 // went out unbudgeted and got request_too_large.
 let mainSend = vm.range(of: "stream = try await streamWithAutoRetry")
 check("primary send site still exists", mainSend != nil)
-if let r = mainSend {
-    // Look back from the send for the budget call in the same block.
-    let before = String(vm[vm.index(r.lowerBound, offsetBy: -2600)..<r.lowerBound])
-    check("primary request applies applyRequestImageBudget",
-          before.contains("contextHistory = applyRequestImageBudget(contextHistory)"))
+let loop = sourceOf("Agent/Chat/AIChatViewModel+AgentLoop.swift")
+let sends = loop.components(separatedBy: "try await streamWithAutoRetry(").dropFirst()
+checkEq("primary, reminder, and interrupted stream are covered", sends.count, 3)
+for (send, history) in zip(sends, ["requestHistory", "reminderHistory", "retryHistory"]) {
+    let beforePrompt = send.components(separatedBy: "systemPrompt:").first ?? ""
+    check("provider receives only the budgeted \(history)", beforePrompt.contains("messages: \(history),"))
 }
-// Every provider send must be budgeted; count call sites against send sites.
-let sends = vm.components(separatedBy: "messages: applyRequestImageBudget(").count - 1
-check("retry requests use the image budget", sends == 1)
 
 
 // MARK: - [7] Call sites and the planner itself [T-image-budget-callsites]
@@ -166,16 +167,18 @@ check("retry requests use the image budget", sends == 1)
 
 print("\n[7a] every provider send entry is budgeted")
 check("empty-response reminder retry is budgeted",
-      vm.contains("let reminderHistory = applyRequestImageBudget(tailIsToolResult ? historyWithEmptyToolResultReminder() : historyWithEmptyCallbackReminder())") &&
-      vm.contains("messages: reminderHistory,"))
+      loop.contains("let reminderInput = tailIsToolResult ? historyWithEmptyToolResultReminder() : historyWithEmptyCallbackReminder()") &&
+      loop.contains("let reminderHistory = try await applyRequestImageBudget(reminderInput)"))
 check("mid-stream retries budget the effective history",
-      vm.contains("messages: applyRequestImageBudget(effectiveAgentHistory())"))
+      loop.contains("let retryInput = effectiveAgentHistory()") &&
+      loop.contains("let retryHistory = try await applyRequestImageBudget(retryInput)"))
 checkEq("no send passes a raw effectiveAgentHistory() (unbudgeted)",
         vm.components(separatedBy: "messages: effectiveAgentHistory()").count - 1, 0)
 checkEq("no send passes a raw reminder history (unbudgeted)",
         vm.components(separatedBy: "messages: historyWithEmpty").count - 1, 0)
-check("the primary contextHistory is budgeted in place before the first send",
-      vm.contains("contextHistory = applyRequestImageBudget(contextHistory)"))
+check("the primary request uses a budgeted copy before the first send",
+      loop.components(separatedBy: "stream = try await streamWithAutoRetry(")[0]
+          .contains("let requestHistory = try await applyRequestImageBudget(contextHistory)"))
 
 // MARK: - Port of planRequestBudget (index-keyed so the planner logic is testable
 // independently of the identity scheme, which [7e] probes on its own).
@@ -270,8 +273,10 @@ check("…and contains no base64 of the image", !ph.contains(oneMB.prefix(64).ba
 let cs = chatStoreSource()
 check("toAgentMessage gates text inlining on PastePlaceholder.isPastedTextRef",
       cs.contains("if PastePlaceholder.isPastedTextRef(ref) {"))
-check("…and every other mediaRef becomes .imageData",
-      cs.contains("agentParts.append(.imageData(data: data, mimeType: ref.mimeType, linuxPath: ref.linuxPath))"))
+check("readable image refs keep their data, type and path on reload",
+      cs.contains("} else if let image = Self.rebuiltImagePart(ref, mediaResolver: mediaResolver) {") &&
+      cs.contains("agentParts.append(image)") &&
+      cs.contains("return .imageData(data: data, mimeType: ref.mimeType, linuxPath: ref.linuxPath)"))
 check("elided .imageData parts become .text placeholders (degrade, not drop)",
       rb.contains("case .imageData:\n                    newParts[ref.partIdx] = .text(placeholder)"))
 check("elided tool-result images keep their text and gain the placeholder",

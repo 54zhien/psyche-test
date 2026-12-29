@@ -310,11 +310,25 @@ extension AIChatViewModel {
         }
     }
 
+    /// GPT wording and context-gathering instructions change with the model.
+    func botGuidanceParts(for model: LLMModel) -> [BotPromptPart] {
+        BotPromptBuilder.guidanceParts(
+            runMode: sessionSource == "scheduled" ? .routine : .attended,
+            canAsk: userAskExposed && !isHelper,
+            canDelegate: effectiveSubAgentsToolEnabled && !isHelper,
+            readGuideAvailable: !isHelper,
+            browserEnabled: effectiveBrowserToolEnabled,
+            shellEnabled: effectiveShellToolEnabled,
+            modelID: model.id,
+            modelProvider: model.provider
+        )
+    }
+
     /// [WP-6A] Assemble a Bot's full system prompt through `BotPromptBuilder`
     /// with strict stable-first ordering (`cacheOrderedText = stable + volatile`)
     /// so provider prompt caches stay warm across turns while per-turn volatile
     /// sections (skills, MCP servers, memory, status) trail at the end.
-    func assembleBotSystemPrompt(base: String, model: LLMModel, bot: BotProfile) -> String {
+    func assembleBotSystemPrompt(base: String, model: LLMModel, bot: BotProfile, guidance: [BotPromptPart]) -> String {
         var parts: [BotPromptPart] = [
             BotPromptPart(id: "base-system", label: "Base system prompt", text: base)
         ]
@@ -330,18 +344,7 @@ extension AIChatViewModel {
         // on the Bot's tool policy, user_ask exposure, run mode and model.
         // The legacy "Current time (approximate)" fragment above stays in the
         // base prompt unchanged so non-bot chats and tests keep their behavior.
-        let guidanceRunMode: BotPromptGuidance.RunMode =
-            sessionSource == "scheduled" ? .routine : .attended
-        parts.append(contentsOf: BotPromptBuilder.guidanceParts(
-            runMode: guidanceRunMode,
-            canAsk: userAskExposed && !isHelper,
-            canDelegate: effectiveSubAgentsToolEnabled && !isHelper,
-            readGuideAvailable: !isHelper,
-            browserEnabled: effectiveBrowserToolEnabled,
-            shellEnabled: effectiveShellToolEnabled,
-            modelID: model.id,
-            modelProvider: model.provider
-        ))
+        parts.append(contentsOf: guidance)
         var availabilityFragment: String? = nil
         if !bot.isPrivate {
             let members = currentRosterMembers()

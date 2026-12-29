@@ -236,7 +236,11 @@ extension AIChatViewModel {
         // [T-subagent-termination] The closing request was sent in this run (once).
         var helperClosingNudgeSent = false
 
+        // The base includes time and session state. Keep the exact prefix
+        // used at turn start so switches can replace only model-specific text.
+        let baseSystemPrompt = self.baseSystemPrompt
         var userSystemPrompt = baseSystemPrompt
+        var botGuidance: [BotPromptPart]?
         // `var` for [T-ios-switch-model-next-request]: a mid-turn model switch
         // replaces it so the next request carries the new model's limits.
         var activeModel = ProviderConfigStore.shared.entry(for: entry.id)?.model ?? selectedModel
@@ -251,7 +255,9 @@ extension AIChatViewModel {
         // global default.
         AppLogger(category: "MemDiag").info("[MemDiag] inject-decision sid=\(self.sessionId?.prefix(8) ?? "nil") vm.memoryEnabled=\(self.memoryEnabled) effective=\(self.effectiveMemoryEnabled)")
         if let bot = activeBotProfile, !isHelper {
-            userSystemPrompt = assembleBotSystemPrompt(base: baseSystemPrompt, model: activeModel, bot: bot)
+            let guidance = botGuidanceParts(for: activeModel)
+            botGuidance = guidance
+            userSystemPrompt = assembleBotSystemPrompt(base: baseSystemPrompt, model: activeModel, bot: bot, guidance: guidance)
         } else {
             if let capFragment = activeModel.capabilityPromptFragment {
                 userSystemPrompt += "\n\n" + capFragment
@@ -525,6 +531,29 @@ extension AIChatViewModel {
         // accepted response below, or a different session's calibration.
         // [T-p1-delegate-task] Helpers get a much tighter ceiling (design §4.3).
         let turnCap = helperConfig?.maxTurns ?? Self.maxAgentTurns
+
+        // The next loop iteration and an in-flight retry must adopt the same
+        // route. Preserve skills, team context, memory and per-turn additions.
+        func applyModelChange(_ newEntry: ModelEntry, provider replacement: any AgentProvider) {
+            let oldEntryId = activeEntryId
+            let oldPrefix = baseSystemPrompt + Self.modelPromptFragments(activeModel)
+                + (botGuidance?.map(\.text).joined() ?? "")
+            let nextGuidance = botGuidance.map { _ in botGuidanceParts(for: newEntry.model) }
+            if let prefix = userSystemPrompt.range(of: oldPrefix, options: [.anchored, .literal]) {
+                let newPrefix = baseSystemPrompt + Self.modelPromptFragments(newEntry.model)
+                    + (nextGuidance?.map(\.text).joined() ?? "")
+                userSystemPrompt.replaceSubrange(prefix, with: newPrefix)
+                botGuidance = nextGuidance
+            } else {
+                logger.warning("🔀 model switch: system prompt prefix did not match — kept previous model fragments")
+            }
+            provider = replacement
+            activeEntryId = newEntry.id
+            activeModel = newEntry.model
+            noteEffectiveEntry(activeEntryId)
+            logger.info("🔀 model switch applied at next request: \(oldEntryId ?? "nil") → \(newEntry.id) turn=\(turnCount + 1)")
+        }
+
         loopLabel: while turnCount < turnCap {
             defer { turnCount += 1 }
 
@@ -562,24 +591,9 @@ extension AIChatViewModel {
             if pendingModelSwitch {
                 pendingModelSwitch = false
                 if let newEntry = resolveCurrentEntry(), newEntry.id != activeEntryId {
-                    let oldEntryId = activeEntryId
-                    let promptModel = ProviderConfigStore.shared.entry(for: activeEntryId ?? "")?.model ?? activeModel
-                    provider = await makeAgentProvider(for: newEntry)
-                    activeEntryId = newEntry.id
-                    activeModel = newEntry.model
-                    // Swap only the model-specific fragments. They always sit
-                    // right after the base prompt (both the setup code and the
-                    // fallback rebuild add them first), so replacing that
-                    // prefix leaves skills / MCP / memory untouched.
-                    let oldPrefix = baseSystemPrompt + Self.modelPromptFragments(promptModel)
-                    if userSystemPrompt.hasPrefix(oldPrefix) {
-                        userSystemPrompt = baseSystemPrompt + Self.modelPromptFragments(newEntry.model)
-                            + String(userSystemPrompt.dropFirst(oldPrefix.count))
-                    } else {
-                        logger.warning("🔀 model switch: system prompt prefix did not match — kept previous model fragments")
-                    }
-                    noteEffectiveEntry(activeEntryId)
-                    logger.info("🔀 model switch applied at next request: \(oldEntryId ?? "nil") → \(newEntry.id) turn=\(turnCount + 1)")
+                    let replacement = await makeAgentProvider(for: newEntry)
+                    try Task.checkCancellation()
+                    applyModelChange(newEntry, provider: replacement)
                 }
             }
             // A helper that reaches its last permitted
@@ -1072,9 +1086,18 @@ extension AIChatViewModel {
                 turnCount -= 1
                 continue loopLabel
             }
-            let dispatchInputTokens = recordContextDispatch(history: contextHistory, model: activeModel)
+            var dispatchInputTokens = recordContextDispatch(history: contextHistory, model: activeModel)
             logger.info("[CtxMeter] dispatch model=\(activeModel.id) estimate=\(self.lastDispatchEstimate) ratio=\(String(format: "%.3f", self.lastDispatchRatio)) predicted=\(dispatchInputTokens) maxTokens=\(self.dynamicMaxTokens(provider: provider, model: activeModel, lastContextTokens: dispatchInputTokens))")
-            contextHistory = requestHistory
+            func switchForRetry(_ newEntry: ModelEntry, _ replacement: any AgentProvider,
+                                history: [AgentMessage]) -> (systemPrompt: String?, maxTokens: Int) {
+                applyModelChange(newEntry, provider: replacement)
+                contextFixedTokens = ContextSizeMeter.estimateFixedTokens(systemPrompt: userSystemPrompt, tools: tools)
+                contextEchoesReasoning = replacement.echoesReasoningContent(thinkingLevel: currentThinkingLevel)
+                contextProviderMaxOutput = replacement.defaultMaxTokens
+                dispatchInputTokens = recordContextDispatch(history: history, model: activeModel)
+                CrashReporter.shared.setLastAPI(provider: replacement.name, model: activeModel.id)
+                return (userSystemPrompt, dynamicMaxTokens(provider: replacement, model: activeModel, lastContextTokens: dispatchInputTokens))
+            }
             // [T-fold-at-request-end] The blocks already there before this
             // request; whatever is new at its end is what it produced (each
             // request starts a fresh text block, so its text never lands in
@@ -1092,12 +1115,13 @@ extension AIChatViewModel {
             } else {
                 stream = try await streamWithAutoRetry(
                     provider: provider,
-                    messages: contextHistory,
+                    messages: requestHistory,
                     systemPrompt: userSystemPrompt,
                     tools: tools,
                     maxTokens: dynamicMaxTokens(provider: provider, model: activeModel, lastContextTokens: dispatchInputTokens),
                     chatMessage: messages[msgIdx],
-                    entryId: activeEntryId
+                    entryId: activeEntryId,
+                    onRetrySwitch: { switchForRetry($0, $1, history: contextHistory) }
                 )
                 // [T-queued-callback-reminder] Dispatched: these jobs have
                 // now been mentioned once and are not listed again.
@@ -1228,9 +1252,8 @@ extension AIChatViewModel {
                         model: retryLogModelLabel(entryId: activeEntryId)
                     ), key: retryLogKey)
                     logger.error("🔁STREAM empty after \(tailIsToolResult ? "tool result" : "agent callback") — injecting <system-reminder> and retrying one round")
-                    let reminderHistory = try await applyRequestImageBudget(
-                        tailIsToolResult ? historyWithEmptyToolResultReminder() : historyWithEmptyCallbackReminder()
-                    )
+                    let reminderInput = tailIsToolResult ? historyWithEmptyToolResultReminder() : historyWithEmptyCallbackReminder()
+                    let reminderHistory = try await applyRequestImageBudget(reminderInput)
                     // Re-resync before subscripting: the stream
                     // we just consumed is a suspension point, so `messages` may
                     // have been mutated meanwhile (iCloud inbound rebuild,
@@ -1249,16 +1272,16 @@ extension AIChatViewModel {
                         logger.warning("🔁STREAM empty-reminder: msgIdx resynced → \(resynced) (count=\(messages.count))")
                         msgIdx = resynced
                     }
-                    let reminderStream: AsyncThrowingStream<AgentStreamEvent, Error>
-                        reminderStream = try await streamWithAutoRetry(
-                            provider: provider,
-                            messages: reminderHistory,
-                            systemPrompt: userSystemPrompt,
-                            tools: tools,
-                            maxTokens: dynamicMaxTokens(provider: provider, model: activeModel, lastContextTokens: dispatchInputTokens),
-                            chatMessage: messages[msgIdx],
-                            entryId: activeEntryId
-                        )
+                    let reminderStream = try await streamWithAutoRetry(
+                        provider: provider,
+                        messages: reminderHistory,
+                        systemPrompt: userSystemPrompt,
+                        tools: tools,
+                        maxTokens: dynamicMaxTokens(provider: provider, model: activeModel, lastContextTokens: dispatchInputTokens),
+                        chatMessage: messages[msgIdx],
+                        entryId: activeEntryId,
+                        onRetrySwitch: { switchForRetry($0, $1, history: reminderInput) }
+                    )
                     guard let reminderResult = try await receiveConversationStream(
                         stream: reminderStream,
                         msgIdx: msgIdx,
@@ -1319,7 +1342,8 @@ extension AIChatViewModel {
                     reason: Self.retryLogReason(streamError),
                     model: retryLogModelLabel(entryId: activeEntryId)
                 ), key: retryLogKey)
-                let retryHistory = try await applyRequestImageBudget(effectiveAgentHistory())
+                let retryInput = effectiveAgentHistory()
+                let retryHistory = try await applyRequestImageBudget(retryInput)
                 // The image stage may suspend. Re-resolve the bubble before
                 // reading messages[msgIdx] for the retry.
                 guard let resynced = messages.firstIndex(where: { $0.id == runMsgId }) else {
@@ -1334,7 +1358,8 @@ extension AIChatViewModel {
                     tools: tools,
                     maxTokens: dynamicMaxTokens(provider: provider, model: activeModel, lastContextTokens: dispatchInputTokens),
                     chatMessage: messages[msgIdx],
-                    entryId: activeEntryId
+                    entryId: activeEntryId,
+                    onRetrySwitch: { switchForRetry($0, $1, history: retryInput) }
                 )
                 guard let retryResult = try await receiveConversationStream(
                     stream: retryStream,

@@ -149,9 +149,11 @@ check("QueuedPrompt carries reminderSent, default false",
 check("candidates parse the queued text with AgentCallback.parse and read deferUntilIdle / reminderSent",
       pp.contains("let callback = AgentCallback.parse(prompt.text.trimmingCharacters(in: .whitespacesAndNewlines))")
       && pp.contains("deferUntilIdle: prompt.deferUntilIdle,") && pp.contains("reminderSent: prompt.reminderSent)"))
-let inject = between(loop, "var queuedCallbackReminderIds: [UUID] = []", "let dispatchInputTokens = recordContextDispatch") ?? ""
+let inject = between(loop, "var queuedCallbackReminderIds: [UUID] = []", "if conversationInputs.hasNewInput && messages.indices.contains(msgIdx)") ?? ""
 check("injection block found (after the persona reminder, before the request is measured)",
-      !inject.isEmpty && ordered(loop, ["[PersonaReminder] appended", "QueuedCallbackReminder.pending(", "recordContextDispatch(history: contextHistory"]))
+      !inject.isEmpty && ordered(loop, ["[PersonaReminder] appended", "QueuedCallbackReminder.pending(",
+          "let requestHistory = try await applyRequestImageBudget(contextHistory)", "recordContextDispatch(history: contextHistory",
+          "messages: requestHistory,"]))
 check("injection rewrites the request copy only",
       inject.contains("contextHistory = withReminder")
       && !inject.contains("agentHistory.append") && !inject.contains("agentHistory =")

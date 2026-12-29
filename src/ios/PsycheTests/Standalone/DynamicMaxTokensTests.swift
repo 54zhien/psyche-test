@@ -8,13 +8,12 @@
 // What must never regress:
 //   * an input that already exceeds the window must not be turned back into a
 //     1024-token request by the floor and sent anyway (the 108%-over case);
-//   * capacity is judged by max(local estimate, API-reported input) on EVERY
-//     iteration of a tool loop, not only at the send entry point;
-//   * a user cap on a large model triggers proportional compaction (85%).
+//   * capacity is judged by the calibrated estimate on every tool round;
+//   * ContextPolicy supports both proportional and native thresholds.
 //
 // Ports:
 //   * ContextPolicy            — src/ios/Agent/Chat/ContextPolicy.swift (verbatim)
-//   * resolvedContextWindow    — AIChatViewModel+Misc.swift ~L280
+//   * model context override   — Providers/ModelEntry.swift
 //   * dynamicMaxTokens         — AIChatViewModel+Misc.swift ~L315 (arithmetic only;
 //                                the overflow WARNING becomes a flag)
 //   * checkContextBeforeSend   — AIChatViewModel+Compaction.swift ~L20
@@ -103,12 +102,11 @@ struct ContextPolicy {
 
 // MARK: - Ports of the view-model arithmetic
 
-/// AIChatViewModel+Misc.resolvedContextWindow(for:) with the store lookup
-/// replaced by an explicit `override` (the group's contextLimitTokens).
-func resolvedContextWindow(native: Int, override: Int?) -> (window: Int, isUserCap: Bool) {
-    guard let override, override > 0, override < Int.max else { return (native, false) }
-    guard native > 0 else { return (override, true) }
-    return override < native ? (override, true) : (native, false)
+/// ModelEntry.model applies the override before LLMModel.contextWindowTokens
+/// consults the explicit window or the model-family default.
+func resolvedContextWindow(native: Int?, override: Int?, fallback: Int) -> Int {
+    if let value = override ?? native, value > 0 { return value }
+    return fallback
 }
 
 let globalMaxTokensCeiling = 128_000
@@ -139,14 +137,14 @@ func dynamicMaxTokens(modelMaxOutput: Int?, providerDefault: Int, contextWindow:
 /// reduced to the numbers these scenarios vary: the outbound estimate NOW, and
 /// the provider's count for a request we estimated at `estimatedAtReport`
 /// (default: the same history — nothing has changed since the report). The
-/// calibration ratio is report ÷ that estimate, clamped to 0.8…3.0; with no
+/// calibration ratio is report ÷ that estimate, clamped to 0.8…8.0; with no
 /// report the estimate stands alone. So with nothing changed the measurement
 /// equals the report, exactly as the old max() did for a report above the
 /// estimate — the difference is only in what happens after the history changes.
 func measuredTokens(estimated: Int, apiReported: Int, estimatedAtReport: Int? = nil) -> Int {
     let basis = estimatedAtReport ?? estimated
     guard apiReported > 0, basis > 0 else { return estimated }
-    let ratio = min(max(Double(apiReported) / Double(basis), 0.8), 3.0)
+    let ratio = min(max(Double(apiReported) / Double(basis), 0.8), 8.0)
     return Int((Double(estimated) * ratio).rounded(.up))
 }
 
@@ -236,17 +234,16 @@ do {
     checkEq("in-loop compactions are capped", loop.compactionsThisLoop, Loop.maxInLoopCompactions)
 }
 
-print("▶️  4. a 1M model capped at 32k → needsCompact at 27.2k")
+print("▶️  4. ContextPolicy proportional thresholds at 32k")
 do {
-    let r = resolvedContextWindow(native: 1_000_000, override: 32_000)
-    checkEq("the cap binds", r.window, 32_000)
-    check("…and is flagged as a user cap", r.isUserCap)
-    let policy = ContextPolicy(contextWindow: r.window, isUserCap: r.isUserCap)
+    let window = resolvedContextWindow(native: 1_000_000, override: 32_000, fallback: 128_000)
+    checkEq("the smaller window overrides the native value", window, 32_000)
+    let policy = ContextPolicy(contextWindow: window, isUserCap: true)
     checkEq("compact threshold is 85%", policy.compactThreshold, 27_200)
     checkEq("offload threshold is 70%", policy.offloadThreshold, 22_400)
     check("auto-compact stays available under a small cap", !policy.exhaustedOnly && policy.manualCompactAllowed)
-    checkEq("just under the line is ok", checkContext(window: r.window, isUserCap: r.isUserCap, estimated: 27_199, apiReported: 0), .ok)
-    checkEq("on the line compacts", checkContext(window: r.window, isUserCap: r.isUserCap, estimated: 27_200, apiReported: 0), .needsCompact)
+    checkEq("just under the line is ok", checkContext(window: window, isUserCap: true, estimated: 27_199, apiReported: 0), .ok)
+    checkEq("on the line compacts", checkContext(window: window, isUserCap: true, estimated: 27_200, apiReported: 0), .needsCompact)
     // The same 32k treated as a NATIVE window would refuse to auto-compact —
     // that is the difference isUserCap exists to express.
     checkEq("a native 32k window would be exhausted-only", checkContext(window: 32_000, isUserCap: false, estimated: 27_200, apiReported: 0), .exhausted)
@@ -254,12 +251,12 @@ do {
 
 print("▶️  5. resolvedContextWindow edge cases")
 do {
-    checkEq("a cap above the native window does not raise the ceiling", resolvedContextWindow(native: 1_000_000, override: 2_000_000).window, 1_000_000)
-    check("…and is not a user cap", !resolvedContextWindow(native: 1_000_000, override: 2_000_000).isUserCap)
-    check("Int.max is the 'Unlimited' sentinel", resolvedContextWindow(native: 200_000, override: Int.max) == (200_000, false))
-    check("zero override means no override", resolvedContextWindow(native: 200_000, override: 0) == (200_000, false))
-    check("unknown native window takes the cap", resolvedContextWindow(native: 0, override: 64_000) == (64_000, true))
-    checkEq("no override, no native → 0 → guards skip", resolvedContextWindow(native: 0, override: nil).window, 0)
+    checkEq("an explicit model correction replaces stale metadata", resolvedContextWindow(native: 32_000, override: 128_000, fallback: 64_000), 128_000)
+    checkEq("a missing override keeps the native window", resolvedContextWindow(native: 200_000, override: nil, fallback: 128_000), 200_000)
+    checkEq("a zero value uses the model-family estimate", resolvedContextWindow(native: 200_000, override: 0, fallback: 64_000), 64_000)
+    checkEq("an unknown native window takes the override", resolvedContextWindow(native: nil, override: 64_000, fallback: 128_000), 64_000)
+    checkEq("no metadata falls back to the model family", resolvedContextWindow(native: nil, override: nil, fallback: 128_000), 128_000)
+    checkEq("large calibration ratios are bounded at eight", measuredTokens(estimated: 1_000, apiReported: 20_000), 8_000)
 }
 
 print("▶️  6. the floor never inflates a deliberately tiny upper bound")
@@ -282,7 +279,11 @@ do {
         check("floor is min(1024, upperBound)", misc.contains("let floor = min(1024, upperBound)"))
         check("overflow branch is present and loud", misc.contains("if remaining <= 0 {") && misc.contains("EXCEEDS context window"))
         check("global ceiling is 128k", misc.contains("static let globalMaxTokensCeiling: Int = 128_000"))
-        check("cap applies as min(modelWindow, groupLimit)", misc.contains("return override < native ? (override, true) : (native, false)"))
+        check("the effective window uses the active model and its override",
+              misc.contains("func effectiveContextWindow(for model: LLMModel) -> Int {\n        model.contextWindowTokens") &&
+              source("Providers/ModelEntry.swift").contains("contextWindow: overrides.contextWindow ?? baseModel.contextWindow") &&
+              source("Providers/LLMTypes.swift").contains("if let ctx = contextWindow, ctx > 0 { return ctx }"))
+        check("calibration range matches the port", policy.contains("calibrationRange: ClosedRange<Double> = 0.8...8.0"))
         check("send guard judges the calibrated outbound measurement",
               compaction.contains("let measured = m.measured\n        let result = policy.check(estimatedTokens: measured, contextWindow: contextWindow)")
               && !compaction.contains("max(estimated, apiReported)"))

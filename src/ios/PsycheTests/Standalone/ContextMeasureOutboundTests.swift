@@ -448,11 +448,14 @@ do {
 
     // Calibration is paired with the SAME request.
     let lines = vm.components(separatedBy: "\n")
-    let dispatchIdx = lines.firstIndex { $0.contains("let dispatchInputTokens = recordContextDispatch(history: contextHistory, model: activeModel)") }
-    let budgetIdx = lines.firstIndex { $0.contains("contextHistory = applyRequestImageBudget(contextHistory)") }
+    let dispatchIdx = lines.firstIndex { $0.contains("var dispatchInputTokens = recordContextDispatch(history: contextHistory, model: activeModel)") }
+    let budgetIdx = lines.firstIndex { $0.contains("let requestHistory = try await applyRequestImageBudget(contextHistory)") }
+    let sendIdx = lines.firstIndex { $0.contains("messages: requestHistory,") }
     check("the dispatch estimate is recorded", dispatchIdx != nil)
     check("…on the pre-budget history, like every other measurement",
-          dispatchIdx != nil && budgetIdx != nil && dispatchIdx! < budgetIdx!)
+          dispatchIdx != nil && budgetIdx != nil && sendIdx != nil &&
+          budgetIdx! < dispatchIdx! && dispatchIdx! < sendIdx! &&
+          !lines[budgetIdx!..<dispatchIdx!].contains { $0.contains("contextHistory =") })
     check("the report calibrates on arrival, for the model that served it",
           vm.contains("if calibrateContextSize(reportedTokens: turnUsage.latestContextTokens, servedModelId: servedModelId) {"))
     check("…and the served model is stamped with the pair", vm.contains("turnUsage.calibrationModelId = servedModelId"))
@@ -464,9 +467,14 @@ do {
     // Every size consumer in the loop reads the same number.
     check("offload is judged on the measurement",
           vm.contains("offloadContextIfNeeded(model: activeModelForOffload, lastContextTokens: measureOutboundContextTokens())"))
-    // 6 sizing sites + the [CtxMeter] dispatch log, which reports the same max_tokens.
-    checkEq("max_tokens / fallback sizing read the dispatch measurement (6 sites + dispatch log)",
-            vm.components(separatedBy: "lastContextTokens: dispatchInputTokens").count - 1, 7)
+    // Three stream openers, the model switch callback and the dispatch log.
+    checkEq("max_tokens uses the dispatch measurement at every request site",
+            vm.components(separatedBy: "lastContextTokens: dispatchInputTokens").count - 1, 5)
+    check("switching providers remeasures the unbudgeted history of each request",
+          vm.contains("dispatchInputTokens = recordContextDispatch(history: history, model: activeModel)") &&
+          ["contextHistory", "reminderInput", "retryInput"].allSatisfy {
+              vm.contains("onRetrySwitch: { switchForRetry($0, $1, history: \($0)) }")
+          })
     check("no loop site sizes a request from the stale report",
           !vm.contains("lastContextTokens: turnUsage.latestContextTokens"))
 
@@ -646,7 +654,8 @@ do {
     // [T-ctx-warmup-trim-undecided] Nothing to measure against → undecided.
     check("no entry / window / fixed size yet → undecided, not 'drop nothing'",
           compaction.contains("guard let entry = resolveCurrentEntry() else { return (warmUp, false) }")
-          && compaction.contains("guard resolved.window > 0, contextFixedTokens > 0 else { return (warmUp, false) }"))
+          && compaction.contains("let window = effectiveContextWindow(for: entry.model)")
+          && compaction.contains("guard window > 0, contextFixedTokens > 0 else { return (warmUp, false) }"))
     check("drops whole user-TEXT turns (behaviour: CompactionDecisionTests [4])", compaction.contains("let drop = ContextSizeMeter.warmUpDrop("))
 
     // Decided once per marker: re-deciding each request slid the warm-up one
