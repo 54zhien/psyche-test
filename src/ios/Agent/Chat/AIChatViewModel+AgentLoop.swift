@@ -1280,16 +1280,9 @@ extension AIChatViewModel {
                     streamResult = result
                 }
             } catch let streamError as LLMError where streamError.isRetryable {
-                // `isRetryable` and
-                // `isFallbackable` are DISJOINT sets (see LLMError's two
-                // switches): retryable = networkError/transientError,
-                // fallbackable = providerError/rateLimited/invalidAPIKey.
-                // Matching only the first meant a 400/429/401 raised AFTER the
-                // stream opened matched no catch at all and propagated straight
-                // out of the loop — the group never got a chance to fall back,
-                // even though the same error before the stream opened does fall
-                // back immediately. The inner catch below already uses this
-                // wider condition; this aligns the outer one with it.
+                // A network or transient service failure may interrupt an
+                // already open stream. Rebuild the uncommitted tail once.
+                // Other errors propagate to the caller without a replay.
                 logger.error("🔁STREAM mid-stream error (retryable=\(streamError.isRetryable)): \(streamError.localizedDescription)")
                 // Resync msgIdx by stable id before touching messages — the
                 // array may have been shrunk by a concurrent path (user
@@ -1326,35 +1319,35 @@ extension AIChatViewModel {
                     reason: Self.retryLogReason(streamError),
                     model: retryLogModelLabel(entryId: activeEntryId)
                 ), key: retryLogKey)
-                    let retryHistory = try await applyRequestImageBudget(effectiveAgentHistory())
-                    // The image stage may suspend. Re-resolve the bubble before
-                    // reading messages[msgIdx] for the retry.
-                    guard let resynced = messages.firstIndex(where: { $0.id == runMsgId }) else {
-                        logger.error("🔁STREAM autoRetry path: assistant message id=\(runMsgId) vanished post-await (count=\(messages.count)) — aborting retry")
-                        throw streamError
-                    }
-                    msgIdx = resynced
-                        let retryStream = try await streamWithAutoRetry(
-                            provider: provider,
-                            messages: retryHistory,
-                            systemPrompt: userSystemPrompt,
-                            tools: tools,
-                            maxTokens: dynamicMaxTokens(provider: provider, model: activeModel, lastContextTokens: dispatchInputTokens),
-                            chatMessage: messages[msgIdx],
-                            entryId: activeEntryId
-                        )
-                        guard let retryResult = try await receiveConversationStream(
-                            stream: retryStream,
-                            msgIdx: msgIdx,
-                            provider: provider
-                        ) else {
-                            turnCount -= 1
-                            continue loopLabel
-                        }
-                        if isEmptyResponse(retryResult) {
-                            throw LLMError.providerError(message: "Server is overloaded")
-                        }
-                        streamResult = retryResult
+                let retryHistory = try await applyRequestImageBudget(effectiveAgentHistory())
+                // The image stage may suspend. Re-resolve the bubble before
+                // reading messages[msgIdx] for the retry.
+                guard let resynced = messages.firstIndex(where: { $0.id == runMsgId }) else {
+                    logger.error("🔁STREAM autoRetry path: assistant message id=\(runMsgId) vanished post-await (count=\(messages.count)) — aborting retry")
+                    throw streamError
+                }
+                msgIdx = resynced
+                let retryStream = try await streamWithAutoRetry(
+                    provider: provider,
+                    messages: retryHistory,
+                    systemPrompt: userSystemPrompt,
+                    tools: tools,
+                    maxTokens: dynamicMaxTokens(provider: provider, model: activeModel, lastContextTokens: dispatchInputTokens),
+                    chatMessage: messages[msgIdx],
+                    entryId: activeEntryId
+                )
+                guard let retryResult = try await receiveConversationStream(
+                    stream: retryStream,
+                    msgIdx: msgIdx,
+                    provider: provider
+                ) else {
+                    turnCount -= 1
+                    continue loopLabel
+                }
+                if isEmptyResponse(retryResult) {
+                    throw LLMError.providerError(message: "Server is overloaded")
+                }
+                streamResult = retryResult
             }
 
             consumedStream = true

@@ -63,17 +63,20 @@ extension AIChatViewModel {
                 self.autoRetryCountdown = 0
                 chatMessage?.error = nil
 
-                // Re-read current model binding — user may have switched models during countdown
-                if let entry = resolveCurrentEntry() {
-                    let newProvider = await makeAgentProvider(for: entry)
-                    if newProvider.model.id != currentProvider.model.id {
-                        logger.info("🔄 Retry: model changed during countdown \(currentProvider.model.id) → \(newProvider.model.id)")
-                        currentProvider = newProvider
-                        checkedEntryId = entry.id
-                    }
+                // Re-read current model binding after the countdown. Two
+                // providers can serve the same model id. The entry includes
+                // the instance id, so compare it before building a provider.
+                if let entry = resolveCurrentEntry(),
+                   checkedEntryId.map({ $0 != entry.id }) ?? (entry.model.id != currentProvider.model.id) {
+                    logger.info("🔄 Retry: model entry changed during countdown \(checkedEntryId ?? "unknown") → \(entry.id)")
+                    currentProvider = await makeAgentProvider(for: entry)
+                    checkedEntryId = entry.id
                 }
             }
             do {
+                // Stop can arrive before the first attempt or during the
+                // suspension in makeAgentProvider. Do not open another stream.
+                try Task.checkCancellation()
                 // Use the same inherited and model-clamped level as the picker.
                 let thinkLvl = currentThinkingLevel
                 if let hit = providerProblem(forEntryId: checkedEntryId) {
