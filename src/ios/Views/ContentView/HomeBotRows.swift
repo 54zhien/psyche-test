@@ -4,7 +4,7 @@ import SwiftUI
 private struct HomeFilterGlyph: Shape {
     func path(in rect: CGRect) -> Path {
         var path = Path()
-        for (start, y): (CGFloat, CGFloat) in [(3.45, 6.37), (6.58, 12), (9.46, 17.63)] {
+        for (start, y): (CGFloat, CGFloat) in [(2.0, 6.37), (5.58, 12), (8.9, 17.63)] {
             let dx = rect.width * start / 24
             let row = rect.minY + rect.height * y / 24
             path.move(to: CGPoint(x: rect.minX + dx, y: row))
