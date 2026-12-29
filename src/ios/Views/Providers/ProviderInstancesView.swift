@@ -163,9 +163,11 @@ struct ProviderInstancesView: View {
                     }
                     .accessibilityLabel(Text("Add Provider"))
                 }
-            } else if #available(iOS 17.0, *), iCloudSyncEnabled {
+            } else if iCloudSyncEnabled {
                 ToolbarItem(placement: .topBarTrailing) {
-                    syncProvidersButton.labelStyle(.iconOnly)
+                    if #available(iOS 17.0, *) {
+                        syncProvidersButton.labelStyle(.iconOnly)
+                    }
                 }
             }
         }
