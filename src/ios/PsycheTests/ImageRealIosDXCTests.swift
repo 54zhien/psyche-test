@@ -134,8 +134,8 @@ final class ImageRealIosDXCTests: XCTestCase {
 
     private struct Bodies { let anthropic: [Wire]; let anthropicKeyAuth: [Wire]; let gemini: [Wire]; let antigravity: [Wire]; let chat: [Wire] }
 
-    private func serialize(_ history: [AgentMessage]) throws -> Bodies {
-        let budgeted = AIChatViewModel().applyRequestImageBudget(history)
+    private func serialize(_ history: [AgentMessage]) async throws -> Bodies {
+        let budgeted = try await AIChatViewModel().applyRequestImageBudget(history)
         let oauth = AnthropicAgentProvider(provider: AnthropicProvider(oauthTokenProvider: { "no-network" }, model: claude))
         let anthropic = try XCTUnwrap(oauth.requestBody(messages: budgeted, systemPrompt: "test", tools: [],
                                                         maxTokens: 1024, route: .oauth))
@@ -164,7 +164,7 @@ final class ImageRealIosDXCTests: XCTestCase {
         }
         XCTAssertEqual(rebuilt, original); XCTAssertEqual(mime, "image/jpeg")
 
-        let b = try serialize(history)
+        let b = try await serialize(history)
         let gated = try XCTUnwrap(ModelImageGate.prepare(
             original, maxBytes: AIChatViewModel.rawBytesForBase64Budget(AIChatViewModel.kPerImageMaxBytes)).data)
         for (name, imgs) in [("gemini", b.gemini), ("antigravity", b.antigravity), ("chat", b.chat), ("anthropic", b.anthropic)] {
@@ -185,7 +185,7 @@ final class ImageRealIosDXCTests: XCTestCase {
         let shot = page(1200, 900)
         let history = try await reloadedToolTurn(tool: "read_image", image: shot, subdir: "images",
                                                  linuxPath: "/var/psyche/images/photo.jpg")
-        let b = try serialize(history)
+        let b = try await serialize(history)
         for (name, imgs) in [("anthropic", b.anthropic), ("gemini", b.gemini), ("antigravity", b.antigravity), ("chat", b.chat)] {
             XCTAssertEqual(imgs.count, 1, name)
             XCTAssertEqual(imgs.first?.data, shot, "\(name): a <= 2000 image goes out byte-identical")
@@ -200,7 +200,7 @@ final class ImageRealIosDXCTests: XCTestCase {
     func testKeyAuthRouteSendsTheToolImage() async throws {
         let history = try await reloadedToolTurn(tool: "browser_use", image: page(800, 600), subdir: "browser",
                                                  linuxPath: "/var/psyche/browser/screenshot_2.jpg")
-        let b = try serialize(history)
+        let b = try await serialize(history)
         XCTAssertEqual(b.anthropic.count, 1, "the OAuth route carries the tool image")
         XCTAssertEqual(b.anthropicKeyAuth.count, 1, "a tool-result image reaches Anthropic in API-key mode too")
         XCTAssertEqual(b.anthropicKeyAuth.first?.data, b.anthropic.first?.data, "same bytes on both routes")

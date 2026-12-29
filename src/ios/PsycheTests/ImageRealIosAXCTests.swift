@@ -96,7 +96,7 @@ final class ImageRealIosAXCTests: XCTestCase {
         let image = try XCTUnwrap(rebuilt, "rebuilt message lost its image")
 
         let vm = AIChatViewModel()
-        let history = vm.applyRequestImageBudget([rebuiltMessage, AgentMessage(role: .user, parts: [.text("next")])])
+        let history = try await vm.applyRequestImageBudget([rebuiltMessage, AgentMessage(role: .user, parts: [.text("next")])])
         let model = LLMModel(id: "gpt-image-real", displayName: "image-real", provider: "openai", modalityOverride: .vision)
         let provider = OpenAIAgentProvider(provider: OpenAIProvider(apiKey: "no-network", model: model))
         let body = provider.convertMessagesResponsesAPI(history)

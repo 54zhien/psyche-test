@@ -7,6 +7,13 @@ final class GeminiThinkingPersistTests: XCTestCase {
 
     private let thoughts = "Let me work through this step by step."
 
+    private func visibleMessage(_ raw: RawMessage) -> ChatMessage {
+        let resolver: (MediaRef) -> URL = { _ in URL(fileURLWithPath: "/dev/null") }
+        var sizes: RawMessage.PasteSizes = [:]
+        let restored = raw.toAgentMessage(mediaResolver: resolver) { sizes[$0] = ($1, $2) }
+        return raw.toChatMessage(mediaResolver: resolver, restored: restored, pasteSizes: sizes)
+    }
+
     func testReasoningIsPrivateOnReload() {
         for value in [nil, "", thoughts] as [String?] {
             let raw = RawMessage(
@@ -14,7 +21,7 @@ final class GeminiThinkingPersistTests: XCTestCase {
                 parts: [.text("Answer.")], createdAt: Date(),
                 reasoningContent: value
             )
-            let msg = raw.toChatMessage(mediaResolver: { _ in URL(fileURLWithPath: "/dev/null") })
+            let msg = visibleMessage(raw)
             XCTAssertEqual(msg.blocks.map(\.content), ["Answer."])
             XCTAssertEqual(raw.reasoningContent, value)
         }
@@ -27,7 +34,7 @@ final class GeminiThinkingPersistTests: XCTestCase {
             parts: [.text("hi")], createdAt: Date(),
             reasoningContent: thoughts
         )
-        let msg = raw.toChatMessage(mediaResolver: { _ in URL(fileURLWithPath: "/dev/null") })
+        let msg = visibleMessage(raw)
         XCTAssertTrue(msg.blocks.allSatisfy { if case .thinking = $0.kind { return false }; return true })
     }
 

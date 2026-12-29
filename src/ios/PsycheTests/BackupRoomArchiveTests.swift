@@ -30,7 +30,7 @@ final class BackupRoomArchiveTests: XCTestCase {
         let writer = BackupJSONLWriter(directory: dir, baseName: "room_messages", preciseDates: true)
         try writer.write(BackupRecordEnvelope(t: "RoomMessageV1", d: message))
         try writer.close()
-        let history = await BackupImporter().readJSONL(dir, base: "room_messages",
+        let history = try await BackupImporter().readJSONL(dir, base: "room_messages",
                                                         as: BotRoomMessage.self, preciseDates: true)
         XCTAssertEqual(history.first?.createdAt, timestamp)
     }

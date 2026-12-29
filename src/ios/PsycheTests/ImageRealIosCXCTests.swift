@@ -103,7 +103,7 @@ final class ImageRealIosCXCTests: XCTestCase {
         XCTAssertEqual(lp, "/var/psyche/browser/screenshot_1.jpg")
 
         let vm = AIChatViewModel()
-        let request = vm.applyRequestImageBudget([rebuilt])
+        let request = try await vm.applyRequestImageBudget([rebuilt])
         guard case .toolResult(_, _, _, _, let sent?, let sentMime, _, _, _) = request.first?.parts.first else { return XCTFail() }
         // [T-image-gate] Was: the budget passed the 2760x21891 original through.
         XCTAssertEqual(pixelSize(sent).0, 252, "the request gate converts the reloaded original")
@@ -158,14 +158,15 @@ final class ImageRealIosCXCTests: XCTestCase {
 
     /// [T-image-gate] Was testRequestBudgetPassesAWideImageUntouched: a
     /// 9000x300 image went out at 9000x300. The request gate resizes it.
-    func testRequestGateResizesAWideImage() throws {
+    func testRequestGateResizesAWideImage() async throws {
         let wide = page(9000, 300)
         let vm = AIChatViewModel()
         let history = [AgentMessage(role: .user, parts: [.imageData(data: wide, mimeType: "image/jpeg", linuxPath: nil)])]
         let staged = try XCTUnwrap(AIChatViewModel.budgetedRequestImages(history, sessionId: sessionId))
         XCTAssertEqual(staged.plan.droppedCount, 0, "nothing elided")
         XCTAssertEqual(staged.plan.gate.converted, 1)
-        guard case .imageData(let sent, let mime, _) = vm.applyRequestImageBudget(history).first?.parts.first else { return XCTFail() }
+        let request = try await vm.applyRequestImageBudget(history)
+        guard case .imageData(let sent, let mime, _) = request.first?.parts.first else { return XCTFail() }
         XCTAssertEqual(pixelSize(sent).0, 2000)
         XCTAssertEqual(mime, "image/jpeg")
     }
