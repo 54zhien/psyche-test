@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include "ISHTerminalOutput.h"
 
 #ifdef NDEBUG
@@ -54,6 +55,77 @@ static void *writer(void *context) {
     return (void *)(uintptr_t)notified;
 }
 
+// Emulate the main queue handoff while producers keep writing. Neither a
+// second queued drain nor an empty drain is valid, even at the last byte.
+enum { WriterCount = 4, BatchSize = 300, BatchCount = 100 };
+typedef struct { uint32_t writer, sequence; } Record;
+static pthread_mutex_t queueLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+static bool queued;
+static uint32_t delivered[WriterCount];
+static struct timespec deadline;
+
+static void enqueue(void) {
+    pthread_mutex_lock(&queueLock);
+    assert(!queued);
+    queued = true;
+    pthread_cond_broadcast(&changed);
+    pthread_mutex_unlock(&queueLock);
+}
+
+static void *stream_writer(void *context) {
+    uint32_t id = (uint32_t)(uintptr_t)context;
+    for (uint32_t n = 0; n < BatchCount * BatchSize; n++) {
+        Record record = { id, n };
+        if (ISHTerminalAppend(&output, &record, sizeof(record))) enqueue();
+        // Bound progress per writer so that every run overlaps reads and
+        // writes, even on hosts that schedule one producer for a long time.
+        if ((n + 1) % BatchSize == 0) {
+            pthread_mutex_lock(&queueLock);
+            while (delivered[id] < n + 1)
+                assert(pthread_cond_timedwait(&changed, &queueLock, &deadline) == 0);
+            pthread_mutex_unlock(&queueLock);
+        }
+    }
+    return NULL;
+}
+
+static void live_handoff(void) {
+    deadline.tv_sec = time(NULL) + 30;
+    pthread_t writers[WriterCount];
+    for (uintptr_t i = 0; i < WriterCount; i++)
+        assert(pthread_create(&writers[i], NULL, stream_writer, (void *)i) == 0);
+    size_t remaining = WriterCount * BatchCount * BatchSize;
+    while (remaining) {
+        pthread_mutex_lock(&queueLock);
+        while (!queued)
+            assert(pthread_cond_timedwait(&changed, &queueLock, &deadline) == 0);
+        queued = false;
+        pthread_mutex_unlock(&queueLock);
+
+        Record records[37];
+        bool more = false;
+        size_t len = ISHTerminalTake(&output, (uint8_t *)records, sizeof(records), &more);
+        assert(len && len % sizeof(Record) == 0 && len / sizeof(Record) <= remaining);
+        if (more) enqueue();
+        remaining -= len / sizeof(Record);
+        pthread_mutex_lock(&queueLock);
+        for (size_t i = 0; i < len / sizeof(Record); i++) {
+            Record record = records[i];
+            assert(record.writer < WriterCount);
+            assert(record.sequence == delivered[record.writer]);
+            delivered[record.writer]++;
+        }
+        pthread_cond_broadcast(&changed);
+        pthread_mutex_unlock(&queueLock);
+    }
+    for (int i = 0; i < WriterCount; i++) {
+        assert(pthread_join(writers[i], NULL) == 0);
+        assert(delivered[i] == BatchCount * BatchSize);
+    }
+    assert(!queued && output.count == 0);
+}
+
 int main(void) {
     for (size_t i = 0; i < sizeof(input); i++)
         input[i] = (uint8_t)((i * 197 + i / 101) % 256);
@@ -97,5 +169,6 @@ int main(void) {
     for (int i = 0; i < 4; i++) assert(seen[i] == 30000);
     append(1);
     drain(1);
-    puts("Terminal output wrap, overflow, wakeup and concurrent writers passed");
+    live_handoff();
+    puts("Terminal output wrap, overflow, wakeup, concurrent writes and live handoff passed");
 }

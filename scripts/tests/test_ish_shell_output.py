@@ -1,12 +1,24 @@
-"""Exercise the same post-exit Swift code as the offline iSH benchmark."""
+"""Exercise the iSH terminal queue and the post-exit Swift output path."""
+from pathlib import Path
+import shutil
 import subprocess
+import tempfile
 import unittest
 
 from bench_ish_bot import adapters
-from test_chat_review import src
+from test_chat_review import ROOT, src
 
 
 class ShellOutputTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("clang") or shutil.which("cc"), "C compiler required")
+    def test_terminal_output_handoff(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "terminal"
+            subprocess.run([shutil.which("clang") or "cc", "-std=c11", "-O2", "-pthread", "-Wall", "-Werror",
+                            "-I", ROOT / "src/ios/iSH", ROOT / "scripts/ios-unit-tests/ISHTerminalOutputTests.c",
+                            "-o", binary], check=True, timeout=60)
+            subprocess.run([binary], check=True, timeout=45)
+
     def test_folding_and_truncation(self):
         checks = r'''
 func check(_ raw: String, _ expected: String, exitCode: Int = 0, line: Int = #line) {
