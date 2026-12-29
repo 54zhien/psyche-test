@@ -3,7 +3,7 @@ import SQLite3
 
 @main
 enum FakeFSMetadataRegression {
-    static func main() throws {
+    static func main() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("fakefs-\(UUID().uuidString)")
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
@@ -120,5 +120,39 @@ enum FakeFSMetadataRegression {
         precondition(scalar("SELECT count(*) FROM paths WHERE path=CAST('/mount/sub/file 519' AS BLOB)") == 1)
         precondition(scalar("SELECT count(*) FROM stats LEFT JOIN paths USING(inode) WHERE path IS NULL") == 0)
         print("PASS bounded tree batches, hidden file policy and symlink loop")
+
+        let workspace = root.appendingPathComponent("workspace")
+        try fm.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let before = try ISHShellFileSnapshot(at: workspace, linuxPrefix: "/var/psyche/workspace")
+        let regular = workspace.appendingPathComponent("first file.txt")
+        let hidden = workspace.appendingPathComponent(".hidden")
+        let when = Date(timeIntervalSince1970: 1_700_000_000)
+        try Data([1]).write(to: regular)
+        try fm.setAttributes([.modificationDate: when], ofItemAtPath: regular.path)
+        try Data().write(to: hidden)
+        try fm.createSymbolicLink(at: workspace.appendingPathComponent("alias"), withDestinationURL: databaseURL)
+        let created = try before.changedPaths()
+        precondition(created == ["/var/psyche/workspace/first file.txt"])
+        let after = try ISHShellFileSnapshot(at: workspace, linuxPrefix: "/var/psyche/workspace")
+        let unchangedPaths = try after.changedPaths()
+        precondition(unchangedPaths.isEmpty)
+        try Data([2]).write(to: regular, options: .atomic)
+        try fm.setAttributes([.modificationDate: when], ofItemAtPath: regular.path)
+        let other = workspace.appendingPathComponent("a.txt")
+        try Data([3]).write(to: other)
+        let changed = try after.changedPaths()
+        precondition(changed == ["/var/psyche/workspace/a.txt", "/var/psyche/workspace/first file.txt"])
+        try fm.removeItem(at: regular)
+        let remaining = try after.changedPaths()
+        precondition(remaining == ["/var/psyche/workspace/a.txt"])
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try after.changedPaths()
+        }
+        do {
+            _ = try await task.value
+            fatalError("Cancelled scan returned a partial file list")
+        } catch is CancellationError {}
+        print("PASS shell snapshots, same-time replacements, hidden files, symlink targets and cancellation")
     }
 }

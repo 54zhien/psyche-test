@@ -584,11 +584,13 @@ extension AIChatViewModel {
                 }
             }
 
+            let preSnapshot = await ISHShellFiles.shared.snapshot()
+            if commandCancelledByUser || Task.isCancelled { throw CancellationError() }
+
             // [T-aojit-shell-stats] Counters before the command; the [AOJIT]
             // log line after it reports what this command compiled and how
             // much of it came from AOT images.
             let aojitToken = await AOJITShellStats.begin()
-            let preSnapshot = snapshotPsycheFiles()
             let result: CommandResult
             do {
                 var lineBuffer: [String] = []
@@ -714,27 +716,8 @@ extension AIChatViewModel {
             }
             toolSuccess = result.exitCode == 0
 
-            // Scan for new/modified files under /var/psyche/
-            let postSnapshot = snapshotPsycheFiles()
-            let newOrModified = postSnapshot.filter { key, date in
-                preSnapshot[key] == nil || preSnapshot[key]! < date
-            }
-            if !newOrModified.isEmpty {
-                var metadata = FakeFSMetadata.Batch()
-                for (path, _) in newOrModified {
-                    var isDir: ObjCBool = false
-                    if let hostURL = resolveHostPath(path) {
-                        FileManager.default.fileExists(atPath: hostURL.path, isDirectory: &isDir)
-                    }
-                    metadata.add(path, isDirectory: isDir.boolValue, includingParents: true)
-                }
-                RootfsManager.shared.registerFakefsBatch(metadata)
-                toolOutput += "\n\n[psyche] New/modified files:"
-                for path in newOrModified.keys.sorted() {
-                    if let url = linuxPathToPsycheURL(path) {
-                        toolOutput += "\n  \(url)"
-                    }
-                }
+            if let preSnapshot, !Task.isCancelled {
+                toolOutput += await ISHShellFiles.shared.report(since: preSnapshot)
             }
 
             let (redactedOut, redactHits) = EnvVarRedactor.redactIfEnabled(toolOutput)
@@ -852,7 +835,7 @@ extension AIChatViewModel {
                 let linuxPath = screenshot.linuxPath
                 toolImageLinuxPath = linuxPath
 
-                if let psycheURL = linuxPathToPsycheURL(linuxPath) {
+                if let psycheURL = Self.linuxPathToPsycheURL(linuxPath) {
                     toolOutput += "\npsyche_url: \(psycheURL)"
                 }
             }
@@ -866,7 +849,7 @@ extension AIChatViewModel {
                 try? fetchData.write(to: persistPath)
 
                 let linuxPath = "\(Self.psycheBrowserLinuxDir)/\(fetchName)"
-                if let psycheURL = linuxPathToPsycheURL(linuxPath) {
+                if let psycheURL = Self.linuxPathToPsycheURL(linuxPath) {
                     toolOutput += "\npsyche_url: \(psycheURL)"
                 }
             }
@@ -1383,7 +1366,7 @@ extension AIChatViewModel {
             ctLogger.info("♻️[OffloadReadback] file_read id:\(tu.id.prefix(8)) returned offload-store content — truncated WITHOUT writing a second copy")
         } else if toolOutput.count > maxToolResultLength {
             let offloadResult = offloadToolOutput(toolOutput, toolName: tu.name, toolId: tu.id)
-            let offloadPsycheURL = linuxPathToPsycheURL(offloadResult.linuxPath)
+            let offloadPsycheURL = Self.linuxPathToPsycheURL(offloadResult.linuxPath)
             let truncatedBody: String
             if tu.name == "shell_execute" || tu.name == "browser_use" {
                 let halfLen = maxToolResultLength / 2

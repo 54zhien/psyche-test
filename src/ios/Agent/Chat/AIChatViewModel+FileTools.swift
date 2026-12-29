@@ -3,6 +3,43 @@ import UIKit
 
 private let logger = AppLogger(category: "AIChatVM")
 
+/// Serialize just the short filesystem walks. Commands still run concurrently
+/// and each owns its own before-image, even across different chat sessions.
+actor ISHShellFiles {
+    static let shared = ISHShellFiles()
+
+    func snapshot() -> ISHShellFileSnapshot? {
+        let prefix = AIChatViewModel.psycheLinuxBaseDir
+        let base = RootfsManager.shared.dataPath.appendingPathComponent(String(prefix.dropFirst()), isDirectory: true)
+        do {
+            return try ISHShellFileSnapshot(at: base, linuxPrefix: prefix)
+        } catch {
+            if !Task.isCancelled { logger.warning("[ShellFiles] Snapshot failed: \(error)") }
+            return nil
+        }
+    }
+
+    func report(since snapshot: ISHShellFileSnapshot) -> String {
+        do {
+            let paths = try snapshot.changedPaths()
+            guard !paths.isEmpty else { return "" }
+            var batch = FakeFSMetadata.Batch()
+            var links: [String] = []
+            for path in paths {
+                guard !Task.isCancelled else { return "" }
+                batch.add(path, isDirectory: false, includingParents: true)
+                if let link = AIChatViewModel.linuxPathToPsycheURL(path) { links.append(link) }
+            }
+            RootfsManager.shared.registerFakefsBatch(batch)
+            guard !links.isEmpty else { return "" }
+            return "\n\n[psyche] New/modified files:\n  " + links.joined(separator: "\n  ")
+        } catch {
+            if !Task.isCancelled { logger.warning("[ShellFiles] Change scan failed: \(error)") }
+            return ""
+        }
+    }
+}
+
 // MARK: - File Tool Execution
 
 extension AIChatViewModel {
@@ -55,46 +92,6 @@ extension AIChatViewModel {
             """,
             success: false
         )
-    }
-
-    /// Snapshot all files under /var/psyche/ with their modification dates.
-    func snapshotPsycheFiles() -> [String: Date] {
-        let fm = FileManager.default
-        guard let hostBase = resolveHostPath(Self.psycheLinuxBaseDir) else { return [:] }
-        guard fm.fileExists(atPath: hostBase.path) else { return [:] }
-        // Resolve symlinks (e.g. /var → /private/var) so path prefix stripping works reliably.
-        let resolvedBase = hostBase.resolvingSymlinksInPath().path
-
-        // Collect file URLs first in an autoreleasepool, then process.
-        // FileManager.enumerator can encounter stale entries when iSH modifies
-        // the filesystem concurrently — guard against nil / invalid URLs.
-        var fileURLs: [URL] = []
-        autoreleasepool {
-            guard let enumerator = fm.enumerator(at: hostBase,
-                                                 includingPropertiesForKeys: [.contentModificationDateKey],
-                                                 options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return }
-            while let obj = enumerator.nextObject() {
-                guard let fileURL = obj as? URL else { continue }
-                fileURLs.append(fileURL)
-            }
-        }
-
-        var result: [String: Date] = [:]
-        result.reserveCapacity(fileURLs.count)
-        for fileURL in fileURLs {
-            autoreleasepool {
-                var isDir: ObjCBool = false
-                guard fm.fileExists(atPath: fileURL.path, isDirectory: &isDir) else { return }
-                if isDir.boolValue { return }
-
-                let resolvedFile = fileURL.resolvingSymlinksInPath().path
-                let relativePath = resolvedFile.replacingOccurrences(of: resolvedBase, with: "")
-                let linuxPath = Self.psycheLinuxBaseDir + relativePath
-                let modDate = (try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date.distantPast
-                result[linuxPath] = modDate
-            }
-        }
-        return result
     }
 
     /// Resolve a psyche:// URL string to a host filesystem URL.
@@ -154,7 +151,7 @@ extension AIChatViewModel {
     }
 
     /// Convert a Linux path under /var/psyche/ to a psyche:// URL, or nil if not under /var/psyche/.
-    func linuxPathToPsycheURL(_ path: String) -> String? {
+    nonisolated static func linuxPathToPsycheURL(_ path: String) -> String? {
         let prefix = "/var/psyche/"
         guard path.hasPrefix(prefix) else { return nil }
         let rest = String(path.dropFirst(prefix.count))  // "attachments/foo.png"
@@ -187,7 +184,7 @@ extension AIChatViewModel {
             // hosts to self.sessionId — do not route it through the static
             // resolver, whose activeSessionId fallback is the frontmost-UI
             // session and wrong for background agent loops.
-            if let psycheURL = linuxPathToPsycheURL(linuxPath),
+            if let psycheURL = Self.linuxPathToPsycheURL(linuxPath),
                let resolved = resolvePsycheURL(psycheURL) {
                 let exists = FileManager.default.fileExists(atPath: resolved.path)
                 logger.notice("📂[RESOLVE-sessionFallback] \(linuxPath) → \(resolved.path) exists=\(exists) sid=\(self.sessionId ?? "nil")")
@@ -370,7 +367,7 @@ extension AIChatViewModel {
         header += "]"
 
         var output = "\(header)\n\(content)"
-        if let psycheURL = linuxPathToPsycheURL(path) {
+        if let psycheURL = Self.linuxPathToPsycheURL(path) {
             output += "\npsyche_url: \(psycheURL)"
         }
         return FileToolResult(output: output, success: true)
@@ -565,7 +562,7 @@ extension AIChatViewModel {
         let bytesWritten = contentData.count
         let action = appendMode ? "Appended" : "Wrote"
         var result = "\(action) to \(path) (\(bytesWritten) bytes)"
-        if let psycheURL = linuxPathToPsycheURL(path) {
+        if let psycheURL = Self.linuxPathToPsycheURL(path) {
             result += "\npsyche_url: \(psycheURL)"
         }
         return FileToolResult(output: result, success: true)
@@ -653,7 +650,7 @@ extension AIChatViewModel {
         if let note = fuzzyNote {
             result += " — \(note)"
         }
-        if let psycheURL = linuxPathToPsycheURL(path) {
+        if let psycheURL = Self.linuxPathToPsycheURL(path) {
             result += "\npsyche_url: \(psycheURL)"
         }
         return FileToolResult(output: result, success: true)

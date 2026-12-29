@@ -26,7 +26,9 @@ enum ISHHostFileTree {
     ) throws {
         let hostPath = root.path
         var info = stat()
-        guard lstat(hostPath, &info) == 0 else { throw CocoaError(.fileReadNoSuchFile) }
+        guard lstat(hostPath, &info) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
         let first = Entry(path: linuxPrefix, status: info)
         try visit(first)
         guard first.isDirectory else { return }
@@ -53,6 +55,66 @@ enum ISHHostFileTree {
             #else
             try next(url)
             #endif
+        }
+    }
+}
+
+/// Keep one pre-command index. The second pass only allocates paths for
+/// changed files, never a second dictionary or a complete array of URLs.
+struct ISHShellFileSnapshot: Sendable {
+    private struct Stamp: Equatable, Sendable {
+        let inode: UInt64
+        let size: Int64
+        let seconds: Int
+        let nanoseconds: Int
+
+        init(_ status: stat) {
+            inode = UInt64(status.st_ino)
+            size = Int64(status.st_size)
+            #if canImport(Darwin)
+            let modified = status.st_mtimespec
+            #else
+            let modified = status.st_mtim
+            #endif
+            seconds = modified.tv_sec
+            nanoseconds = modified.tv_nsec
+        }
+    }
+
+    private let root: URL
+    private let linuxPrefix: String
+    private let stamps: [Data: Stamp]
+
+    init(at root: URL, linuxPrefix: String) throws {
+        self.root = root
+        self.linuxPrefix = linuxPrefix
+        var files: [Data: Stamp] = [:]
+        try Self.scan(at: root, linuxPrefix: linuxPrefix) { path, stamp in
+            files[Data(path.utf8)] = stamp
+        }
+        stamps = files
+    }
+
+    func changedPaths() throws -> [String] {
+        var paths: [String] = []
+        try Self.scan(at: root, linuxPrefix: linuxPrefix) { path, stamp in
+            // A rename over an existing file can keep its size and mtime.
+            if stamps[Data(path.utf8)] != stamp { paths.append(path) }
+        }
+        return paths.sorted()
+    }
+
+    private static func scan(at root: URL, linuxPrefix: String, visit: (String, Stamp) -> Void) throws {
+        try Task.checkCancellation()
+        do {
+            try ISHHostFileTree.walk(at: root, linuxPrefix: linuxPrefix,
+                                     options: [.skipsHiddenFiles, .skipsPackageDescendants]) { entry in
+                try Task.checkCancellation()
+                guard entry.isRegular else { return }
+                visit(entry.path, Stamp(entry.status))
+            }
+        } catch let error as POSIXError where error.code == .ENOENT {
+            // First use: the command may be the one that creates the root.
         }
     }
 }
