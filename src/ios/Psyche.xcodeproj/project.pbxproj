@@ -309,6 +309,7 @@
 		E5E0000A1 /* ExternalFileImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5E0000A2 /* ExternalFileImporter.swift */; };
 		E5F000001 /* ISHExecutionCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5F000011 /* ISHExecutionCoordinator.swift */; };
 		5E218903F60A4C81821222D4 /* ISHShellOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E0A82285FC2462E8E8F9237 /* ISHShellOutput.swift */; };
+		7CB4D132D2724A309C091C27 /* ISHShellLifecycle.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAEA38B1B9DD4D1FB387509C /* ISHShellLifecycle.swift */; };
 		E5F000002 /* PsycheFsRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5F000012 /* PsycheFsRouter.swift */; };
 		E5F00001 /* LLMProviderFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5F00002 /* LLMProviderFactory.swift */; };
 		E5F100001 /* NetworkMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5F100011 /* NetworkMonitor.swift */; };
@@ -1213,6 +1214,7 @@
 		E5E0000A2 /* ExternalFileImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalFileImporter.swift; sourceTree = "<group>"; };
 		E5F000011 /* ISHExecutionCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ISHExecutionCoordinator.swift; sourceTree = "<group>"; };
 		9E0A82285FC2462E8E8F9237 /* ISHShellOutput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ISHShellOutput.swift; sourceTree = "<group>"; };
+		FAEA38B1B9DD4D1FB387509C /* ISHShellLifecycle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ISHShellLifecycle.swift; sourceTree = "<group>"; };
 		E5F000012 /* PsycheFsRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PsycheFsRouter.swift; sourceTree = "<group>"; };
 		E5F00002 /* LLMProviderFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LLMProviderFactory.swift; sourceTree = "<group>"; };
 		E5F100011 /* NetworkMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkMonitor.swift; sourceTree = "<group>"; };
@@ -2791,6 +2793,7 @@
 			children = (
 				E5F000011 /* ISHExecutionCoordinator.swift */,
 				9E0A82285FC2462E8E8F9237 /* ISHShellOutput.swift */,
+				FAEA38B1B9DD4D1FB387509C /* ISHShellLifecycle.swift */,
 				E5F000012 /* PsycheFsRouter.swift */,
 				E5CR00011 /* ShellCommandRingBuffer.swift */,
 			);
@@ -3698,6 +3701,7 @@
 				E5T00000B /* UserMessageEntity.swift in Sources */,
 				E5F000001 /* ISHExecutionCoordinator.swift in Sources */,
 				5E218903F60A4C81821222D4 /* ISHShellOutput.swift in Sources */,
+				7CB4D132D2724A309C091C27 /* ISHShellLifecycle.swift in Sources */,
 				E5F000002 /* PsycheFsRouter.swift in Sources */,
 				E5CR00001 /* ShellCommandRingBuffer.swift in Sources */,
 				E5BRM0001 /* BrowserResourceMonitor.swift in Sources */,

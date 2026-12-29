@@ -13,39 +13,128 @@ import XCTest
 ///   • completion  — main queue (processDidExit's dispatch_after)
 ///   • completion  — global utility queue (sweepStaleContexts → finalizeContext)
 ///   • pid < 0     — the calling thread, synchronously
-///   • timeout     — main queue (asyncAfter)
+///   • timeout or deferred Stop on a global worker
 ///
-/// `claimResume()` is a local function inside the continuation closure, so it
-/// cannot be called from a test directly. These tests pin the PATTERN it uses —
-/// an NSLock-protected test-and-set — under real concurrency, which is the
-/// property the fix depends on: exactly one caller may ever win, no matter how
-/// many threads race. A regression that reintroduces a non-atomic check (or
-/// drops the lock) fails `testExactlyOneClaimWinsUnderHeavyContention`.
+/// Exercise the production registration and completion lock, including the
+/// case where the process exits before executeExecutable returns its pid.
 final class ISHContinuationResumeRaceTests: XCTestCase {
+    private let registry = ISHShellRegistry()
 
-    /// Verbatim copy of the guard installed in `ISHExecutionCoordinator.execute`.
-    /// Kept structurally identical on purpose: if the production shape changes,
-    /// this mirror should change with it and the drift is visible in review.
-    /// `@unchecked Sendable`: safety comes from the NSLock below, which is
-    /// exactly the production guarantee under test — the compiler cannot prove
-    /// it, and annotating it is what lets these racers cross queue boundaries.
-    private final class ResumeClaim: @unchecked Sendable {
-        private let lock = NSLock()
-        private var resumed = false
-        func claim() -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            if resumed { return false }
-            resumed = true
-            return true
+    private func newCommand() -> ISHShellRegistry.Command {
+        registry.command(sessionId: "P", ownerId: nil)
+    }
+
+    func testExitBeforePidNeverRegistersOrArmsTimeout() {
+        let command = newCommand()
+        XCTAssertTrue(command.claim())
+        XCTAssertFalse(command.arm(pid: 42, timeout: 0, abandon: { XCTFail() }, onTimeout: { XCTFail() }))
+        XCTAssertFalse(registry.hasRunning(sessionId: "P", ownerId: nil))
+        XCTAssertTrue(registry.targets(sessionId: nil, ownerId: nil).isEmpty)
+    }
+
+    func testArmRacingExitLeavesNoStopHandle() {
+        for _ in 0..<500 {
+            let command = newCommand()
+            DispatchQueue.concurrentPerform(iterations: 2) { i in
+                if i == 0 {
+                    _ = command.arm(pid: 1, timeout: 600, abandon: { XCTFail() }, onTimeout: { XCTFail() })
+                } else {
+                    XCTAssertTrue(command.claim())
+                }
+            }
+            XCTAssertFalse(command.isRunning)
+            XCTAssertTrue(registry.targets(sessionId: nil, ownerId: nil).isEmpty)
         }
+    }
+
+    func testStopTargetsShareOneOwnerFilterAndCannotReviveAfterPidReuse() {
+        let commands: [(String, String?, Int32)] = [
+            ("P", "P", 40), ("P", "B1", 49), ("P", "B2", 52), ("P", nil, 60), ("Q", nil, 70)
+        ]
+        let abandoned = ManagedAtomicCounter()
+        let running = commands.map { sid, owner, pid in
+            let command = registry.command(sessionId: sid, ownerId: owner)
+            XCTAssertTrue(command.arm(pid: pid, timeout: 600, abandon: {
+                if command.claim() { abandoned.increment() }
+            }, onTimeout: { XCTFail() }))
+            return command
+        }
+        defer { running.forEach { _ = $0.claim() } }
+        XCTAssertEqual(registry.targets(sessionId: "P", ownerId: nil).map(\.pid).sorted(), [40, 49, 52, 60])
+        XCTAssertEqual(registry.targets(sessionId: "P", ownerId: "P").map(\.pid).sorted(), [40, 60])
+        XCTAssertTrue(registry.hasRunning(sessionId: "P", ownerId: "B1"))
+        let pending = registry.targets(sessionId: "P", ownerId: "B1")
+        XCTAssertEqual(pending.map(\.pid), [49])
+        pending.forEach { $0.abandon() }
+        XCTAssertEqual(abandoned.value, 1)
+        XCTAssertFalse(registry.hasRunning(sessionId: "P", ownerId: "B1"))
+        XCTAssertTrue(registry.hasRunning(sessionId: "P", ownerId: "B2"))
+        let replacement = registry.command(sessionId: "P", ownerId: "B1")
+        XCTAssertTrue(replacement.arm(pid: 49, timeout: 600, abandon: { XCTFail() }, onTimeout: { XCTFail() }))
+        pending.forEach { $0.abandon() }
+        XCTAssertFalse(pending.first?.command.isRunning ?? true)
+        XCTAssertTrue(replacement.isRunning)
+        XCTAssertTrue(replacement.claim())
+        registry.forget(sessionId: "P")
+        XCTAssertEqual(registry.targets(sessionId: nil, ownerId: nil).map(\.pid), [70])
+        XCTAssertTrue(running[0].claim(), "a forgotten command can still finish")
+    }
+
+    func testTimerCanWinOnceAndUnregisterItself() {
+        let command = newCommand()
+        let done = expectation(description: "timed out")
+        XCTAssertTrue(command.arm(pid: 1, timeout: 0.001, abandon: { XCTFail() }) {
+            XCTAssertTrue(command.claim())
+            done.fulfill()
+        })
+        wait(for: [done], timeout: 3)
+        XCTAssertFalse(command.claim())
+        XCTAssertFalse(registry.hasRunning(sessionId: "P", ownerId: nil))
+    }
+
+    func testCompletedCommandReleasesTimeoutCapturesWithoutWaitingForDeadline() {
+        final class Probe {
+            let released: XCTestExpectation
+            init(_ released: XCTestExpectation) { self.released = released }
+            deinit { released.fulfill() }
+        }
+        let released = expectation(description: "timeout released")
+        let command = newCommand()
+        do {
+            let probe = Probe(released)
+            XCTAssertTrue(command.arm(pid: 1, timeout: 900, abandon: { _ = probe }) { _ = probe })
+            XCTAssertFalse(command.arm(pid: 2, timeout: 1, abandon: { XCTFail() }) { XCTFail() })
+        }
+        XCTAssertTrue(command.claim())
+        wait(for: [released], timeout: 3)
+    }
+
+    func testActivityKeepsSiblingsAndIgnoresLatePidCallbacks() {
+        var activity = ISHShellActivity()
+        let a = activity.begin()
+        let b = activity.begin()
+        let now = Date()
+        activity.start(b, pid: 7, at: now.addingTimeInterval(1))
+        activity.start(a, pid: 4, at: now)
+        XCTAssertEqual(activity.pids, [4, 7])
+        XCTAssertEqual(activity.startTime, now)
+        activity.finish(a)
+        activity.start(a, pid: 8, at: now)
+        XCTAssertEqual(activity.pids, [7])
+        XCTAssertEqual(activity.startTime, now.addingTimeInterval(1))
+        let c = activity.begin()
+        activity.removeAll()
+        activity.start(c, pid: 4, at: now)
+        activity.finish(b)
+        XCTAssertTrue(activity.pids.isEmpty)
+        XCTAssertNil(activity.startTime)
     }
 
     /// The core invariant: under heavy multi-threaded contention exactly ONE
     /// caller is allowed to resume. Anything >1 is the crash; 0 would be a hang.
     func testExactlyOneClaimWinsUnderHeavyContention() {
         for round in 0..<500 {
-            let claim = ResumeClaim()
+            let claim = newCommand()
             let winners = ManagedAtomicCounter()
             // 8 concurrent racers per round, dispatched together so they land
             // inside each other's check-then-set window as often as possible.
@@ -62,7 +151,7 @@ final class ISHContinuationResumeRaceTests: XCTestCase {
     /// than relying only on concurrentPerform's thread pool.
     func testClaimIsExclusiveAcrossDistinctQueues() {
         for _ in 0..<200 {
-            let claim = ResumeClaim()
+            let claim = newCommand()
             let winners = ManagedAtomicCounter()
             let group = DispatchGroup()
 
@@ -72,9 +161,9 @@ final class ISHContinuationResumeRaceTests: XCTestCase {
             // completion via the stale-context sweeper (global utility queue)
             group.enter()
             DispatchQueue.global(qos: .utility).async { if claim.claim() { winners.increment() }; group.leave() }
-            // timeout work item (main queue)
+            // timeout on its own queue
             group.enter()
-            DispatchQueue.main.async { if claim.claim() { winners.increment() }; group.leave() }
+            DispatchQueue.global(qos: .utility).async { if claim.claim() { winners.increment() }; group.leave() }
             // pid < 0, synchronous on the calling thread
             group.enter()
             DispatchQueue.global(qos: .userInitiated).async { if claim.claim() { winners.increment() }; group.leave() }
@@ -95,7 +184,7 @@ final class ISHContinuationResumeRaceTests: XCTestCase {
     /// itself never re-wins (the completion path can be re-entered by the
     /// sweeper for the same context).
     func testClaimIsIdempotentAndPermanent() {
-        let claim = ResumeClaim()
+        let claim = newCommand()
         XCTAssertTrue(claim.claim(), "first caller wins")
         XCTAssertFalse(claim.claim(), "same caller must not win twice")
         XCTAssertFalse(claim.claim(), "still refused on further attempts")

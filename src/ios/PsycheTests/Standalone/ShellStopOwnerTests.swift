@@ -20,42 +20,57 @@ func source(_ rel: String) -> String {
     return (try? String(contentsOf: here.appendingPathComponent(rel), encoding: .utf8)) ?? ""
 }
 
-struct OwnedPid { let pid: Int32; let ownerId: String? }
-/// Port of ISHExecutionCoordinator.stopAllNonisolated's target selection.
-func targets(_ snap: [String: [OwnedPid]], sessionId: String?, ownerId: String?) -> [Int32] {
-    var out: [Int32] = []
-    for (sid, entries) in snap where sessionId == nil || sid == sessionId {
-        for e in entries where e.pid > 0 {
-            if let ownerId, (e.ownerId ?? sid) != ownerId { continue }
-            out.append(e.pid)
-        }
-    }
-    return out.sorted()
-}
-// Parent P runs one command; its sub agents B1 and B2 each run one; an MCP
-// helper was filed with no owner under P's workspace.
-let snap: [String: [OwnedPid]] = [
-    "P": [OwnedPid(pid: 40, ownerId: "P"), OwnedPid(pid: 49, ownerId: "B1"),
-          OwnedPid(pid: 52, ownerId: "B2"), OwnedPid(pid: 60, ownerId: nil)],
-    "Q": [OwnedPid(pid: 70, ownerId: "Q")],
-]
-print("══ [1] who gets killed ══")
-check("OLD (no owner filter): stopping B1 kills P, B1, B2 and the MCP helper", targets(snap, sessionId: "P", ownerId: nil) == [40, 49, 52, 60])
-check("NEW: stopping B1 kills only B1's command", targets(snap, sessionId: "P", ownerId: "B1") == [49])
-check("NEW: stopping B2 kills only B2's command", targets(snap, sessionId: "P", ownerId: "B2") == [52])
-check("NEW: the parent's Stop kills its own command and the unowned one filed under it", targets(snap, sessionId: "P", ownerId: "P") == [40, 60])
-check("another conversation is never touched", !targets(snap, sessionId: "P", ownerId: "P").contains(70))
-
-print("\n══ [2] source ══")
 let coord = source("Agent/ISH/ISHExecutionCoordinator.swift")
+let lifecycle = source("Agent/ISH/ISHShellLifecycle.swift")
 let cmd = source("Agent/Chat/AIChatViewModel+ISHCommand.swift")
 let bg = source("Agent/Chat/AIChatViewModel+BackgroundTask.swift")
-check("in-flight entries carry the issuing session",
-      coord.contains("let ownerId: String?")
-      && coord.contains("let entry = InflightExec(id: myId, ownerId: ownerId")
-      && coord.contains("perSessionInflight[sessionId, default: []].append(entry)"))
-check("the lock-free snapshot keeps the owner", coord.contains("OwnedPid(pid: $0.pid, ownerId: $0.ownerId)"))
-check("stop filters by owner (unowned = the workspace key)", coord.contains("if let ownerId, (entry.ownerId ?? sid) != ownerId { continue }"))
+
+func runOwnerChecks() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let test = lifecycle + #"""
+
+
+    let registry = ISHShellRegistry()
+    let owners: [(String, String?, Int32)] = [
+        ("P", "P", 40), ("P", "B1", 49), ("P", "B2", 52), ("P", nil, 60), ("Q", nil, 70)
+    ]
+    let commands = owners.map { key, owner, pid in
+        let command = registry.command(sessionId: key, ownerId: owner)
+        precondition(command.arm(pid: pid, timeout: 60, abandon: {}) { fatalError("unexpected timeout") })
+        return command
+    }
+    func targets(_ owner: String?) -> [Int32] {
+        registry.targets(sessionId: "P", ownerId: owner).map(\.pid).sorted()
+    }
+    precondition(targets(nil) == [40, 49, 52, 60])
+    precondition(targets("B1") == [49])
+    precondition(targets("B2") == [52])
+    precondition(targets("P") == [40, 60])
+    precondition(!targets("P").contains(70))
+    precondition(commands[1].claim())
+    precondition(targets("B1").isEmpty)
+    precondition(targets("B2") == [52])
+    commands.forEach { _ = $0.claim() }
+    precondition(registry.targets(sessionId: nil, ownerId: nil).isEmpty)
+    """#
+    let url = dir.appendingPathComponent("main.swift")
+    try test.write(to: url, atomically: true, encoding: .utf8)
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    process.arguments = ["swift", url.path]
+    try process.run()
+    process.waitUntilExit()
+    check("production registry isolates parent, sibling, MCP and other workspace commands",
+          process.terminationStatus == 0)
+}
+try runOwnerChecks()
+
+check("the coordinator registers and stops with the same owner filter",
+      coord.contains("Self.commands.command(sessionId: sessionId, ownerId: ownerId)")
+      && coord.contains("let pending = commands.targets(sessionId: sessionId, ownerId: ownerId)")
+      && coord.contains("signal(pending)"))
 check("shell_execute files commands under the shared workspace but owned by this session",
       cmd.contains("ownerId: sessionId,"))
 check("the user Stop passes its own session as owner",

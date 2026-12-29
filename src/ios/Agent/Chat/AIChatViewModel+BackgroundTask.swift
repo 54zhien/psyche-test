@@ -738,10 +738,8 @@ extension AIChatViewModel {
         // here because runningCommandPids was empty. Bail only when NONE apply,
         // so random taps don't poison the flag for a future real invocation.
         let browserLoading = browserTabPool.hasLoadingTab
-        // [T-shell-stop-abandon] Ask the coordinator too: `runningCommandPids`
-        // is one slot that concurrent tools overwrite and the first Stop
-        // clears, so a command still stuck after that first tap left every
-        // further tap a silent no-op.
+        // Stop clears the UI immediately. A second tap must still be able
+        // to stop a process that has not finished after the first signal.
         let shellRunning = (fsSessionId ?? sessionId).map {
             ISHExecutionCoordinator.hasStoppableCommand(sessionId: $0, ownerId: sessionId)
         } ?? false
@@ -772,8 +770,7 @@ extension AIChatViewModel {
             // no `Coordinator stopping command` line at all — the user
             // pressed Stop and the code never ran.
             //
-            // Killing needs nothing from the actor but the pid, which is
-            // mirrored under a lock, so this runs right here on the caller.
+            // The registry can snapshot targets directly on the caller.
             // Only THIS session's pids. The coordinator has
             // always keyed in-flight pids by session and accepted the filter;
             // calling it unfiltered meant a Stop in one chat killed the shell
@@ -804,8 +801,7 @@ extension AIChatViewModel {
             // ends even when the process is stuck in host I/O.
             logger.info("⏹️ stopCurrentCommand — signalled \(killed) shell command(s) sid=\(self.sessionId?.prefix(8) ?? "nil"); abandon after \(ISHExecutionCoordinator.stopAbandonGrace)s if still running")
         }
-        runningCommandPids.removeAll()
-        commandStartTime = nil
+        commandActivity.removeAll()
     }
 
     func clearChat() {

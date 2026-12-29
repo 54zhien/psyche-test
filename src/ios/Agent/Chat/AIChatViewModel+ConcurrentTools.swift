@@ -77,22 +77,6 @@ extension AIChatViewModel {
     /// `ConcurrencyLimits` ([T-limits-per-parent]).
     static var maxConcurrentTools: Int { ConcurrencyLimits.toolsPerTurn }
 
-    /// Set-typed view of currently-running shell PIDs.
-    ///
-    /// Backed by the singular `runningCommandPid: Int32` slot on
-    /// AIChatViewModel so `AIChatViewModel+ISHCommand`'s pidCallback
-    /// (which assigns `runningCommandPid = pid`) keeps working
-    /// unchanged. The stop button enumerates this Set to kill every
-    /// in-flight shell across a concurrent batch. When per-task PID
-    /// tracking lands this can be promoted to true Set storage with
-    /// per-task insert/remove.
-    ///
-    /// [T-ios-concurrent-toolcall-dup-id]
-    var runningCommandPids: Set<Int32> {
-        get { runningCommandPid > 0 ? [runningCommandPid] : [] }
-        set { runningCommandPid = newValue.first ?? 0 }
-    }
-
     /// Tiny actor wrapping the per-turn image budget so concurrent tool
     /// tasks can race-free claim a slot for their image bytes.
     /// `reserveSlot()` returns true iff a slot was claimed; the caller

@@ -50,13 +50,8 @@ actor ISHExecutionCoordinator {
         }
     }
 
-    private struct InflightExec {
-        let id: UUID
-        /// Sibling agents share a workspace but must stop independently.
-        let ownerId: String?
-        var pid: Int32 = 0
-    }
-    private var perSessionInflight: [String: [InflightExec]] = [:]
+    // Both Stop paths read the same registration, without an actor hop.
+    private static let commands = ISHShellRegistry()
 
     /// Set of sessions for which the static (memory/skills/shared/external)
     /// mount layer has been initialized. The per-session 4 buckets are now
@@ -85,20 +80,6 @@ actor ISHExecutionCoordinator {
             throw ISHCoordinatorError.kernelNotBooted
         }
 
-        let myId = UUID()
-        let entry = InflightExec(id: myId, ownerId: ownerId)
-        perSessionInflight[sessionId, default: []].append(entry)
-        syncInflightPidSnapshot()
-
-        defer {
-            if var queue = perSessionInflight[sessionId],
-               let idx = queue.firstIndex(where: { $0.id == myId }) {
-                queue.remove(at: idx)
-                perSessionInflight[sessionId] = queue.isEmpty ? nil : queue
-                syncInflightPidSnapshot()
-            }
-        }
-
         try Task.checkCancellation()
 
         mountedSessionId = sessionId
@@ -108,7 +89,6 @@ actor ISHExecutionCoordinator {
 
         return try await runCommand(
             sessionId: sessionId,
-            myId: myId,
             ownerId: ownerId,
             fsContext: fsContext,
             command: command,
@@ -199,41 +179,19 @@ actor ISHExecutionCoordinator {
     /// Kill all currently-running commands across every session. Kept as the
     /// "broad stop" used by emergency cancel paths.
     func stopCurrentCommand() {
-        for (sid, queue) in perSessionInflight {
-            for entry in queue where entry.pid > 0 {
-                let pid = entry.pid
-                // Off the actor's executor:
-                // killProcessGroup can block on the kernel's pids_lock, and
-                // holding the coordinator actor for that stalls every other
-                // session's command dispatch behind it.
-                Self.killQueue.async {
-                    logger.info("Coordinator stopping command pid=\(pid) sid=\(sid)")
-                    ISHShellExecutor.killProcessGroup(pid)
-                }
-            }
-        }
+        Self.signal(Self.commands.targets(sessionId: nil, ownerId: nil))
     }
 
-    /// Kill any in-flight command(s) for the given session only. Used by the
-    /// per-session cancel path.
+    /// Kill commands filed under one workspace, including sibling agents.
     func stopCurrentCommand(sessionId: String) {
-        guard let queue = perSessionInflight[sessionId] else { return }
-        for entry in queue where entry.pid > 0 {
-            let pid = entry.pid
-            // See stopCurrentCommand().
-            Self.killQueue.async {
-                logger.info("Coordinator stopping command pid=\(pid) sid=\(sessionId)")
-                ISHShellExecutor.killProcessGroup(pid)
-            }
-        }
+        Self.signal(Self.commands.targets(sessionId: sessionId, ownerId: nil))
     }
 
     /// Drop in-flight state when a session is deleted/cleared. Does not kill
     /// processes — the caller should stopCurrentCommand(sessionId:) first if
     /// it wants a hard stop.
     func sessionDidTerminate(sessionId: String) {
-        perSessionInflight[sessionId] = nil
-        syncInflightPidSnapshot()
+        Self.commands.forget(sessionId: sessionId)
         staticMountsInitialized.remove(sessionId)
         if mountedSessionId == sessionId { mountedSessionId = nil }
     }
@@ -243,7 +201,6 @@ actor ISHExecutionCoordinator {
     /// Bridge ISHShellExecutor's callback API to async/await.
     private func runCommand(
         sessionId: String,
-        myId: UUID,
         ownerId: String?,
         fsContext: UInt64,
         command: String,
@@ -279,40 +236,9 @@ actor ISHExecutionCoordinator {
         let stdinData = scriptContent.data(using: .utf8)
 
         return try await withCheckedThrowingContinuation { continuation in
-            // [T-ish-continuation-double-resume] `resumed` is read and written
-            // from up to four different threads, so a bare `var` cannot guard
-            // the continuation: the check and the set are separate operations
-            // and two racers can both pass the check. Resuming a
-            // CheckedContinuation twice is a fatalError — the EXC_BREAKPOINT
-            // (SIGTRAP) crash reported 2026-08-14 21:26 on iOS 27 under
-            // "github triggered action", i.e. a long command finishing right at
-            // its timeout boundary.
-            //
-            // The racing paths and their queues:
-            //   completion  — main queue, via processDidExit's dispatch_after
-            //   completion  — GLOBAL UTILITY queue, via sweepStaleContexts →
-            //                 finalizeContext (ISHShellExecutor.m:246); this is
-            //                 why "both are on main" is not true
-            //   pid < 0     — the calling thread, synchronously
-            //   timeout     — main queue, via asyncAfter
-            //
-            // The lock covers ONLY the test-and-set. `continuation.resume` is
-            // deliberately called OUTSIDE it: that hands control back to the
-            // suspended async function, and running it under a lock is exactly
-            // the "arbitrary caller code while holding a lock" hazard that
-            // ISHShellExecutor's own sweeper documents. Both the lock and the
-            // flag are per-call locals, so there is no cross-command contention.
-            let resumeLock = NSLock()
-            var resumed = false
-            /// True for exactly one caller — the one that owns the resume.
-            func claimResume() -> Bool {
-                resumeLock.lock()
-                defer { resumeLock.unlock() }
-                if resumed { return false }
-                resumed = true
-                return true
-            }
-            var timeoutWork: DispatchWorkItem?
+            // [T-ish-continuation-double-resume] Exit, launch failure, Stop
+            // and timeout race across queues, even before the pid is known.
+            let launch = Self.commands.command(sessionId: sessionId, ownerId: ownerId)
 
             // [T-ish-shell-timeout-preserve-output] Mirror every line the
             // command emits, so a timeout can hand back what it actually
@@ -327,7 +253,7 @@ actor ISHExecutionCoordinator {
             //
             // Locked, not a bare `var`: lines arrive on the MAIN queue
             // (ISHShellExecutor dispatches them there) while the timeout body
-            // runs on `killQueue`, so the two genuinely race. The lock is a
+            // runs on a utility queue, so the two genuinely race. The lock is a
             // per-call local, so there is no cross-command contention.
             let partialLock = NSLock()
             var partial = ISHShellOutputTail(limit: Self.kMaxPartialOutputChars)
@@ -360,13 +286,8 @@ actor ISHExecutionCoordinator {
                 lineCallback: { line, _ in
                 recordPartial(line)
                 lineCallback(line)
-            }, completion: { [weak self] result in
-                guard claimResume() else { return }
-                timeoutWork?.cancel()
-                Self.unregisterAbandon(myId)
-
-                Task { await self?.recordInflightPid(sessionId: sessionId, id: myId, pid: 0) }
-
+            }, completion: { result in
+                guard launch.claim() else { return }
                 var output = result.output
                 let errOutput = result.errorOutput
                 if !errOutput.isEmpty {
@@ -386,8 +307,8 @@ actor ISHExecutionCoordinator {
                 continuation.resume(returning: ISHCommandResult(output: output, exitCode: Int(result.exitCode)))
             })
 
-            if pid < 0 {
-                guard claimResume() else { return }
+            if pid <= 0 {
+                guard launch.claim() else { return }
                 let errorMsg: String
                 switch ISHShellExecutorError(rawValue: Int(pid)) {
                 case .processCreationFailed:
@@ -405,10 +326,6 @@ actor ISHExecutionCoordinator {
                 continuation.resume(returning: ISHCommandResult(output: "Error: \(errorMsg)", exitCode: -1))
                 return
             }
-
-            // Track PID
-            Task { await self.recordInflightPid(sessionId: sessionId, id: myId, pid: pid) }
-            pidCallback(pid)
 
             /// Hand back what the command printed, then why the transcript
             /// stops. The notice goes AFTER the output: the model reads in
@@ -434,32 +351,22 @@ actor ISHExecutionCoordinator {
             // kill, the tool gets its result now and the process is left
             // behind (its reader context is released so it does not leak).
             func abandon() {
-                guard claimResume() else { return }
-                timeoutWork?.cancel()
-                Self.unregisterAbandon(myId)
-                Task { await self.recordInflightPid(sessionId: sessionId, id: myId, pid: 0) }
+                guard launch.claim() else { return }
                 pidCallback(0)
                 let notice = "[Stopped by user. The command did not exit within \(Int(Self.stopAbandonGrace))s of the stop signal - it is probably blocked in file I/O (for example an iCloud folder waiting to sync) - so Psyche stopped waiting for it.]"
                 let output = outputEndingWith(notice, emptyNotice: notice)
                 logger.warning("[ShellStop] abandoned pid=\(pid) sid=\(sessionId.prefix(8)) — no exit \(Self.stopAbandonGrace)s after stop")
                 continuation.resume(returning: ISHCommandResult(output: output, exitCode: -1))
                 Self.killQueue.async {
-                    // Stop's nonisolated sweep
-                    // can run before the spawn's `recordInflightPid` Task
-                    // lands, so it sees no pid and sends no signal; this is
-                    // then the only chance to stop the process. killProcessGroup
-                    // is idempotent and a no-op for an already-dead pid, so
-                    // sending it again after a Stop kill is safe.
+                    // Retry if the first signal did not stop the command.
                     ISHShellExecutor.killProcessGroup(pid)
                     ISHShellExecutor.finalizeTimedOutPid(pid)
                 }
             }
-            Self.registerAbandon(myId, sessionId: sessionId, ownerId: ownerId, abandon)
 
             // Timeout safety net
-            let work = DispatchWorkItem { [weak self] in
-                guard claimResume() else { return }
-                Self.unregisterAbandon(myId)
+            let armed = launch.arm(pid: pid, timeout: effectiveTimeout, abandon: abandon) {
+                guard launch.claim() else { return }
                 // [T-shell-stop-abandon] The tool gets its result FIRST; the
                 // kill follows on killQueue. killProcessGroup takes the
                 // kernel's pids_lock and can block for an unbounded time, and
@@ -467,7 +374,6 @@ actor ISHExecutionCoordinator {
                 // scheduling this on killQueue at all) let one blocked kill
                 // hold every later timeout and Stop behind it, so a command
                 // stuck in host I/O outlived its own timeout.
-                Task { await self?.recordInflightPid(sessionId: sessionId, id: myId, pid: 0) }
                 pidCallback(0)
                 let notice = "[Command timed out after \(Int(effectiveTimeout))s"
                 let timedOutput = outputEndingWith(
@@ -488,30 +394,12 @@ actor ISHExecutionCoordinator {
                     ISHShellExecutor.finalizeTimedOutPid(pid)
                 }
             }
-            timeoutWork = work
-            // Not on killQueue (see above): a blocked kill there must not
-            // delay the timeout itself.
-            DispatchQueue.global(qos: .utility).asyncAfter(
-                deadline: .now() + effectiveTimeout,
-                execute: work
-            )
+            if armed { pidCallback(pid) }
         }
     }
 
-    private func recordInflightPid(sessionId: String, id: UUID, pid: Int32) {
-        guard var queue = perSessionInflight[sessionId],
-              let idx = queue.firstIndex(where: { $0.id == id })
-        else { return }
-        queue[idx].pid = pid
-        perSessionInflight[sessionId] = queue
-        // The pid is only known here, so this is the sync that actually makes
-        // a running command killable from the nonisolated stop path.
-        syncInflightPidSnapshot()
-    }
+    // MARK: - Mounts
 
-    // MARK: - Mount Logic
-
-    /// Bind-mount a session's psyche directories into iSH-visible /var/psyche/.
     private func performMount(_ sid: String) {
         let mountStart = CFAbsoluteTimeGetCurrent()
         let fm = FileManager.default
@@ -681,139 +569,38 @@ actor ISHExecutionCoordinator {
     private static let mountedSidLock = NSLock()
     nonisolated(unsafe) private static var mountedSidStorage: String?
 
-    /// [T-shell-stop-blocked-by-actor] Lock-protected mirror of the live PIDs
-    /// in `perSessionInflight`, so STOP can kill them without entering this
-    /// actor.
-    ///
-    /// The stop path used to be actor-isolated, which made it useless in the
-    /// exact situation it exists for: `Task { await stop… }` has to queue on
-    /// the coordinator, and when a guest process is wedged holding iSH's
-    /// global `pids_lock` the coordinator is precisely what is blocked. The
-    /// user pressed Stop and nothing happened — the field crash on
-    /// 2026-08-23 20:11 has no `Coordinator stopping command` line anywhere,
-    /// because the kill never got a turn to run.
-    ///
-    /// Killing is a plain `ISHShellExecutor` call that needs no actor state
-    /// beyond the pid, so it reads from here instead. Same rationale as
-    /// `mountedSidStorage` directly above.
-    private static let inflightPidLock = NSLock()
-    private struct OwnedPid { let pid: Int32; let ownerId: String? }
-    nonisolated(unsafe) private static var inflightPidStorage: [String: [OwnedPid]] = [:]
+    // MARK: - [T-shell-stop-abandon] Nonisolated Stop
 
-    /// Mirror the actor's in-flight table into the lock-protected snapshot.
-    /// Called from every site that mutates `perSessionInflight`.
-    private func syncInflightPidSnapshot() {
-        var snap: [String: [OwnedPid]] = [:]
-        for (sid, queue) in perSessionInflight {
-            let pids = queue.filter { $0.pid > 0 }.map { OwnedPid(pid: $0.pid, ownerId: $0.ownerId) }
-            if !pids.isEmpty { snap[sid] = pids }
-        }
-        Self.inflightPidLock.lock()
-        Self.inflightPidStorage = snap
-        Self.inflightPidLock.unlock()
-    }
-
-    // MARK: - [T-shell-stop-abandon] Abandon handles
-
-    /// How long Stop waits for a killed command to exit before it gives the
-    /// tool its result anyway.
     static let stopAbandonGrace: TimeInterval = 3
 
-    private struct AbandonEntry {
-        let sessionId: String
-        let ownerId: String?
-        let abandon: () -> Void
-    }
-    private static let abandonLock = NSLock()
-    nonisolated(unsafe) private static var abandonHandlers: [UUID: AbandonEntry] = [:]
-
-    nonisolated private static func registerAbandon(_ id: UUID, sessionId: String, ownerId: String?,
-                                                    _ abandon: @escaping () -> Void) {
-        abandonLock.lock()
-        abandonHandlers[id] = AbandonEntry(sessionId: sessionId, ownerId: ownerId, abandon: abandon)
-        abandonLock.unlock()
-    }
-
-    nonisolated private static func unregisterAbandon(_ id: UUID) {
-        abandonLock.lock()
-        abandonHandlers.removeValue(forKey: id)
-        abandonLock.unlock()
-    }
-
-    /// The running commands Stop may target: `sessionId` is the workspace key
-    /// commands are filed under, `ownerId` the session that issued them
-    /// (same rule as the kill: an entry without an owner belongs to the key).
-    nonisolated private static func abandonEntries(sessionId: String?, ownerId: String?) -> [AbandonEntry] {
-        abandonLock.lock()
-        defer { abandonLock.unlock() }
-        return abandonHandlers.values.filter { e in
-            (sessionId == nil || e.sessionId == sessionId)
-                && (ownerId == nil || (e.ownerId ?? e.sessionId) == ownerId)
-        }
-    }
-
-    /// Whether Stop has anything to stop for this session, independent of the
-    /// view model's single pid slot (which concurrent tools overwrite and the
-    /// first Stop clears, leaving a second tap with nothing to act on).
     nonisolated static func hasStoppableCommand(sessionId: String, ownerId: String?) -> Bool {
-        !abandonEntries(sessionId: sessionId, ownerId: ownerId).isEmpty
+        commands.hasRunning(sessionId: sessionId, ownerId: ownerId)
     }
 
-    /// Kill every in-flight command, or just one session's, WITHOUT entering
-    /// the actor. Safe to call from any thread; returns how many pids it
-    /// signalled so the caller can log a real outcome.
-    @discardableResult
-    nonisolated static func stopAllNonisolated(sessionId: String? = nil, ownerId: String? = nil) -> Int {
-        inflightPidLock.lock()
-        let snapshot = inflightPidStorage
-        inflightPidLock.unlock()
-
-        // [T-shell-stop-owner] With an owner, only the commands that session
-        // issued. A command filed without one (MCP, on-demand bash) belongs to
-        // the workspace key itself, which is what it was killed as before.
-        var targets: [(sid: String, pid: Int32)] = []
-        for (sid, entries) in snapshot where sessionId == nil || sid == sessionId {
-            for entry in entries where entry.pid > 0 {
-                if let ownerId, (entry.ownerId ?? sid) != ownerId { continue }
-                targets.append((sid, entry.pid))
-            }
-        }
-
-        // The sweep itself is handed to
-        // killQueue instead of running on the caller.
-        //
-        // [T-shell-stop-blocked-by-actor] is still honoured: the point of that
-        // note is that the kill must not queue behind the COORDINATOR ACTOR,
-        // because the actor is exactly what a wedged guest process blocks. It
-        // does not require the main thread. The pids are already snapshotted
-        // above under their own lock, so everything the sweep needs is in hand
-        // and no actor is involved either way.
-        //
-        // Stop stays responsive for the opposite reason to before: killing can
-        // block on the kernel's pids_lock, and this caller is @MainActor
-        // (AIChatViewModel.stopCurrentCommand), so running it inline froze the
-        // UI for as long as the lock was held — up to a 10s watchdog kill.
-        // Async here means the tap returns immediately and the signals still go
-        // out in order on a serial queue.
-        for (sid, pid) in targets {
+    /// [T-shell-stop-blocked-by-actor] The kernel's pids_lock can block.
+    /// Neither the UI nor the coordinator should queue behind a signal.
+    nonisolated private static func signal(_ targets: [ISHShellRegistry.Target]) {
+        for target in targets {
             Self.killQueue.async {
-                logger.info("Coordinator stopping command pid=\(pid) sid=\(sid) (nonisolated)")
+                guard target.command.isRunning else { return }
+                let pid = target.pid
+                logger.info("Coordinator stopping command pid=\(pid) sid=\(target.command.sessionId) (nonisolated)")
                 ISHShellExecutor.killProcessGroup(pid)
             }
         }
-        // [T-shell-stop-abandon] Whatever has not exited by the grace period
-        // gets its result anyway (a no-op for a command that did exit: its
-        // completion already claimed the resume). Off killQueue, so a kill
-        // blocked there cannot hold this back.
-        let pending = abandonEntries(sessionId: sessionId, ownerId: ownerId)
-        if !pending.isEmpty {
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + stopAbandonGrace) {
-                for entry in pending { entry.abandon() }
-            }
+    }
+
+    /// Snapshot once so a new command in the same workspace cannot be swept
+    /// into the grace period after Stop has picked the processes to signal.
+    @discardableResult
+    nonisolated static func stopAllNonisolated(sessionId: String? = nil, ownerId: String? = nil) -> Int {
+        let pending = commands.targets(sessionId: sessionId, ownerId: ownerId)
+        guard !pending.isEmpty else { return 0 }
+        signal(pending)
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + stopAbandonGrace) {
+            for entry in pending { entry.abandon() }
         }
-        // Count of commands SIGNALLED (dispatched) or armed to be abandoned,
-        // which is what every caller logs.
-        return max(targets.count, pending.count)
+        return pending.count
     }
 
     /// Read the current mount owner without an actor hop. Safe to call from

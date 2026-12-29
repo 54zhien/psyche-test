@@ -145,6 +145,8 @@ extension AIChatViewModel {
         // stays nil so the entry records an abort, not a fake exit status.
         let result: ISHCommandResult
         do {
+            let activityId = commandActivity.begin()
+            defer { commandActivity.finish(activityId) }
             result = try await ISHExecutionCoordinator.shared.execute(
                 sessionId: sid,
                 command: command,
@@ -165,13 +167,10 @@ extension AIChatViewModel {
                     MainActor.assumeIsolated { lineCallback(line) }
                 },
                 pidCallback: { [weak self] pid in
-                    // Unlike lineCallback, pidCallback is invoked from the
-                    // coordinator actor context (not the main queue), so we
-                    // can't MainActor.assumeIsolated here. It only fires 1-2
-                    // times per command so a Task hop is fine.
+                    guard pid > 0 else { return }
+                    let started = Date()
                     Task { @MainActor in
-                        self?.runningCommandPid = pid
-                        self?.commandStartTime = pid > 0 ? Date() : nil
+                        self?.commandActivity.start(activityId, pid: pid, at: started)
                     }
                 }
             )

@@ -32,30 +32,34 @@ func flat(_ s: String) -> String {
 }
 
 let coord = source("Agent/ISH/ISHExecutionCoordinator.swift")
+let lifecycle = source("Agent/ISH/ISHShellLifecycle.swift")
 let vm = source("Agent/Chat/AIChatViewModel+BackgroundTask.swift")
 let fake = (try? String(contentsOf: iosRoot.appendingPathComponent("../../deps/ish/fs/fake.c"), encoding: .utf8)) ?? ""
 
 print("▶️  1. Stop abandons a command that does not exit")
-check("every running command registers an abandon handle; completion and timeout unregister it",
-      coord.contains("Self.registerAbandon(myId, sessionId: sessionId, ownerId: ownerId, abandon)")
-      && coord.contains("guard claimResume() else { return }\n                timeoutWork?.cancel()\n                Self.unregisterAbandon(myId)")
-      && coord.components(separatedBy: "Self.unregisterAbandon(myId)").count - 1 == 3)
-check("abandon resumes exactly once (claimResume), with the partial output and why it stopped",
-      coord.contains("func abandon() {\n                guard claimResume() else { return }")
+check("stop and timeout share the registration that every exit claims",
+      coord.contains("launch.arm(pid: pid, timeout: effectiveTimeout, abandon: abandon)")
+      && coord.components(separatedBy: "guard launch.claim() else { return }").count - 1 == 4
+      && lifecycle.contains("guard !finished, timer == nil, pid > 0")
+      && lifecycle.contains("registry.active.removeValue(forKey: ObjectIdentifier(self))")
+      && lifecycle.contains("source?.cancel()"))
+check("abandon resumes exactly once, with the partial output and why it stopped",
+      coord.contains("func abandon() {\n                guard launch.claim() else { return }")
       && coord.contains("[Stopped by user. The command did not exit within")
       && coord.contains("let output = outputEndingWith(notice, emptyNotice: notice)"))
 check("abandon releases the reader context instead of leaking it",
       coord.contains("ISHShellExecutor.killProcessGroup(pid)\n                    ISHShellExecutor.finalizeTimedOutPid(pid)"))
 check("Stop arms the abandon after the grace period, off killQueue, scoped like the kill",
       coord.contains("static let stopAbandonGrace: TimeInterval = 3")
-      && coord.contains("let pending = abandonEntries(sessionId: sessionId, ownerId: ownerId)")
-      && coord.contains("DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + stopAbandonGrace) {\n                for entry in pending { entry.abandon() }"))
+      && coord.contains("let pending = commands.targets(sessionId: sessionId, ownerId: ownerId)")
+      && coord.contains("DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + stopAbandonGrace) {\n            for entry in pending { entry.abandon() }"))
 check("abandon scoping follows the kill's owner rule (an entry without an owner belongs to its key)",
-      coord.contains("(ownerId == nil || (e.ownerId ?? e.sessionId) == ownerId)"))
+      lifecycle.contains("(ownerId == nil || (self.ownerId ?? self.sessionId) == ownerId)"))
 
 print("\n▶️  2. The timeout cannot be held back by a blocked kill")
 check("timeout is scheduled off killQueue",
-      coord.contains("DispatchQueue.global(qos: .utility).asyncAfter(\n                deadline: .now() + effectiveTimeout,\n                execute: work")
+      lifecycle.contains("DispatchSource.makeTimerSource(queue: .global(qos: .utility))")
+      && lifecycle.contains("source.schedule(deadline: .now() + timeout)")
       && !coord.contains("Self.killQueue.asyncAfter"))
 let timeoutBody = coord.components(separatedBy: "// Timeout safety net").last ?? ""
 if let resume = timeoutBody.range(of: "continuation.resume(returning: ISHCommandResult(output: timedOutput, exitCode: -1))"),

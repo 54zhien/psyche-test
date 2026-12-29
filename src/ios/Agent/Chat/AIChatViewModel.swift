@@ -1770,10 +1770,9 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// Timer that logs tool execution status while the app is backgrounded.
     var backgroundStatusTimer: Timer?
     let defaultCommandTimeout: TimeInterval = 900 // 15 minutes
-    /// PID of the currently running shell command (0 = none).
-    @Published var runningCommandPid: Int32 = 0
-    /// Start time of the currently running command (nil = no command running).
-    @Published var commandStartTime: Date?
+    @Published var commandActivity = ISHShellActivity()
+    var runningCommandPids: Set<Int32> { commandActivity.pids }
+    var commandStartTime: Date? { commandActivity.startTime }
     /// Set to `true` when the user explicitly stops a running command via the stop button.
     /// Checked after command completion so the tool_result can inform the model.
     var commandCancelledByUser = false
