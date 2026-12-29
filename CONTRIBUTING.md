@@ -39,9 +39,26 @@ Use the checks relevant to your change. The [workflow](.github/workflows/ios-bui
 | Area | Existing entry point |
 | --- | --- |
 | Storage isolation | `python3 -I scripts/ios-unit-tests/static_check.py` |
+| Offline chat, Bot and shell regressions | `python3 -B -m unittest discover -s scripts/tests -v` |
+| Bot room schema and rollback | `python3 -I scripts/ios-unit-tests/room_reliability.py` |
+| iSH metadata and file snapshots | `bash scripts/ios-unit-tests/FakeFSMetadataTests.sh` |
 | MCP CLI | In a Python environment with `httpx`, run `python3 -B -m unittest discover -s scripts/tests/psyche-mcp-cli -v` |
 | Go networking | From `deps/rclone-mobile`, run `go test -tags ts_omit_logtail,ts_omit_portmapper ./netfs ./nethub ./rcloneroute ./tsnet` |
 | Isolated iOS unit host | On macOS, see [ios-unit-tests.sh](scripts/ios-unit-tests.sh) for prerequisites and options |
 | Device build | See [compiling without signing](BUILDING.md#compile-without-signing) |
+
+### Offline performance checks
+
+Run these from the repository root with Python 3, Swift, a C compiler and SQLite development headers. The fixtures use synthetic messages and temporary files. On Linux, the SQLite checks can also use an installed xtool iPhoneOS SDK header alongside the host SQLite runtime.
+
+```sh
+python3 -B scripts/tests/bench_ish_bot.py --runs 7
+python3 -B scripts/tests/bench_ish_bot.py --rooms --runs 7
+bash scripts/ios-unit-tests/FakeFSMetadataTests.sh --bench
+```
+
+The first command measures path routing, shell output, terminal parsing, Bot recall and room mentions. The second measures SQLite restore, replay, paging, archival and delivery queries. The third checks metadata and file scans, including atomic replacements with unchanged modification times. Compare medians on the same host and check the result signatures before comparing timings. Device frame times and app memory use need a separate device run.
+
+After changing `deps/ish-patches`, rebuild the iSH headers and libraries together on macOS. Use `bash scripts/prepare-ios.sh --ish-only` for the pinned checkout, then `bash deps/build_ish.sh --all` for device and arm64 simulator. The failed-launch cleanup requires the patched kernel.
 
 Keep reviews specific to the change, respect contributors and avoid sharing private conversations or identifying details. By contributing, ensure you have the right to make your changes available under the project's [GPL-3.0 license](LICENSE). Preserve notices for third-party material.
