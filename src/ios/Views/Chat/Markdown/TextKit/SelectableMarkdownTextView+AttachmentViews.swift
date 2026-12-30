@@ -17,6 +17,7 @@ extension SelectableMarkdownTextView {
     /// Remove all attachment subviews and clear tracking state.
     /// Called when SwiftUI recycles this view for a different message.
     func clearAllAttachmentViews() {
+        attachmentRecovery = .idle
         for view in attachmentViews { view.removeFromSuperview() }
         attachmentViews.removeAll()
         attachmentViewMap.removeAll()
@@ -103,10 +104,76 @@ extension SelectableMarkdownTextView {
         )
     }
 
+    func scheduleAttachmentRecovery() {
+        lastUAVStorageLen = -1
+        guard attachmentRecovery == .idle else { return }
+        attachmentRecovery = .scheduled
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.attachmentRecovery == .scheduled else { return }
+            // Change state before the retry so another failure cannot queue
+            // itself. Reattachment and subsequent layouts remain eligible.
+            self.attachmentRecovery = .waitingForLayout
+            guard self.window != nil else { return }
+            if self.textContainer.size.width > 1 {
+                self.updateAttachmentViews()
+                self.invalidateIntrinsicContentSize()
+                self.invalidateCellSizeIfNeeded()
+            }
+            self.setNeedsLayout()
+        }
+    }
+
+    /// A failed pass can retain some views at their last good positions, so
+    /// checking only attachmentViews.isEmpty misses partially built messages.
+    func retryAttachmentLayoutIfNeeded() -> Bool {
+        guard attachmentRecovery == .waitingForLayout, window != nil,
+              textContainer.size.width > 1, bounds.height > 0 else { return false }
+        attachmentRecovery = .retryingLayout
+        updateAttachmentViews()
+        if attachmentRecovery == .retryingLayout {
+            attachmentRecovery = .waitingForLayout
+        } else if attachmentRecovery == .idle {
+            lastSizedStorageLen = -1
+            invalidateIntrinsicContentSize()
+            invalidateCellSizeIfNeeded()
+        }
+        return true
+    }
+
+    /// TextKit 1 invalidates edited storage and container geometry itself.
+    /// boundingRect lays out the requested glyphs on demand. Only recover
+    /// stale glyph properties left over from an earlier narrow container.
+    func attachmentRect(for attachment: NSTextAttachment, range: NSRange,
+                        layoutManager: NSLayoutManager) -> CGRect? {
+        var glyphs = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        var rect = layoutManager.boundingRect(forGlyphRange: glyphs, in: textContainer)
+        // A real first attachment starts at (0, 0). Test the unmodified
+        // dimensions before applying any view-width fallback.
+        // Passive layout retries must not trigger another layout by
+        // invalidating the same still-empty glyph over and over.
+        if attachmentRecovery != .retryingLayout,
+           glyphs.length == 0 || rect.isEmpty || (range.location > 0 && rect.origin == .zero) {
+            layoutManager.invalidateGlyphs(forCharacterRange: range, changeInLength: 0, actualCharacterRange: nil)
+            layoutManager.ensureLayout(forCharacterRange: range)
+            glyphs = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            rect = layoutManager.boundingRect(forGlyphRange: glyphs, in: textContainer)
+        }
+        guard glyphs.length > 0, rect.width > 0, rect.height > 0,
+              !rect.isNull, !rect.isInfinite else { return nil }
+        if let origin = inlineAttachmentOrigin(for: attachment, characterRange: range,
+                                               glyphRange: glyphs, layoutManager: layoutManager) {
+            rect.origin = origin
+        } else if range.location > 0 && rect.origin == .zero {
+            return nil
+        }
+        return rect
+    }
+
     func updateAttachmentViews() {
         // Check before deduplication. A same-length rewrite can remove every
         // attachment, in which case an empty enumeration would appear to match.
         guard containsMarkdownAttachments else {
+            attachmentRecovery = .idle
             if !attachmentViews.isEmpty || !attachmentViewMap.isEmpty { clearAllAttachmentViews() }
             return
         }
@@ -175,48 +242,35 @@ extension SelectableMarkdownTextView {
 
         let containerWidth = self.textContainer.size.width
 
-        // Ensure TextKit has laid out all glyphs including trailing attachments.
-        // UIKit may have clamped textContainer height to the current bounds, which
-        // causes glyphs beyond that height to have zero bounding rects. Temporarily
-        // expand to infinite height for both ensureLayout and boundingRect queries.
+        guard containerWidth > 1 else {
+            scheduleAttachmentRecovery()
+            return
+        }
+        // UIKit can clamp the container to the current bounds. Allow
+        // boundingRect to reach attachments beyond the previous height.
         let savedContainerHeight = self.textContainer.size.height
         if savedContainerHeight < CGFloat.greatestFiniteMagnitude {
             self.textContainer.size.height = CGFloat.greatestFiniteMagnitude
         }
-        // [T-attachment-zero-origin 2026-05-23] Invalidate glyph properties
-        // (not just layout) for the full range before ensureLayout. Otherwise
-        // TextKit retains stale glyphProp=controlCharacter cached during an
-        // earlier zero/narrow textContainer pass, leaving attachment glyphs
-        // with `boundingRect.origin == .zero` even after layout settles — the
-        // attachment view then gets pinned at (0,0) overlaying the cell's
-        // first text line. Reproducible on iPhone 15 Pro Max (tcW=370);
-        // iPad (tcW=900) escapes because its width never narrowed enough
-        // to trip the controlCharacter fallback. Pairs with the explicit
-        // `view.frame.origin = boundingRect.origin` write below.
-        layoutManager.invalidateGlyphs(forCharacterRange: fullRange, changeInLength: 0, actualCharacterRange: nil)
-        layoutManager.ensureLayout(forCharacterRange: fullRange)
-        // NOTE: we restore savedContainerHeight AFTER enumeration, not here
-
+        var needsRecovery = false
+        var tableGeneration: UInt64 = 0
         storage.enumerateAttribute(.attachment, in: fullRange, options: []) { value, range, _ in
             guard let attachment = value as? NSTextAttachment, !(attachment is MessageHighlightMark) else { return }
-            let glyphRange = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-            var boundingRect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: self.textContainer)
-            let existingView = previousViewMap[ObjectIdentifier(attachment)]
-            // TextKit may return zero-width rects when layout is invalidated but
-            // not yet recalculated (e.g. during refreshAttachmentViews after an
-            // async image load). Fall back to the text container width so
-            // attachment views are created at a usable size.
-            if boundingRect.width < 1 || (containerWidth > 0 && boundingRect.width > containerWidth) {
+            if let table = attachment as? TableAttachment { tableGeneration &+= table.contentGeneration }
+            let attachId = ObjectIdentifier(attachment)
+            guard var boundingRect = self.attachmentRect(for: attachment, range: range, layoutManager: layoutManager) else {
+                // Keep the last good position while UIKit settles. Never
+                // cover the first line with a later attachment at zero.
+                needsRecovery = true
+                if let previous = previousViewMap[attachId] {
+                    newViews.append(previous)
+                    newViewMap[attachId] = previous
+                }
+                return
+            }
+            if boundingRect.width < 1 || boundingRect.width > containerWidth {
                 boundingRect.size.width = containerWidth
             }
-            // [issue #117-4] Inline formulas: replace the line-level y with the
-            // glyph-derived one (see inlineAttachmentOrigin). nil for every
-            // other attachment kind, which keeps their existing behaviour.
-            let inlineOrigin = self.inlineAttachmentOrigin(
-                for: attachment, characterRange: range,
-                glyphRange: glyphRange, layoutManager: layoutManager)
-
-            let attachId = ObjectIdentifier(attachment)
             let view: UIView
 
             // For attachments that are cached (same object identity), reuse existing UIView
@@ -378,7 +432,6 @@ extension SelectableMarkdownTextView {
                     view = existingView
                 }
                 reusedIds.insert(attachId)
-                view.frame = CGRect(origin: inlineOrigin ?? boundingRect.origin, size: view.frame.size)
             } else if let codeBlock = attachment as? CodeBlockAttachment {
                 // New attachment object (content changed or first time).
                 // Try to reuse the previous view at the same index via updateExistingView.
@@ -447,34 +500,7 @@ extension SelectableMarkdownTextView {
                 return
             }
 
-            // [T-attachment-zero-origin 2026-05-23] Per-attachment retry: even
-            // after the up-front invalidateGlyphs(fullRange), TextKit can still
-            // return boundingRect.origin == .zero on the first query for an
-            // attachment glyph in a narrow textContainer (iPhone tcW≈370 +
-            // CJK paragraph). The diagnostic experiment showed a SECOND
-            // invalidate+ensureLayout consistently returns the real origin
-            // (e.g. (0, 99.4, 369x254)). Pinning a fresh attachment view at
-            // (0,0) overlays the cell's first text line, and the
-            // layoutSubviews fallback (line ~4677) refuses to move it
-            // because both the cached origin and boundingRect.origin are
-            // zero — so the only chance to land it correctly is right here.
-            // [issue #117-4] Re-derive the inline origin after a retry: the
-            // retry re-runs layout, so the value computed before it describes
-            // a superseded glyph position.
-            var resolvedInlineOrigin = inlineOrigin
-            if boundingRect.origin == .zero {
-                layoutManager.invalidateGlyphs(forCharacterRange: range, changeInLength: 0, actualCharacterRange: nil)
-                layoutManager.ensureLayout(forCharacterRange: NSRange(location: 0, length: storage.length))
-                let retryGlyphRange = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-                let retry = layoutManager.boundingRect(forGlyphRange: retryGlyphRange, in: self.textContainer)
-                if retry.origin != .zero {
-                    boundingRect = retry
-                    resolvedInlineOrigin = self.inlineAttachmentOrigin(
-                        for: attachment, characterRange: range,
-                        glyphRange: retryGlyphRange, layoutManager: layoutManager)
-                }
-            }
-            view.frame.origin = resolvedInlineOrigin ?? boundingRect.origin
+            view.frame.origin = boundingRect.origin
             if view.superview !== self {
                 self.addSubview(view)
             }
@@ -502,12 +528,13 @@ extension SelectableMarkdownTextView {
         attachmentViewMap = newViewMap
         // [AttachHotPath] Refresh dedupe fingerprint so the next UAV call
         // can short-circuit when storage / width / view count are unchanged.
-        lastUAVStorageLen = storage.length
-        var sum: UInt64 = 0
-        storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length), options: []) { value, _, _ in
-            if let table = value as? TableAttachment { sum &+= table.contentGeneration }
+        lastUAVStorageLen = needsRecovery ? -1 : storage.length
+        lastUAVTableGenSum = tableGeneration
+        if needsRecovery {
+            scheduleAttachmentRecovery()
+        } else {
+            attachmentRecovery = .idle
         }
-        lastUAVTableGenSum = sum
         lastUAVWidth = self.textContainer.size.width
         lastUAVViewCount = newViewMap.count
         // Force redraw so blockquote bars are painted with correct attachment
@@ -729,6 +756,7 @@ extension SelectableMarkdownTextView {
                 sub.layer.contents = nil
             }
         } else {
+            if attachmentRecovery == .waitingForLayout { setNeedsLayout() }
             // Replay any refresh dropped while we were detached. The
             // canonical case is the LAST image of a multi-image message
             // finishing its async load between scroll-out and scroll-in:

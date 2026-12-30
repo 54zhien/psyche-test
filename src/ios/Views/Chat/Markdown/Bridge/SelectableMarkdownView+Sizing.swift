@@ -58,7 +58,7 @@ extension SelectableMarkdownView {
                                   fontSize: coord.lastFontSize, finalized: finalized))
         let committed = coord.lastContentId == contentID && coord.roomMentions == roomMentions
             && coord.lastWasFinalized == finalized && coord.lastRenderedContentHash != nil
-            && uiView.rawMarkdown == markdown
+            && uiView.rawMarkdown.utf8.elementsEqual(markdown.utf8)
             && uiView.textStorage.length > 0
         var width = proposal.width ?? UIScreen.main.bounds.width
         if !width.isFinite { width = UIScreen.main.bounds.width }
@@ -263,7 +263,7 @@ extension SelectableMarkdownView {
                 let content = cachedContent ?? MarkdownContent(prepareMarkdownForRender(split.prefix))
                 coord.renderer.messageId = messageId
                 coord.renderer.blockId = blockId
-                let rendered = autoreleasepool { coord.renderer.render(blocks: content.blocks) }
+                let rendered = autoreleasepool { coord.renderer.render(blocks: content.blocks, isStreaming: isStreaming) }
                 if split.plainSuffix.isEmpty {
                     pending = roomMentions?.decorate(rendered) ?? rendered
                 } else {

@@ -102,165 +102,139 @@ func prepareMarkdownForRender(_ markdown: String) -> String {
 /// (`2**8`, `a ** b`) are never rewritten. The pass is idempotent: after the
 /// ZWSP insert the pair passes strict flanking and re-runs are no-ops.
 func fixEmphasisPairsForCJK(_ markdown: String) -> String {
-    guard markdown.contains("*") else { return markdown }
-    var out: [String] = []
-    var inFence = false
-    var fenceMarker = ""
-    for line in markdown.split(separator: "\n", omittingEmptySubsequences: false) {
-        let lineStr = String(line)
-        let trimmed = lineStr.drop(while: { $0 == " " || $0 == "\t" })
-        if !inFence, trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-            inFence = true
-            fenceMarker = String(trimmed.prefix(3))
-            out.append(lineStr)
-            continue
-        } else if inFence {
-            if trimmed.hasPrefix(fenceMarker),
-               trimmed.drop(while: { String($0) == String(fenceMarker.first!) })
-                   .allSatisfy({ $0 == " " || $0 == "\t" }) {
-                inFence = false
-            }
-            out.append(lineStr)
-            continue
-        }
-        out.append(fixEmphasisPairsInLine(lineStr))
-    }
-    return out.joined(separator: "\n")
+    guard markdown.utf8.contains(0x2A) else { return markdown }
+    return rewriteProseLines(markdown, marker: 0x2A, edit: fixEmphasisPairsInLine)
 }
 
-private func fixEmphasisPairsInLine(_ line: String) -> String {
-    guard line.contains("*") else { return line }
-    let chars = Array(line)
-    let n = chars.count
+/// Keep untouched spans in the source until an edit is actually needed.
+/// Indices always refer to the original Markdown, including across lines.
+private struct MarkdownEdits {
+    let source: String
+    var copiedThrough: String.Index
+    var output = ""
 
-    // Pass 1 — protected regions: escapes, inline code spans (backtick runs
-    // matched by equal length, per CommonMark), and link destinations `](…)`.
-    var isProtected = [Bool](repeating: false, count: n)
-    var i = 0
-    while i < n {
-        let c = chars[i]
-        if c == "\\", i + 1 < n {
-            isProtected[i] = true
-            isProtected[i + 1] = true
-            i += 2
-            continue
-        }
-        if c == "`" {
-            var j = i
-            while j < n, chars[j] == "`" { j += 1 }
-            let runLen = j - i
-            var k = j
-            var closeStart = -1
-            while k < n {
-                if chars[k] == "`" {
-                    var m = k
-                    while m < n, chars[m] == "`" { m += 1 }
-                    if m - k == runLen { closeStart = k; break }
-                    k = m
-                } else {
-                    k += 1
-                }
-            }
-            if closeStart >= 0 {
-                for p in i..<(closeStart + runLen) { isProtected[p] = true }
-                i = closeStart + runLen
-            } else {
-                for p in i..<j { isProtected[p] = true }
-                i = j
-            }
-            continue
-        }
-        if c == "]", i + 1 < n, chars[i + 1] == "(" {
-            var depth = 0
-            var j = i + 1
-            var end = -1
-            while j < n {
-                if chars[j] == "(" { depth += 1 }
-                else if chars[j] == ")" { depth -= 1; if depth == 0 { end = j; break } }
-                j += 1
-            }
-            if end > 0 {
-                for p in (i + 1)...end { isProtected[p] = true }
-                i = end + 1
-                continue
-            }
-        }
-        i += 1
+    mutating func replace(_ range: Range<String.Index>, with replacement: String) {
+        if copiedThrough == source.startIndex { output.reserveCapacity(source.utf8.count) }
+        output.append(contentsOf: source[copiedThrough..<range.lowerBound])
+        output.append(replacement)
+        copiedThrough = range.upperBound
     }
 
-    // Pass 2 — collect unprotected `*` delimiter runs with their flanking
-    // classification. ZWSP (U+200B) is Cf: neither whitespace nor punctuation,
-    // i.e. letter-class — which is exactly why inserting it fixes flanking
-    // and why an already-fixed line classifies as strict-OK (idempotency).
-    struct Run {
-        let start: Int
-        let len: Int
-        let openStrict: Bool
-        let closeStrict: Bool
-        let openRelaxed: Bool
-        let closeRelaxed: Bool
-        let punctAfter: Bool
-        let punctBefore: Bool
+    mutating func finish() -> String {
+        guard copiedThrough != source.startIndex else { return source }
+        output.append(contentsOf: source[copiedThrough...])
+        return output
     }
-    func isWS(_ c: Character?) -> Bool { c.map { $0.isWhitespace } ?? true }
-    func isPunct(_ c: Character?) -> Bool { c.map { $0.isPunctuation || $0.isSymbol } ?? false }
-    var runs: [Run] = []
-    i = 0
-    while i < n {
-        if chars[i] == "*", !isProtected[i] {
-            var j = i
-            while j < n, chars[j] == "*", !isProtected[j] { j += 1 }
-            let prev: Character? = i > 0 ? chars[i - 1] : nil
-            let next: Character? = j < n ? chars[j] : nil
-            let nWS = isWS(next), pWS = isWS(prev)
-            let nP = isPunct(next), pP = isPunct(prev)
-            runs.append(Run(
-                start: i, len: j - i,
-                openStrict: !nWS && (!nP || pWS || pP),
-                closeStrict: !pWS && (!pP || nWS || nP),
-                openRelaxed: !nWS,
-                closeRelaxed: !pWS,
-                punctAfter: nP,
-                punctBefore: pP
-            ))
-            i = j
+}
+
+private func rewriteProseLines(_ markdown: String, marker: UInt8,
+                               edit: (Substring, inout MarkdownEdits) -> Void) -> String {
+    var edits = MarkdownEdits(source: markdown, copiedThrough: markdown.startIndex)
+    var fence: Character?
+    let bytes = markdown.utf8
+    var start = bytes.startIndex
+    var cursor = start
+    while start < bytes.endIndex {
+        let end = bytes[cursor...].firstIndex(of: 0x0A) ?? bytes.endIndex
+        if end != bytes.endIndex {
+            cursor = bytes.index(after: end)
+            // Match split(separator: "\n") on Character. CRLF is one
+            // grapheme, so it did not end a line in the original passes.
+            if end > start, bytes[bytes.index(before: end)] == 0x0D { continue }
         } else {
-            i += 1
+            cursor = end
+        }
+        let line = markdown[start..<end]
+        start = cursor
+        let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+        if let active = fence {
+            if trimmed.hasPrefix(active == "`" ? "```" : "~~~"),
+               trimmed.drop(while: { $0 == active }).allSatisfy({ $0 == " " || $0 == "\t" }) {
+                fence = nil
+            }
+        } else if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+            fence = trimmed.first
+        } else if line.utf8.contains(marker) {
+            edit(line, &edits)
         }
     }
-    guard runs.count >= 2 else { return line }
+    return edits.finish()
+}
 
-    // Pass 3 — greedy relaxed pairing; queue ZWSP inserts only for pairs
-    // whose sole strict failure is punctuation adjacency.
-    var insertPositions: [Int] = []
-    var openers: [Int] = []
-    for (ri, r) in runs.enumerated() {
-        if r.closeRelaxed, let oi = openers.last,
-           runs[oi].start + runs[oi].len < r.start {   // non-empty content
-            let o = runs[oi]
-            openers.removeLast()
-            if !(o.openStrict && r.closeStrict) {
-                var pairInserts: [Int] = []
-                var fixable = true
-                if !o.openStrict {
-                    if o.punctAfter { pairInserts.append(o.start + o.len) } else { fixable = false }
+private func fixEmphasisPairsInLine(_ line: Substring, edits: inout MarkdownEdits) {
+    // Pair while scanning. Protected spans skip delimiter detection but
+    // their literal edge characters still participate in flanking.
+    typealias Index = String.Index
+    var openers: [(end: Index, needsSpace: Bool)] = []
+    var insertions: [Index] = []
+    var i = line.startIndex
+    while i < line.endIndex {
+        let ch = line[i]
+        let next = line.index(after: i)
+        if ch == "\\", next < line.endIndex {
+            i = line.index(after: next)
+            continue
+        }
+        if ch == "`" {
+            // Only a backtick run of the same length closes an inline span.
+            var end = next
+            var width = 1
+            while end < line.endIndex, line[end] == "`" {
+                line.formIndex(after: &end)
+                width += 1
+            }
+            i = end
+            while end < line.endIndex {
+                if line[end] != "`" { line.formIndex(after: &end); continue }
+                var count = 0
+                while end < line.endIndex, line[end] == "`" {
+                    line.formIndex(after: &end)
+                    count += 1
                 }
-                if !r.closeStrict {
-                    if r.punctBefore { pairInserts.append(r.start) } else { fixable = false }
-                }
-                if fixable { insertPositions.append(contentsOf: pairInserts) }
+                if count == width { i = end; break }
             }
             continue
         }
-        if r.openRelaxed { openers.append(ri) }
+        if ch == "]", next < line.endIndex, line[next] == "(" {
+            var depth = 0
+            var end = next
+            i = next
+            while end < line.endIndex {
+                let c = line[end]
+                line.formIndex(after: &end)
+                if c == "(" { depth += 1 }
+                if c == ")" {
+                    depth -= 1
+                    if depth == 0 { i = end; break }
+                }
+            }
+            continue
+        }
+        guard ch == "*" else { i = next; continue }
+        let start = i
+        i = next
+        while i < line.endIndex, line[i] == "*" { line.formIndex(after: &i) }
+        let before = start > line.startIndex ? line[line.index(before: start)] : nil
+        let after = i < line.endIndex ? line[i] : nil
+        let leftSpace = before?.isWhitespace ?? true
+        let rightSpace = after?.isWhitespace ?? true
+        let leftPunct = before.map { $0.isPunctuation || $0.isSymbol } ?? false
+        let rightPunct = after.map { $0.isPunctuation || $0.isSymbol } ?? false
+        // A relaxed closer takes the latest opener with nonempty content.
+        // Strict flanking only fails at letter|punct or punct|letter.
+        if !leftSpace, let opener = openers.last, opener.end < start {
+            openers.removeLast()
+            if opener.needsSpace { insertions.append(opener.end) }
+            if leftPunct && !rightSpace && !rightPunct { insertions.append(start) }
+        } else if !rightSpace {
+            openers.append((i, rightPunct && !leftSpace && !leftPunct))
+        }
     }
-    guard !insertPositions.isEmpty else { return line }
-
-    var result = chars
-    for pos in insertPositions.sorted(by: >) {
-        result.insert("\u{200B}", at: pos)
+    // Nested pairs can finish out of source order.
+    insertions.sort()
+    for position in insertions {
+        edits.replace(position..<position, with: "\u{200B}")
     }
-    return String(result)
 }
 
 /// Escape `~~` pairs that aren't flanked by
@@ -283,83 +257,29 @@ private func fixEmphasisPairsInLine(_ line: String) -> String {
 /// Fenced code (```` ``` ```` / `~~~`) is skipped so code samples
 /// stay verbatim.
 func strictifyStrikethrough(_ markdown: String) -> String {
-    // Fast path: no `~~` anywhere → no work to do.
     guard markdown.contains("~~") else { return markdown }
-    let ns = markdown as NSString
-    let nsLen = ns.length
-    var inFence = false
-    var fenceMarker = ""
-    var out = String()
-    out.reserveCapacity(markdown.count)
-    // Walk line-by-line so we can skip fenced code blocks intact.
-    let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false)
-    func isBoundaryChar(_ ch: Character?) -> Bool {
-        guard let ch else { return true } // start/end-of-string
-        if ch.isWhitespace || ch.isNewline { return true }
-        // Treat ASCII / Unicode punctuation as a boundary too, so
-        // `see ~~old~~.` and fullwidth-bracketed strikethroughs keep working — cmark itself
-        // accepts punctuation flanks for emphasis-style runs.
-        if ch.isPunctuation || ch.isSymbol { return true }
-        return false
-    }
-    for (idx, line) in lines.enumerated() {
-        let lineStr = String(line)
-        let trimmed = lineStr.drop(while: { $0 == " " || $0 == "\t" })
-        // Fence tracking (mirrors insertBlankLineAfterTable's logic).
-        if !inFence, (trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~")) {
-            inFence = true
-            fenceMarker = String(trimmed.prefix(3))
-            out.append(lineStr)
-            if idx < lines.count - 1 { out.append("\n") }
-            continue
-        } else if inFence {
-            if trimmed.hasPrefix(fenceMarker)
-                && trimmed.drop(while: { String($0) == String(fenceMarker.first!) })
-                    .allSatisfy({ $0 == " " || $0 == "\t" }) {
-                inFence = false
-            }
-            out.append(lineStr)
-            if idx < lines.count - 1 { out.append("\n") }
-            continue
+    return rewriteProseLines(markdown, marker: 0x7E) { line, edits in
+        func isBoundary(_ ch: Character) -> Bool {
+            ch.isWhitespace || ch.isNewline || ch.isPunctuation || ch.isSymbol
         }
-        // Walk the line and escape `~~` pairs lacking whitespace on
-        // either side. Inline code spans (`` `…` ``) are left alone so
-        // a `~~` inside code stays literal.
-        let chars = Array(lineStr)
-        var i = 0
-        var lineOut = String()
-        lineOut.reserveCapacity(lineStr.count)
         var inInlineCode = false
-        while i < chars.count {
-            let ch = chars[i]
-            if ch == "`" {
-                inInlineCode.toggle()
-                lineOut.append(ch)
-                i += 1
+        var i = line.startIndex
+        while i < line.endIndex {
+            let ch = line[i]
+            let next = line.index(after: i)
+            if ch == "`" { inInlineCode.toggle() }
+            guard !inInlineCode, ch == "~", next < line.endIndex, line[next] == "~" else {
+                i = next
                 continue
             }
-            if !inInlineCode, ch == "~", i + 1 < chars.count, chars[i + 1] == "~" {
-                let prev: Character? = i > 0 ? chars[i - 1] : nil
-                let next: Character? = i + 2 < chars.count ? chars[i + 2] : nil
-                if isBoundaryChar(prev) || isBoundaryChar(next) {
-                    // Looks like a real delimiter — leave it alone and
-                    // let cmark pair it up.
-                    lineOut.append("~~")
-                } else {
-                    // Mid-word `~~` — escape both tildes.
-                    lineOut.append("\\~\\~")
-                }
-                i += 2
-                continue
+            let end = line.index(after: next)
+            if i > line.startIndex, end < line.endIndex,
+               !isBoundary(line[line.index(before: i)]), !isBoundary(line[end]) {
+                edits.replace(i..<end, with: "\\~\\~")
             }
-            lineOut.append(ch)
-            i += 1
+            i = end
         }
-        out.append(lineOut)
-        if idx < lines.count - 1 { out.append("\n") }
     }
-    _ = nsLen
-    return out
 }
 
 /// Split a streaming markdown buffer into (markdownPrefix, plainTextSuffix).

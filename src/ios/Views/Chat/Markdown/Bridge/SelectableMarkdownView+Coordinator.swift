@@ -18,6 +18,7 @@ extension SelectableMarkdownView {
     final class Coordinator: NSObject, UITextViewDelegate {
         var lastMarkdown: String = ""
         var lastWasFinalized = false
+        var lastWasStreaming = false
         var roomMentions: RoomMarkdownMentions?
         var lastRenderedContentHash: Int? = nil
         /// Identity of the content this coordinator's
@@ -27,28 +28,16 @@ extension SelectableMarkdownView {
         /// content) apart from *the same content being rewritten* (streaming
         /// append, regenerate). See `updateUIView`'s wipe branch.
         var lastContentId: UUID? = nil
-        /// [FGReload] Markdown whose render was skipped because the app was
-        /// not `.active` (see the `!= .active` guard in `updateUIView`). The
-        /// skip exists to avoid the expensive `setAttributedText` +
-        /// `ensureLayout` pass blocking the main thread during a scene-update
-        /// transition, which trips the 0x8BADF00D watchdog (commit e6efac23).
-        /// We stash the markdown here instead of dropping it so the foreground
-        /// observer can replay it once the app is safely `.active` again —
-        /// otherwise the last streaming frame stays blank until SwiftUI
-        /// happens to re-evaluate the view body.
-        var pendingMarkdown: String? = nil
-        /// Re-invokes the live `updateUIView` render path for the deferred
-        /// markdown. Captured fresh on every skip so it always closes over the
-        /// current textView + render inputs (cachedAttributedString etc.).
+        // Only the latest deferred inputs can be replayed. A foreground
+        // update may arrive before didBecomeActive, even for identical text.
         private var replayDeferredRender: (() -> Void)?
 
-        /// Arms the foreground-replay path. Called from the `updateUIView`
-        /// skip branch with a closure that re-runs the render for the current
-        /// inputs. Lifecycle observers are armed eagerly in `init` — this
-        /// just stores the pending state.
-        func deferRender(_ markdown: String, replay: @escaping () -> Void) {
-            pendingMarkdown = markdown
+        func deferRender(_ replay: @escaping () -> Void) {
             replayDeferredRender = replay
+        }
+
+        func cancelDeferredRender() {
+            replayDeferredRender = nil
         }
 
         private var foregroundObserver: NSObjectProtocol?
@@ -87,9 +76,8 @@ extension SelectableMarkdownView {
             // fires after the watchdog-sensitive scene-update transition has
             // settled, so the expensive layout pass is safe here.
             guard UIApplication.shared.applicationState == .active else { return }
-            guard let pending = pendingMarkdown, let replay = replayDeferredRender else { return }
-            pendingMarkdown = nil
-            replayDeferredRender = nil
+            guard let replay = replayDeferredRender else { return }
+            cancelDeferredRender()
             replay()
         }
 
@@ -119,6 +107,12 @@ extension SelectableMarkdownView {
             let mentions: RoomMarkdownMentions?
             let fontSize: CGFloat
             let finalized: Bool
+
+            static func == (lhs: Self, rhs: Self) -> Bool {
+                lhs.contentID == rhs.contentID && lhs.fontSize == rhs.fontSize
+                    && lhs.finalized == rhs.finalized && lhs.mentions == rhs.mentions
+                    && lhs.markdown.utf8.elementsEqual(rhs.markdown.utf8)
+            }
         }
 
         private var sizingInput: SizingInput?
@@ -136,7 +130,7 @@ extension SelectableMarkdownView {
         // already probed a new binding, including a same-length replacement.
         func recordRenderedHeight(_ height: CGFloat, width: CGFloat, markdown: String) {
             guard let input = sizingInput, input.contentID == lastContentId,
-                  input.markdown == markdown, input.mentions == roomMentions,
+                  input.markdown.utf8.elementsEqual(markdown.utf8), input.mentions == roomMentions,
                   input.fontSize == lastFontSize, input.finalized == lastWasFinalized else { return }
             // A live TextKit measurement supersedes nearby probe widths too.
             cachedSizes.removeAll(keepingCapacity: true)

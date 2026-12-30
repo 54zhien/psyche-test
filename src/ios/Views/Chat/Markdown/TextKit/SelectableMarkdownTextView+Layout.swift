@@ -173,6 +173,9 @@ extension SelectableMarkdownTextView {
             return
         }
 
+        // A previous pass may have missed one or all attachment views.
+        if retryAttachmentLayoutIfNeeded() { return }
+
         // Width unchanged — just re-position attachment views so their origins
         // match the freshly computed glyph bounding rects.  This corrects the
         // first-load case where updateAttachmentViews() runs before sizeThatFits
@@ -189,39 +192,9 @@ extension SelectableMarkdownTextView {
             guard let attachment = value as? NSTextAttachment else { return }
             let attachId = ObjectIdentifier(attachment)
             guard let view = attachmentViewMap[attachId] else { return }
-            let glyphRange = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-            var boundingRect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: self.textContainer)
-            // [T-attachment-zero-origin 2026-05-23] Mirror the per-attachment
-            // retry from updateAttachmentViews. If TextKit returns
-            // boundingRect.origin == .zero here (stale controlCharacter glyph
-            // property), an invalidateGlyphs + ensureLayout consistently
-            // yields the real origin on the second query.
-            var inlineOrigin = self.inlineAttachmentOrigin(
-                for: attachment, characterRange: range,
-                glyphRange: glyphRange, layoutManager: layoutManager)
-            if boundingRect.origin == .zero {
-                layoutManager.invalidateGlyphs(forCharacterRange: range, changeInLength: 0, actualCharacterRange: nil)
-                layoutManager.ensureLayout(forCharacterRange: NSRange(location: 0, length: textStorage.length))
-                let retryGlyphRange = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-                let retry = layoutManager.boundingRect(forGlyphRange: retryGlyphRange, in: self.textContainer)
-                if retry.origin != .zero {
-                    boundingRect = retry
-                    // [issue #117-4] Re-derive after the relayout — see the
-                    // matching comment in updateAttachmentViews.
-                    inlineOrigin = self.inlineAttachmentOrigin(
-                        for: attachment, characterRange: range,
-                        glyphRange: retryGlyphRange, layoutManager: layoutManager)
-                }
-            }
-            // Only reposition if boundingRect has a valid origin (non-zero rect).
-            // A zero rect means layout hasn't been computed yet — keep current position.
-            // [issue #117-4] The gate stays keyed on boundingRect (the
-            // "is layout ready" signal); only the value written changes.
-            if boundingRect.origin != .zero || view.frame.origin == .zero {
-                let target = inlineOrigin ?? boundingRect.origin
-                if view.frame.origin != target {
-                    view.frame.origin = target
-                }
+            guard let rect = self.attachmentRect(for: attachment, range: range, layoutManager: layoutManager) else { return }
+            if view.frame.origin != rect.origin {
+                view.frame.origin = rect.origin
             }
         }
         #if DEBUG

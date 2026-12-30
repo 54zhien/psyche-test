@@ -65,10 +65,10 @@ final class SelectableMarkdownTextView: UITextView, UIGestureRecognizerDelegate,
     var hasUnrenderedAttachments: Bool {
         attachmentViews.isEmpty && containsMarkdownAttachments
     }
-    /// Whether a same-markdown attachment recovery has already been scheduled/performed
-    /// for the current attributedText snapshot. Prevents repeated recovery storms while
-    /// LazyVStack / SwiftUI is still settling.
-    var hasScheduledRecoveryForCurrentContent = false
+    // One queued retry per failure. If TextKit is still settling, real
+    // layout passes can keep checking without starting an async loop.
+    enum AttachmentRecovery { case idle, scheduled, waitingForLayout, retryingLayout }
+    var attachmentRecovery: AttachmentRecovery = .idle
 
     /// Invoked when the user picks "Share…" from the text selection menu.
     /// Set by the SwiftUI layer so the menu item can reach the owning turn.
@@ -90,12 +90,6 @@ final class SelectableMarkdownTextView: UITextView, UIGestureRecognizerDelegate,
             self.pendingMathRefresh = false
             self.refreshAttachmentViews()
         }
-    }
-
-    /// Reset whenever attributedText content changes, so a future same-markdown reappear
-    /// may recover once if attachments are missing/incomplete.
-    func resetAttachmentRecoveryState() {
-        hasScheduledRecoveryForCurrentContent = false
     }
 
     /// Re-render formula bitmaps when the

@@ -15,7 +15,8 @@ import UIKit
 // MARK: - Code Block Attachment
 
 final class CodeBlockAttachment: NSTextAttachment {
-    var code: String
+    let code: String
+    let isStreaming: Bool
     let language: String?
     let theme: SelectableMarkdownTheme
     let quoteDepth: Int
@@ -29,10 +30,28 @@ final class CodeBlockAttachment: NSTextAttachment {
     /// counterpart for code blocks).
     let contentFingerprint: Int
 
+    // String.hashValue normalizes canonically equivalent spellings. Code
+    // must round-trip verbatim, including through the copy button.
+    static func fingerprint(_ code: String, language: String) -> Int {
+        var hasher = Hasher()
+        func combine(_ text: String) {
+            var source = text
+            source.withUTF8 { bytes in
+                hasher.combine(bytes.count)
+                hasher.combine(bytes: UnsafeRawBufferPointer(bytes))
+            }
+        }
+        combine(code)
+        combine(language)
+        return hasher.finalize()
+    }
+
     /// Left inset for blockquote nesting (matches text indent).
     var leftInset: CGFloat { CGFloat(quoteDepth) * 13 }
 
-    init(code: String, language: String?, theme: SelectableMarkdownTheme, quoteDepth: Int = 0, contentFingerprint: Int = 0) {
+    init(code: String, language: String?, theme: SelectableMarkdownTheme, quoteDepth: Int = 0, contentFingerprint: Int = 0,
+         isStreaming: Bool = false) {
+        self.isStreaming = isStreaming
         self.code = code
         self.language = language
         self.theme = theme
@@ -76,39 +95,57 @@ final class CodeBlockAttachment: NSTextAttachment {
     /// the copy twice per tap without it.
     final class CopyDebounce { var last = Date.distantPast }
 
-    /// Cached content height from sizeThatFits, keyed by code hash + width.
-    private var cachedContentHeight: (hash: Int, height: CGFloat)?
+    private static let codeInsets = UIEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
+    private static let lineSpacing: CGFloat = 4
 
-    /// Measure actual code text height using the same approach as makeView.
-    private func measureCodeHeight() -> CGFloat {
-        let codeHash = code.hashValue
-        if let cached = cachedContentHeight, cached.hash == codeHash {
-            return cached.height
+    // The code scrolls horizontally. Measure only hard breaks, including
+    // the empty line after a trailing break, and stop at the viewport cap.
+    // The renderer has already removed the fence's final newline.
+    static func visibleHeight(for code: String, lineHeight: CGFloat, spacing: CGFloat,
+                              verticalInset: CGFloat, maximum: CGFloat) -> CGFloat {
+        let row = ceil(lineHeight)
+        var height = row + verticalInset
+        var previousWasCR = false
+        for scalar in code.unicodeScalars {
+            switch scalar.value {
+            case 10 where previousWasCR: break
+            case 10, 13, 0x85, 0x2028, 0x2029:
+                height += row + spacing
+                if height >= maximum { return maximum }
+            default: break
+            }
+            previousWasCR = scalar.value == 13
         }
-        let codeStyle = NSMutableParagraphStyle()
-        codeStyle.lineSpacing = 4
-        codeStyle.lineBreakMode = .byClipping
-        let attrStr = NSAttributedString(string: code, attributes: [
-            .font: theme.codeBlockFont,
-            .paragraphStyle: codeStyle,
-        ])
-        let tv = UITextView()
-        tv.isScrollEnabled = false
-        tv.textContainerInset = UIEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
-        tv.textContainer.lineFragmentPadding = 0
-        tv.textContainer.lineBreakMode = .byClipping
-        tv.attributedText = attrStr
-        let h = tv.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)).height
-        cachedContentHeight = (hash: codeHash, height: h)
-        return h
+        return min(height, maximum)
     }
 
+    private lazy var scrollHeight = Self.visibleHeight(
+        for: code, lineHeight: theme.codeBlockFont.lineHeight, spacing: Self.lineSpacing,
+        verticalInset: Self.codeInsets.top + Self.codeInsets.bottom, maximum: Self.maxCodeHeight
+    )
+
+    private var surfaceHeight: CGFloat { Self.headerHeight + scrollHeight + Self.bottomPadding }
+    private var wrapperHeight: CGFloat { Self.topMargin + surfaceHeight + Self.bottomMargin }
+
     override func attachmentBounds(for textContainer: NSTextContainer?, proposedLineFragment lineFrag: CGRect, glyphPosition position: CGPoint, characterIndex charIndex: Int) -> CGRect {
-        let width = lineFrag.width
-        let scrollHeight = min(measureCodeHeight(), Self.maxCodeHeight)
-        let totalHeight = Self.headerHeight + scrollHeight + Self.bottomPadding
-        let height = totalHeight + Self.topMargin + Self.bottomMargin
-        return CGRect(x: 0, y: 0, width: width, height: height)
+        CGRect(x: 0, y: 0, width: lineFrag.width, height: wrapperHeight)
+    }
+
+    private func configureCode(_ textView: UITextView) -> CGSize {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = Self.lineSpacing
+        style.lineBreakMode = .byClipping
+        textView.attributedText = PsycheSyntaxHighlighter.highlight(
+            code: code, language: language, font: theme.codeBlockFont,
+            paragraphStyle: style, isStreaming: isStreaming
+        )
+        // Only the live view needs the unbounded width and actual scroll
+        // extent (including any taller fallback glyphs). Never use this
+        // measurement to resize the attachment slot or its viewport.
+        let size = textView.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude,
+                                               height: CGFloat.greatestFiniteMagnitude))
+        textView.frame.size = size
+        return size
     }
 
     /// [T-codeblock-hide-idle-scrollbars] Turn each scroll axis' indicator —
@@ -227,33 +264,16 @@ final class CodeBlockAttachment: NSTextAttachment {
         codeTextView.isSelectable = true
         codeTextView.isScrollEnabled = false // scrollView handles scrolling
         codeTextView.backgroundColor = .clear
-        codeTextView.textContainerInset = UIEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
+        codeTextView.textContainerInset = Self.codeInsets
         codeTextView.textContainer.lineFragmentPadding = 0
         codeTextView.textContainer.lineBreakMode = .byClipping
 
-        let codeStyle = NSMutableParagraphStyle()
-        codeStyle.lineSpacing = 4
-        codeStyle.lineBreakMode = .byClipping
-        let codeAttr = PsycheSyntaxHighlighter.highlight(
-            code: code,
-            language: language,
-            font: theme.codeBlockFont,
-            paragraphStyle: codeStyle
-        )
-        codeTextView.attributedText = codeAttr
-
-        // Measure content size (unconstrained width)
-        let fitting = codeTextView.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
-        let contentHeight = fitting.height
-        let fittingWidth = fitting.width
-        codeTextView.frame = CGRect(x: 0, y: 0, width: fittingWidth, height: contentHeight)
-
-        let scrollHeight = min(contentHeight, Self.maxCodeHeight)
+        let fitting = configureCode(codeTextView)
         scrollView.frame = CGRect(x: 0, y: Self.headerHeight, width: contentWidth, height: scrollHeight + Self.bottomPadding)
         scrollView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: Self.bottomPadding, right: 0)
         scrollView.scrollIndicatorInsets = .zero
         scrollView.addSubview(codeTextView)
-        scrollView.contentSize = CGSize(width: fittingWidth, height: contentHeight)
+        scrollView.contentSize = fitting
         Self.syncScrollability(scrollView,
                                contentSize: scrollView.contentSize,
                                visibleWidth: contentWidth,
@@ -267,7 +287,7 @@ final class CodeBlockAttachment: NSTextAttachment {
 
         container.addSubview(scrollView)
 
-        let totalHeight = Self.headerHeight + scrollHeight + Self.bottomPadding
+        let totalHeight = surfaceHeight
         container.frame = CGRect(x: inset, y: 0, width: contentWidth, height: totalHeight)
 
         // Copy button — 44x44 hit area per Apple HIG, icon stays small visually
@@ -329,9 +349,15 @@ final class CodeBlockAttachment: NSTextAttachment {
 
         container.frame.origin.y = Self.topMargin
         wrapper.addSubview(container)
-        wrapper.frame = CGRect(x: 0, y: 0, width: width, height: totalHeight + Self.topMargin + Self.bottomMargin)
+        wrapper.frame = CGRect(x: 0, y: 0, width: width, height: wrapperHeight)
 
         return wrapper
+    }
+
+    // Check length first so a normal append never reads the old storage's
+    // entire string. A style-only update must leave both scroll axes alone.
+    static func shouldFollowStream(isStreaming: Bool, previous: NSAttributedString, code: String) -> Bool {
+        isStreaming && (previous.length != code.utf16.count || !previous.string.utf8.elementsEqual(code.utf8))
     }
 
     /// Update the code text in an existing view created by `makeView(width:)` without recreating.
@@ -341,26 +367,13 @@ final class CodeBlockAttachment: NSTextAttachment {
         guard let codeTextView = scrollView.subviews.first(where: { $0 is UITextView }) as? UITextView else { return }
         (container.subviews.first as? UILabel)?.text = languageTitle
 
-        let codeStyle = NSMutableParagraphStyle()
-        codeStyle.lineSpacing = 4
-        codeStyle.lineBreakMode = .byClipping
-        let codeAttr = PsycheSyntaxHighlighter.highlight(
-            code: code,
-            language: language,
-            font: theme.codeBlockFont,
-            paragraphStyle: codeStyle
-        )
-        codeTextView.attributedText = codeAttr
-
-        let fitting = codeTextView.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
-        codeTextView.frame.size = fitting
-        scrollView.contentSize = fitting
-
-        // Recalculate heights to match attachmentBounds logic
-        let scrollHeight = min(fitting.height, Self.maxCodeHeight)
+        let followStream = Self.shouldFollowStream(isStreaming: isStreaming,
+                                                   previous: codeTextView.textStorage, code: code)
+        let fitting = configureCode(codeTextView)
+        if scrollView.contentSize != fitting { scrollView.contentSize = fitting }
         let newScrollFrame = CGRect(x: 0, y: Self.headerHeight, width: container.frame.width,
                                     height: scrollHeight + Self.bottomPadding)
-        let totalHeight = Self.headerHeight + scrollHeight + Self.bottomPadding
+        let totalHeight = surfaceHeight
 
         // [CodeBlockGrow] Animate the visible code-frame growing taller as more
         // lines stream in, instead of snapping. The wrapper's LOGICAL height is
@@ -379,7 +392,7 @@ final class CodeBlockAttachment: NSTextAttachment {
                                scrollHeight: scrollHeight)
 
         let heightGrew = totalHeight > container.frame.size.height + 0.5
-        wrapper.frame.size.height = totalHeight + Self.topMargin + Self.bottomMargin
+        wrapper.frame.size.height = wrapperHeight
         let applyChildFrames = {
             scrollView.frame = newScrollFrame
             container.frame.size.height = totalHeight
@@ -393,9 +406,8 @@ final class CodeBlockAttachment: NSTextAttachment {
             applyChildFrames()
         }
 
-        // Auto-scroll to bottom during streaming
         let bottomY = scrollView.contentSize.height - scrollView.bounds.height
-        if bottomY > 0 {
+        if followStream && bottomY > 0 {
             scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: bottomY)
         }
     }
@@ -444,6 +456,7 @@ private enum PsycheSyntaxHighlighter {
     private static let cache: NSCache<NSString, NSAttributedString> = {
         let c = NSCache<NSString, NSAttributedString>()
         c.countLimit = 64
+        c.totalCostLimit = 256 * 1024 // UTF-16 code units across all cached blocks
         return c
     }()
 
@@ -484,22 +497,25 @@ private enum PsycheSyntaxHighlighter {
         code: String,
         language: String?,
         font: UIFont,
-        paragraphStyle: NSParagraphStyle
+        paragraphStyle: NSParagraphStyle,
+        isStreaming: Bool
     ) -> NSAttributedString {
-        let lang = (language ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let baseAttrs: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: PsycheSyntaxColors.defaultText,
             .paragraphStyle: paragraphStyle,
         ]
+        if isStreaming { return NSAttributedString(string: code, attributes: baseAttrs) }
+        let lang = (language ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let utf16Len = code.utf16.count
         guard utf16Len > 0, utf16Len <= maxHighlightUTF16Length,
               lang != "text", lang != "txt", lang != "plain", lang != "plaintext" else {
             return NSAttributedString(string: code, attributes: baseAttrs)
         }
 
-        let key = "\(code.hashValue):\(utf16Len):\(lang):\(Int((font.pointSize * 10).rounded()))" as NSString
-        if let cached = cache.object(forKey: key), cached.string == code {
+        let fingerprint = CodeBlockAttachment.fingerprint(code, language: lang)
+        let key = "\(fingerprint):\(utf16Len):\(lang):\(Int((font.pointSize * 10).rounded()))" as NSString
+        if let cached = cache.object(forKey: key), cached.string.utf8.elementsEqual(code.utf8) {
             return cached
         }
 
@@ -522,7 +538,7 @@ private enum PsycheSyntaxHighlighter {
         }
 
         let frozen = NSAttributedString(attributedString: result)
-        cache.setObject(frozen, forKey: key)
+        cache.setObject(frozen, forKey: key, cost: utf16Len)
         return frozen
     }
 

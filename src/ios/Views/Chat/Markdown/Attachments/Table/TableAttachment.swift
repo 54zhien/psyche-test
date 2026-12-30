@@ -134,19 +134,18 @@ final class TableAttachment: NSTextAttachment {
         // This is O(rows × cols) integer comparisons — no hashing, no layout,
         // no measurement — so it stays cheap on every streaming token.
         let colCount = alignments.count
-        var currentMax = [Int](repeating: 0, count: colCount)
-        for row in rows {
-            for (ci, cell) in row.cells.enumerated() where ci < colCount {
-                currentMax[ci] = max(currentMax[ci], cell.content.plainText.count)
-            }
-        }
+        let (cachedMaxCharPerCol, cachedCellChars) = self.cachedCellChars
         let contentGrew: Bool
-        if cachedLayout == nil {
+        let current: [[Int]]
+        if structureChanged || cachedLayout == nil {
+            // A fresh layout will take its own snapshot.
             contentGrew = false
-        } else if currentMax.count != cachedMaxCharPerCol.count {
-            contentGrew = true
+            current = []
         } else {
-            contentGrew = zip(currentMax, cachedMaxCharPerCol).contains { $0 > $1 }
+            let counts = Self.cellCharCounts(rows, colCount: colCount)
+            current = counts.cells
+            contentGrew = counts.maxima.count != cachedMaxCharPerCol.count
+                || zip(counts.maxima, cachedMaxCharPerCol).contains { $0 > $1 }
         }
         if structureChanged || contentGrew {
             self.cachedLayout = nil
@@ -168,14 +167,14 @@ final class TableAttachment: NSTextAttachment {
         var rowHeightsChanged = false
         if !structureChanged, !contentGrew, let cached = cachedLayout,
            cached.rowHeights.count == rows.count {
-            let current = Self.cellCharCounts(rows, colCount: colCount)
             var heights = cached.rowHeights
             for (rowIdx, row) in rows.enumerated()
             where rowIdx >= cachedCellChars.count || cachedCellChars[rowIdx] != current[rowIdx] {
                 let h = measuredRowHeight(rowIdx: rowIdx, row: row, columnWidths: cached.columnWidths)
                 if abs(h - heights[rowIdx]) >= 0.5 { heights[rowIdx] = h; rowHeightsChanged = true }
             }
-            cachedCellChars = current
+            // Keep the maxima from the width plan even when a cell shrinks.
+            self.cachedCellChars.cells = current
             if rowHeightsChanged {
                 cachedLayout = TableLayout(width: cached.width, columnWidths: cached.columnWidths,
                                            rowHeights: heights, tableWidth: cached.tableWidth)
@@ -244,15 +243,9 @@ final class TableAttachment: NSTextAttachment {
     /// table laid out then is returned but not persisted, so the probe can never
     /// become the width later requests fall back to. Main-thread only.
     nonisolated(unsafe) static var nonRenderWidthMeasureDepth = 0
-    /// Per-column maximum cell character count at the time `cachedLayout` was
-    /// computed. When any column's widest cell grows longer during streaming,
-    /// the cached column widths may be too narrow → must recompute. Using
-    /// character counts (not a full content hash) keeps the check O(cells)
-    /// per token — cheaper than Hasher over all plainText.
-    private var cachedMaxCharPerCol: [Int] = []
-    /// [T-table-stream-row-height] Per-cell character counts when
-    /// `cachedLayout` was computed or last row-refreshed.
-    private var cachedCellChars: [[Int]] = []
+    /// Column maxima at width planning time, and the cell counts used
+    /// for the most recent row-height measurement.
+    private var cachedCellChars: (maxima: [Int], cells: [[Int]]) = ([], [])
     /// [T-table-column-width-plan] Set once `update(...)` has changed this
     /// table's content in place, i.e. it is (or was) streaming. From then on
     /// column widths only grow at a given width (`streamingFloorWidths`), so a
@@ -342,9 +335,17 @@ final class TableAttachment: NSTextAttachment {
         return height
     }
 
-    /// [T-table-stream-row-height] Character count of every cell, row-major.
-    static func cellCharCounts(_ rows: [RawTableRow], colCount: Int) -> [[Int]] {
-        rows.map { row in row.cells.prefix(colCount).map { $0.content.plainText.count } }
+    /// Count each visible cell once for both width and row-height invalidation.
+    static func cellCharCounts(_ rows: [RawTableRow], colCount: Int) -> (maxima: [Int], cells: [[Int]]) {
+        var maxima = [Int](repeating: 0, count: colCount)
+        let cells = rows.map { row in
+            row.cells.prefix(colCount).enumerated().map { column, cell in
+                let count = cell.content.plainText.count
+                maxima[column] = max(maxima[column], count)
+                return count
+            }
+        }
+        return (maxima, cells)
     }
 
     /// [T-table-column-width-plan] Longest run a line break should not split:
@@ -530,13 +531,6 @@ final class TableAttachment: NSTextAttachment {
             cachedLayout = layout
             // Snapshot per-column max char counts so `update()` can detect
             // when streaming content grew wider than what was measured here.
-            var maxChars = [Int](repeating: 0, count: colCount)
-            for row in rows {
-                for (ci, cell) in row.cells.enumerated() where ci < colCount {
-                    maxChars[ci] = max(maxChars[ci], cell.content.plainText.count)
-                }
-            }
-            cachedMaxCharPerCol = maxChars
             cachedCellChars = Self.cellCharCounts(rows, colCount: colCount)
             // [T-ios-attachbounds-cold-cache] Populate the process-wide cache
             // (only for real, persisted widths — never the 32_768 probe, which

@@ -43,8 +43,6 @@ final class MarkdownNSRenderer {
     var audioAttachmentCache: [String: AudioAttachment] = [:]
     /// Reuse code block attachments by index to preserve ObjectIdentifier across streaming re-renders.
     var codeBlockAttachmentCache: [Int: CodeBlockAttachment] = [:]
-    /// Content hashes for code blocks, keyed by sequential index.
-    var codeBlockContentHashes: [Int: Int] = [:]
     /// Reuse table attachments by content hash so the same table layout
     /// can be reused even when re-rendered in a different message slot
     /// or after the renderer was wiped for an unrelated reason.
@@ -87,6 +85,7 @@ final class MarkdownNSRenderer {
     var tableAttachmentReverseKey: [ObjectIdentifier: Int] = [:]
     var mathAttachmentCache: [String: MathAttachment] = [:]
     private var codeBlockIndex = 0
+    private var isStreaming = false
     private var tableIndex = 0
 
     private struct RenderedBlock {
@@ -106,7 +105,8 @@ final class MarkdownNSRenderer {
         }
     }
 
-    func render(blocks: [BlockNode]) -> NSAttributedString {
+    func render(blocks: [BlockNode], isStreaming: Bool = false) -> NSAttributedString {
+        self.isStreaming = isStreaming
         codeBlockIndex = 0
         tableIndex = 0
         let t0 = CFAbsoluteTimeGetCurrent()
@@ -269,29 +269,32 @@ final class MarkdownNSRenderer {
         // ``` block) has no language. Default it to "text" so every code block
         // shows a language label (and reserves the header space) uniformly —
         // an unlabeled block now reads as "text" instead of being blank.
-        let parsedLang = fenceInfo?.split(separator: " ").first.map(String.init)
-        let language = (parsedLang?.isEmpty == false) ? parsedLang : "text"
+        let language = fenceInfo?.split(separator: " ").first.map(String.init) ?? "text"
         let trimmed = content.hasSuffix("\n") ? String(content.dropLast()) : content
         let idx = codeBlockIndex
         codeBlockIndex += 1
 
-        var hasher = Hasher()
-        hasher.combine(trimmed)
-        hasher.combine(language)
-        let contentHash = hasher.finalize()
+        let contentHash = CodeBlockAttachment.fingerprint(trimmed, language: language)
 
         let attachment: CodeBlockAttachment
-        if let cached = codeBlockAttachmentCache[idx], codeBlockContentHashes[idx] == contentHash {
+        // A final frame can be byte-identical to the last chunk. Change
+        // attachment identity so its existing view gets full syntax colors.
+        if let cached = codeBlockAttachmentCache[idx], cached.contentFingerprint == contentHash,
+           cached.isStreaming == isStreaming, cached.quoteDepth == quoteDepth,
+           cached.theme.baseFontSize == theme.baseFontSize,
+           cached.language?.utf8.elementsEqual(language.utf8) == true,
+           cached.code.utf8.elementsEqual(trimmed.utf8) {
             // Exact same content — reuse object so TextKit skips attachmentBounds recalc
             cached.blockIndex = idx
             attachment = cached
         } else {
             // Content changed or first time — create fresh object so TextKit recalculates bounds.
             // The previous view will be updated in-place by updateAttachmentViews via codeBlockViewCache.
-            attachment = CodeBlockAttachment(code: trimmed, language: language, theme: theme, quoteDepth: quoteDepth, contentFingerprint: contentHash)
+            attachment = CodeBlockAttachment(code: trimmed, language: language, theme: theme,
+                                             quoteDepth: quoteDepth, contentFingerprint: contentHash,
+                                             isStreaming: isStreaming)
             attachment.blockIndex = idx
             codeBlockAttachmentCache[idx] = attachment
-            codeBlockContentHashes[idx] = contentHash
         }
 
         let result = NSMutableAttributedString(attachment: attachment)

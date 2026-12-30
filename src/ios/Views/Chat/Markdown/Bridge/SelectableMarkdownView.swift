@@ -17,6 +17,9 @@ import UIKit
 struct SelectableMarkdownView: UIViewRepresentable {
     let markdown: String
     var fitBubbleWidth = false
+    // Live chunks can already have a cached parse. Standalone previews
+    // can have neither cache, so neither cache is a streaming signal.
+    var isStreaming = false
     var roomMentions: RoomMarkdownMentions?
     var cachedContent: MarkdownContent?
     var cachedAttributedString: NSAttributedString?
@@ -198,6 +201,9 @@ struct SelectableMarkdownView: UIViewRepresentable {
     #endif
 
     func updateUIView(_ textView: SelectableMarkdownTextView, context: Context) {
+        // Supersede pending work before any early return. If still in the
+        // background, only this update's inputs may be deferred below.
+        context.coordinator.cancelDeferredRender()
         if context.coordinator.roomMentions != roomMentions {
             context.coordinator.roomMentions = roomMentions
             context.coordinator.cachedSizes.removeAll(keepingCapacity: true)
@@ -250,7 +256,10 @@ struct SelectableMarkdownView: UIViewRepresentable {
         let _curW = textView.textContainer.size.width
         let _prevW = context.coordinator.lastRenderedWidth
         let _widthChanged = _curW > 1 && _prevW > 1 && abs(_curW - _prevW) > 0.5
-        if _widthChanged && markdown == context.coordinator.lastMarkdown && !fontChanged {
+        // Canonically equivalent Swift strings can contain different code.
+        // Both dedupe gates must agree with the renderer's exact cache check.
+        let sameMarkdown = markdown.utf8.elementsEqual(context.coordinator.lastMarkdown.utf8)
+        if _widthChanged && sameMarkdown && !fontChanged {
             // [WordFade] Width change (rotation) re-lays-out everything; snap
             // any mid-fade words to full opacity so none stick translucent.
             context.coordinator.fadeAnimator.cancelAll()
@@ -279,21 +288,11 @@ struct SelectableMarkdownView: UIViewRepresentable {
         }
         let contentId = blockId ?? messageId
         let finalizationChanged = context.coordinator.lastWasFinalized != isFinalizedContent
-        guard markdown != context.coordinator.lastMarkdown || fontChanged || finalizationChanged
+        let streamingChanged = context.coordinator.lastWasStreaming != isStreaming
+        guard !sameMarkdown || fontChanged || finalizationChanged || streamingChanged
                 || context.coordinator.lastContentId != contentId else {
-            let shouldRecover = textView.window != nil
-                && textView.needsAttachmentRecovery
-                && !textView.hasScheduledRecoveryForCurrentContent
-
-            if shouldRecover {
-                textView.hasScheduledRecoveryForCurrentContent = true
-                DispatchQueue.main.async { [weak textView] in
-                    guard let textView, textView.window != nil else { return }
-                    textView.updateAttachmentViews()
-                    textView.invalidateIntrinsicContentSize()
-                    textView.setNeedsDisplay()
-                    textView.setNeedsLayout()
-                }
+            if textView.window != nil, textView.attachmentRecovery == .idle, textView.needsAttachmentRecovery {
+                textView.scheduleAttachmentRecovery()
             }
             // [DIAG-RENDER-1] markdown matches lastMarkdown — no re-render.
             // If the cell appears empty, it means the PREVIOUS updateUIView call
@@ -336,7 +335,7 @@ struct SelectableMarkdownView: UIViewRepresentable {
             }
         }()
         if shouldDefer {
-            context.coordinator.deferRender(markdown) { [weak textView] in
+            context.coordinator.deferRender { [weak textView] in
                 guard let textView else { return }
                 // Defeat the content-hash skip so the deferred frame actually
                 // re-renders even if an intervening pass set the same hash.
@@ -349,7 +348,8 @@ struct SelectableMarkdownView: UIViewRepresentable {
                                                 fontSize: currentFontSize, finalized: isFinalizedContent))
         let oldMarkdown = context.coordinator.lastMarkdown
         context.coordinator.lastMarkdown = markdown
-        if finalizationChanged {
+        if finalizationChanged || streamingChanged {
+            context.coordinator.lastWasStreaming = isStreaming
             context.coordinator.lastWasFinalized = isFinalizedContent
             context.coordinator.lastRenderedContentHash = nil
         }
@@ -440,7 +440,6 @@ struct SelectableMarkdownView: UIViewRepresentable {
             renderer.videoAttachmentCache.removeAll()
             renderer.audioAttachmentCache.removeAll()
             renderer.codeBlockAttachmentCache.removeAll()
-            renderer.codeBlockContentHashes.removeAll()
             // HangFix(2026-05-14) — DO NOT wipe tableAttachmentCache /
             // tableAttachmentLRU. They are keyed by contentHash with a
             // 64-entry LRU bound; identical tables across messages
@@ -489,7 +488,7 @@ struct SelectableMarkdownView: UIViewRepresentable {
         }
         hasher.combine(currentFontSize)
         let contentHash: Int = hasher.finalize()
-        if contentHash == context.coordinator.lastRenderedContentHash {
+        if sameMarkdown, contentHash == context.coordinator.lastRenderedContentHash {
             // [DIAG-RENDER-3] Content hash matches — skip re-render.
             // If text was already set correctly, this is fine. But if
             // attributedText is empty despite matching hash, we have a bug.
@@ -541,7 +540,7 @@ struct SelectableMarkdownView: UIViewRepresentable {
             renderer.messageId = messageId
             renderer.blockId = blockId
             let renderedBody = autoreleasepool {
-                renderer.render(blocks: content.blocks)
+                renderer.render(blocks: content.blocks, isStreaming: isStreaming)
             }
             if _hasPlainSuffix {
                 let mut = NSMutableAttributedString(attributedString: renderedBody)
@@ -592,52 +591,30 @@ struct SelectableMarkdownView: UIViewRepresentable {
         // attribute churn (CJK NSFont fallback, NSOriginalFont, fresh paragraph
         // styles) must NOT gate it. We only require the OLD text to be a literal
         // prefix of the NEW text — true for every streamed token. [T-ios-word-fade-animation]
-        var fadeRevealRange: NSRange? = nil
-        if let oldStorage = textView.textStorage as? NSTextStorage,
-           oldStorage.length > 0,
-           attributed.length > oldStorage.length {
-            let oldLen = oldStorage.length
-            let oldStr = oldStorage.string as NSString
-            let newStr = attributed.string as NSString
-            if newStr.length >= oldLen,
-               newStr.substring(to: oldLen) == (oldStr as String) {
-                fadeRevealRange = NSRange(location: oldLen, length: attributed.length - oldLen)
-            }
-        }
-
+        let oldStorage = textView.textStorage
+        let fadeRevealRange = Self.appendedRange(in: attributed, after: oldStorage)
         let hadAttachments = textView.renderedHasAttachments
         textView.renderedHasAttachments = nil
         var fastPathTaken = false
         var hasNewAttachment = false
-        if let oldStorage = textView.textStorage as? NSTextStorage,
-           oldStorage.length > 0,
-           attributed.length > oldStorage.length {
-            let prefixLen = oldStorage.length
-            let newPrefix = attributed.attributedSubstring(from: NSRange(location: 0, length: prefixLen))
-            // isEqual on NSAttributedString compares both string AND attribute
-            // dictionaries (including attachment object identity). Since the
-            // renderer reuses ImageAttachment objects via imageAttachmentCache,
-            // a token-only append produces an identical prefix here. Ignore the
-            // TextKit-injected NSOriginalFont / substituted NSFont so CJK
-            // streams (whose laid-out prefix differs only by font fallback)
-            // still take the fast path instead of a full re-render.
-            let _oldPrefix = oldStorage.attributedSubstring(from: NSRange(location: 0, length: prefixLen))
-            if Self.prefixesEqualIgnoringFontSubstitution(newPrefix, _oldPrefix) {
-                let tailRange = NSRange(location: prefixLen, length: 0)
-                let tail = attributed.attributedSubstring(from: NSRange(location: prefixLen, length: attributed.length - prefixLen))
-                tail.enumerateAttribute(.attachment, in: NSRange(location: 0, length: tail.length), options: []) { v, _, stop in
-                    if v is NSTextAttachment, !(v is MessageHighlightMark) {
-                        hasNewAttachment = true
-                        stop.pointee = true
-                    }
+        if let tailRange = fadeRevealRange,
+           Self.prefixAttributesMatch(attributed, storage: oldStorage) {
+            attributed.enumerateAttribute(.attachment, in: tailRange, options: []) { v, _, stop in
+                if v is NSTextAttachment, !(v is MessageHighlightMark) {
+                    hasNewAttachment = true
+                    stop.pointee = true
                 }
-                oldStorage.beginEditing()
-                oldStorage.replaceCharacters(in: tailRange, with: tail)
-                oldStorage.endEditing()
-                fastPathTaken = true
             }
+            let tail = attributed.attributedSubstring(from: tailRange)
+            oldStorage.beginEditing()
+            oldStorage.append(tail)
+            oldStorage.endEditing()
+            fastPathTaken = true
         }
         if !fastPathTaken {
+            // Even at equal length, a replaced prefix can move a reused attachment.
+            textView.lastUAVStorageLen = -1
+            textView.attachmentRecovery = .idle
             textView.attributedText = attributed
         }
         // A verified append cannot remove an existing attachment. A full
@@ -661,7 +638,6 @@ struct SelectableMarkdownView: UIViewRepresentable {
         // when the attachment generation and container width didn't change.
         textView.lastSizedStorageLen = -1
         textView.rawMarkdown = markdown
-        textView.resetAttachmentRecoveryState()
         // [HangRepro] Record the full markdown just assigned to this
         // textView so a subsequent main-thread hang (caught by
         // HangDetector) can dump the actual input that triggered the
@@ -678,10 +654,13 @@ struct SelectableMarkdownView: UIViewRepresentable {
         // character ranges in the layout manager. With identity-stable
         // attachments TextKit otherwise keeps the cached attachment-bounds
         // (and therefore the wrong rendered height) for the table.
+        var hasUpdatedTable = false
         if textView.containsMarkdownAttachments {
             let storage = textView.textStorage
             storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length), options: []) { value, range, _ in
-                if let table = value as? TableAttachment, table.needsLayoutInvalidation {
+                guard let table = value as? TableAttachment else { return }
+                if table.needsViewRebuild || table.needsLayoutInvalidation { hasUpdatedTable = true }
+                if table.needsLayoutInvalidation {
                     textView.layoutManager.invalidateLayout(forCharacterRange: range, actualCharacterRange: nil)
                     table.needsLayoutInvalidation = false
                 }
@@ -726,23 +705,16 @@ struct SelectableMarkdownView: UIViewRepresentable {
         // unchanged, their boundingRects are stable, and we can skip the full
         // updateAttachmentViews enumeration. If a new attachment did appear
         // (rare during text streaming after an image), fall through to refresh.
-        let skipAttachUpdate = fastPathTaken && !hasNewAttachment
+        let skipAttachUpdate = fastPathTaken && !hasNewAttachment && !hasUpdatedTable
         if !textView.containsMarkdownAttachments {
             if !textView.attachmentViews.isEmpty || !textView.attachmentViewMap.isEmpty {
                 textView.clearAllAttachmentViews()
             }
-        } else if skipAttachUpdate {
-            // No-op. Existing attachment views remain correctly placed.
-        } else if textView.textContainer.size.width > 1 {
-            textView.updateAttachmentViews()
-        } else {
-            DispatchQueue.main.async { [weak textView] in
-                guard let textView, textView.window != nil else { return }
+        } else if !skipAttachUpdate {
+            if textView.textContainer.size.width > 1 {
                 textView.updateAttachmentViews()
-                textView.invalidateIntrinsicContentSize()
-                textView.setNeedsDisplay()
-                textView.setNeedsLayout()
-                textView.invalidateCellSizeIfNeeded()
+            } else {
+                textView.scheduleAttachmentRecovery()
             }
         }
         #if DEBUG
@@ -792,46 +764,65 @@ struct SelectableMarkdownView: UIViewRepresentable {
     /// and the already-laid-out storage always differs by exactly this key.
     private static let nsOriginalFontKey = NSAttributedString.Key("NSOriginalFont")
 
-    /// True when `newPrefix` (renderer output) and `oldPrefix` (already
-    /// laid-out storage) are equal once TextKit's font-substitution bookkeeping
-    /// is normalized away. When TextKit lays out CJK / emoji, it swaps `NSFont`
-    /// to a fallback face and stashes the pre-fallback font under
-    /// `NSOriginalFont`. The renderer's fresh string has neither — just the
-    /// original `NSFont`. A literal `isEqual` therefore fails on every token,
-    /// silently disabling the append fast path (and the word-fade) for CJK.
-    ///
-    /// We accept the run as equal when, after dropping `NSOriginalFont` and
-    /// `NSFont` from both sides, all OTHER attributes (color, paragraph style,
-    /// attachment identity, …) match exactly AND the fonts are reconcilable:
-    /// either the raw `NSFont`s are equal, or the new side's `NSFont` equals the
-    /// old side's `NSOriginalFont` (i.e. old is just `new` after fallback).
-    /// A genuine font/size change still breaks the match. [T-ios-word-fade-animation]
-    private static func prefixesEqualIgnoringFontSubstitution(
-        _ newPrefix: NSAttributedString,
-        _ oldPrefix: NSAttributedString
-    ) -> Bool {
-        guard newPrefix.length == oldPrefix.length else { return false }
-        guard (newPrefix.string as NSString).isEqual(oldPrefix.string) else { return false }
-        let fontKey = NSAttributedString.Key.font
-        let full = NSRange(location: 0, length: newPrefix.length)
+    /// Compare UTF-16 literally, once for both the word fade and fast append.
+    static func appendedRange(in rendered: NSAttributedString, after storage: NSAttributedString) -> NSRange? {
+        let length = storage.length
+        guard length > 0, rendered.length > length,
+              (rendered.string as NSString).compare(storage.string, options: .literal,
+                  range: NSRange(location: 0, length: length)) == .orderedSame else { return nil }
+        return NSRange(location: length, length: rendered.length - length)
+    }
+
+    /// The caller already verified the text. A run on either side can span
+    /// several on the other (e.g. CJK fallback in the middle of a paragraph).
+    static func prefixAttributesMatch(_ rendered: NSAttributedString, storage: NSAttributedString) -> Bool {
+        let prefix = NSRange(location: 0, length: storage.length)
         var equal = true
-        newPrefix.enumerateAttributes(in: full, options: []) { aN, range, stop in
-            let aO = oldPrefix.attributes(at: range.location, effectiveRange: nil)
-            // Reconcile fonts: equal as-is, or new.NSFont == old.NSOriginalFont.
-            let fontN = aN[fontKey] as? UIFont
-            let fontO = aO[fontKey] as? UIFont
-            let originalO = aO[nsOriginalFontKey] as? UIFont
-            let fontsOK = (fontN == fontO) || (fontN != nil && fontN == originalO)
-            if !fontsOK { equal = false; stop.pointee = true; return }
-            // Compare everything else with font bookkeeping removed.
-            var nN = aN; nN.removeValue(forKey: fontKey); nN.removeValue(forKey: nsOriginalFontKey)
-            var nO = aO; nO.removeValue(forKey: fontKey); nO.removeValue(forKey: nsOriginalFontKey)
-            if !(nN as NSDictionary).isEqual(to: nO) {
-                equal = false
-                stop.pointee = true
+        rendered.enumerateAttributes(in: prefix, options: .longestEffectiveRangeNotRequired) { new, range, stop in
+            var index = range.location
+            // A non-longest run may extend beyond the requested prefix.
+            let end = min(NSMaxRange(range), prefix.length)
+            while index < end {
+                var oldRange = NSRange()
+                let old = storage.attributes(at: index, effectiveRange: &oldRange)
+                guard attributesMatch(new, old) else {
+                    equal = false
+                    stop.pointee = true
+                    return
+                }
+                index = NSMaxRange(oldRange)
             }
         }
         return equal
+    }
+
+    private static func attributesMatch(_ new: [NSAttributedString.Key: Any],
+                                        _ old: [NSAttributedString.Key: Any]) -> Bool {
+        // TextKit may swap NSFont for CJK/emoji and stash the original
+        // face under NSOriginalFont. Reconcile only that bookkeeping.
+        let substituted = new[nsOriginalFontKey] != nil || old[nsOriginalFontKey] != nil
+        var remaining = old.count
+        if substituted {
+            let font = new[.font] as? UIFont
+            guard font == (old[.font] as? UIFont)
+                    || (font != nil && font == (old[nsOriginalFontKey] as? UIFont)) else { return false }
+            if old[.font] != nil { remaining -= 1 }
+            if old[nsOriginalFontKey] != nil { remaining -= 1 }
+        } else if new.count != old.count {
+            return false
+        }
+
+        // NSDictionary compares by key and object equality. Do that directly
+        // without bridging two dictionaries or copying runs to remove fonts.
+        for (key, value) in new {
+            if substituted && (key == .font || key == nsOriginalFontKey) { continue }
+            guard let other = old[key] else { return false }
+            let lhs = value as AnyObject
+            let rhs = other as AnyObject
+            if lhs !== rhs && (lhs as? NSObjectProtocol)?.isEqual(rhs) != true { return false }
+            remaining -= 1
+        }
+        return remaining == 0
     }
 
     /// Recursively collect `.image` inline nodes from a block tree for logging.

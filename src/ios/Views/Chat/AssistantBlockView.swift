@@ -170,6 +170,7 @@ struct AssistantBlockView: View {
         SelectableMarkdownView(
             markdown: text,
             fitBubbleWidth: true,
+            isStreaming: isActiveMessage && (!reuseOriginal || block.cachedAttributedString == nil),
             cachedContent: reuseOriginal ? block.cachedMarkdown : nil,
             cachedAttributedString: reuseOriginal ? block.cachedAttributedString : nil,
             messageId: message.id,
