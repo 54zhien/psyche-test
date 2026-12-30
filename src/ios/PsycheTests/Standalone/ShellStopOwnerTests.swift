@@ -33,6 +33,35 @@ func runOwnerChecks() throws {
 
 
     let registry = ISHShellRegistry()
+    let early = registry.reserve(sessionId: "P", ownerId: "C")
+    precondition(registry.hasRunning(sessionId: "P", ownerId: "C"))
+    registry.targets(sessionId: "P", ownerId: "C").forEach { $0.stop() }
+    precondition(!early.arm(timeout: 90, abandon: { precondition(early.claim(cancelled: true)) }) {})
+    precondition(early.publish(pid: 51) == .cancelled)
+    let pending = registry.command(sessionId: "P", ownerId: "C")
+    precondition(pending.arm(timeout: 90, abandon: { precondition(pending.claim(cancelled: true)) }) {})
+    registry.targets(sessionId: "P", ownerId: "C").forEach { $0.stop() }
+    precondition(pending.publish(pid: 52) == .cancelled && !pending.claim())
+    let timed = registry.command(sessionId: "P", ownerId: "C")
+    let done = DispatchSemaphore(value: 0)
+    timed.arm(timeout: 0.01, abandon: { fatalError() }) {
+        precondition(timed.claim(cancelled: true))
+        done.signal()
+    }
+    precondition(done.wait(timeout: .now() + 3) == .success)
+    precondition(timed.publish(pid: 53) == .cancelled)
+    let late = registry.command(sessionId: "P", ownerId: "C")
+    var signals = 0
+    late.arm(timeout: 90, abandon: { fatalError() }, stop: { signals += 1 }) {}
+    let captured = registry.targets(sessionId: "P", ownerId: "C")
+    precondition(late.publish(pid: 54) == .running)
+    captured.forEach { $0.stop() }
+    precondition(signals == 1 && late.claim())
+    captured.forEach { $0.stop() }
+    precondition(signals == 1)
+    let instant = registry.command(sessionId: "P", ownerId: "C")
+    instant.arm(timeout: 90, abandon: { fatalError() }) {}
+    precondition(instant.claim() && instant.publish(pid: 55) == .finished)
     let owners: [(String, String?, Int32)] = [
         ("P", "P", 40), ("P", "B1", 49), ("P", "B2", 52), ("P", nil, 60), ("Q", nil, 70)
     ]

@@ -1,10 +1,49 @@
 import CryptoKit
 import Foundation
 import Security
+import SQLite3
 import UIKit
 import os.log
 
 private let logger = AppLogger(category: "ProviderConfigStore")
+
+private extension ChatStore {
+    // A rename is not a profile edit. Match the persisted value on the database
+    // actor so a stale roster cannot overwrite a newer edit or recreate a Bot.
+    func renameBotModel(oldId: String, legacyId: String, newId: String,
+                        at date: Date, matchingEdit: Date? = nil) throws -> Bool {
+        let sql = """
+            UPDATE bots SET model_id_override = ?, updated_at = ?
+            WHERE model_id_override IN (?, ?) AND (?5 IS NULL OR updated_at = ?5)
+            """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard let db, sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK,
+              sqlite3_bind_text(stmt, 1, newId, -1, Self.sqliteTransient) == SQLITE_OK,
+              sqlite3_bind_double(stmt, 2, date.timeIntervalSince1970) == SQLITE_OK,
+              sqlite3_bind_text(stmt, 3, oldId, -1, Self.sqliteTransient) == SQLITE_OK,
+              sqlite3_bind_text(stmt, 4, legacyId, -1, Self.sqliteTransient) == SQLITE_OK else {
+            throw ModelRenameError.bots
+        }
+        if let matchingEdit, sqlite3_bind_double(stmt, 5, matchingEdit.timeIntervalSince1970) != SQLITE_OK {
+            throw ModelRenameError.bots
+        }
+        guard sqlite3_step(stmt) == SQLITE_DONE else { throw ModelRenameError.bots }
+        return sqlite3_changes(db) > 0
+    }
+}
+
+private enum ModelRenameError: LocalizedError {
+    case bots, schedules, changed
+
+    var errorDescription: String? {
+        switch self {
+        case .bots: return AppLocalized("Unable to save Bot data to local database.")
+        case .schedules: return AppLocalized("Could not save scheduled task")
+        case .changed: return AppLocalized("Model no longer available")
+        }
+    }
+}
 
 extension ProviderConfigStore {
     // MARK: - Model Entries
@@ -177,15 +216,102 @@ extension ProviderConfigStore {
         return true
     }
 
-    func updateEntry(_ entry: ModelEntry) {
-        guard let idx = config.modelEntries.firstIndex(where: { $0.id == entry.id }) else { return }
-        // Stamp userModifiedAt on every UI-driven edit so iCloud merge can resolve
-        // same-field conflicts by last-write-wins. This is the single funnel for
-        // override edits from ProviderInstanceDetailView.
+    @discardableResult
+    func updateEntry(_ entry: ModelEntry) -> Bool {
+        guard let idx = config.modelEntries.firstIndex(where: { $0.id == entry.id && $0.uuid == entry.uuid }) else {
+            return false
+        }
+        guard config.modelEntries[idx] != entry else { return true }
         var stamped = entry
         stamped.userModifiedAt = Date()
         config.modelEntries[idx] = stamped
         save()
+        return true
+    }
+
+    func updateEntry(_ entry: ModelEntry, replacing originalId: String) async throws -> Bool {
+        if originalId == entry.id { return updateEntry(entry) }
+        guard let old = config.modelEntries.first(where: { $0.id == originalId }),
+              old.uuid == entry.uuid, old.providerInstanceId == entry.providerInstanceId,
+              old.isCustom, entry.isCustom,
+              !config.modelEntries.contains(where: { $0.id == entry.id }) else { return false }
+        let oldKeys = [old.id, old.legacyColonCompositeKey]
+        func refersToOld(_ id: String?) -> Bool { id.map(oldKeys.contains) ?? false }
+
+        // Match the resumable records in ScheduledJobPersistence.saveNow(),
+        // including disabled timers. Do not re-arm jobs or change their history.
+        let jobs = AgentJobRegistry.shared.list().filter {
+            $0.origin != .tool && $0.trigger != .immediate &&
+                ($0.state == .pending || $0.state == .running) && refersToOld($0.modelEntryId)
+        }.map { ($0, $0.modelEntryId) }
+        if !jobs.isEmpty {
+            for (job, _) in jobs { job.modelEntryId = entry.id }
+            guard ScheduledJobPersistence.shared.saveNow() else {
+                for (job, previous) in jobs { job.modelEntryId = previous }
+                throw ModelRenameError.schedules
+            }
+        }
+
+        let store = ChatStore.shared
+        let editTime = Date()
+        let botsChanged: Bool
+        let idx: Int
+        do {
+            botsChanged = try await store.renameBotModel(
+                oldId: old.id, legacyId: old.legacyColonCompositeKey, newId: entry.id, at: editTime)
+            // A refresh or another sheet may have edited the catalog during
+            // the actor hop. Only undo Bot rows written by this rename.
+            guard let current = config.modelEntries.firstIndex(of: old),
+                  !config.modelEntries.contains(where: { $0.id == entry.id }) else {
+                if botsChanged {
+                    _ = try await store.renameBotModel(oldId: entry.id, legacyId: entry.id,
+                        newId: old.id, at: Date(), matchingEdit: editTime)
+                    await BotStore.shared.reload()
+                }
+                throw ModelRenameError.changed
+            }
+            idx = current
+        } catch {
+            if !jobs.isEmpty {
+                for (job, previous) in jobs where job.modelEntryId == entry.id { job.modelEntryId = previous }
+                guard ScheduledJobPersistence.shared.saveNow() else { throw ModelRenameError.schedules }
+            }
+            throw error
+        }
+
+        var stamped = entry
+        stamped.userModifiedAt = Date()
+        // Publish the replacement and its local references in one config change.
+        // V3 updates the same UUID. Only the legacy snapshot retires the old key.
+        var updated = config
+        updated.modelEntries[idx] = stamped
+        if refersToOld(updated.defaultPrimaryEntryId) { updated.defaultPrimaryEntryId = entry.id }
+        if refersToOld(updated.defaultSubEntryId) { updated.defaultSubEntryId = entry.id }
+        if refersToOld(updated.visionEntryId) { updated.visionEntryId = entry.id }
+        updated.agentLoopModelEntryIds = updated.agentLoopModelEntryIds.map { refersToOld($0) ? entry.id : $0 }
+        for (id, binding) in config.sessionBindings {
+            if refersToOld(binding.primarySource.preferredReference) {
+                updated.sessionBindings[id]?.primarySource = entry.sessionSource
+            }
+            if refersToOld(binding.subModelSource?.preferredReference) {
+                updated.sessionBindings[id]?.subModelSource = entry.sessionSource
+            }
+        }
+        updated.deletedModelEntries.removeAll { $0.id == entry.id }
+        Self.recordTombstone(in: &updated.deletedModelEntries, ids: [old.id])
+        legacyUuidToCompositeKey[entry.uuid] = entry.id
+        config = updated
+
+        let voice = VoiceSelectionStore.shared
+        if refersToOld(voice.inputEntryId) { voice.inputEntryId = entry.id }
+        if refersToOld(voice.outputEntryId) { voice.outputEntryId = entry.id }
+        for var agent in SubAgentStore.shared.subAgents where refersToOld(agent.modelEntryId) {
+            agent.modelEntryId = entry.id
+            SubAgentStore.shared.upsertSubAgent(agent)
+        }
+        save()
+        if botsChanged { await BotStore.shared.reload() }
+        return true
     }
 
     func removeEntry(_ entryId: String) {

@@ -1,7 +1,11 @@
 """Exercise the app's room schema and writes in SQLite, with no device data."""
+import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
+import subprocess
+import tempfile
 import unittest
 import sys
 
@@ -80,6 +84,59 @@ class RoomReliability(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):
             self.db.execute(self.insert, self.message)
         self.assertEqual(self.db.execute("SELECT text FROM bot_room_messages").fetchone(), ("Hello",))
+
+
+def room_import_fixture():
+    # Exercise the production reader, staging, import loop and savepoint.
+    # The fixture uses an in-memory ChatStore and has no attachment blobs.
+    source = (SRC / "Backup/BackupImporter+Categories.swift").read_text(encoding="utf-8")
+    reader = source[source.index("final class BackupJSONLReader"):source.index("extension BackupImporter {")]
+    restore = source[source.index("    private func importRooms("):source.index("    // MARK: - Bots")]
+    # ChatStore is synchronous in this fixture.
+    restore = restore.replace("await store.", "store.")
+    return """
+import Foundation
+private let logger = AppLogger(category: "Backup")
+extension ChatStore {
+    static let shared = ChatStore(schema: try! String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8))
+}
+enum BackupBlobStore {
+    static func sha256OfFile(at url: URL) throws -> String { fatalError("unexpected attachment") }
+}
+""" + reader + """
+struct BackupImporter {
+    enum ImportError: Error { case unreadablePackage(String) }
+    func copyRestoreBlob(from: URL, to: URL) throws { fatalError("unexpected attachment") }
+""" + restore.replace("private func importRooms(", "func importRooms(") + "}\n"
+
+
+@unittest.skipUnless(sys.platform == "linux" and shutil.which("swiftc"), "WSL Swift fixture")
+class SwiftRoomStore(unittest.TestCase):
+    def test_room_store(self):
+        # CI links the same fixture on macOS. Linux needs a module map for
+        # its SQLite runtime and the fixture logger in place of os.log.
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            header = Path("/usr/include/sqlite3.h")
+            if not header.exists():
+                sdk = Path.home() / ".config/xtool/components/xcode/Xcode.app/Contents/Developer/Platforms"
+                header = sdk / "iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/usr/include/sqlite3.h"
+            (tmp / "module.modulemap").write_text(f'module SQLite3 [system] {{ header "{header}" export * }}\n')
+            schema = tmp / "rooms.sql"
+            schema.write_text(";\n".join(room_schema()) + ";\n")
+            rooms = tmp / "ChatStore+Rooms.swift"
+            rooms.write_text(ROOMS.replace("import os.log\n", ""))
+            sources = [SRC / "Bots" / (name + ".swift") for name in (
+                "BotModels", "BotPeerRoster", "BotRoomEngine", "BotRoomModels", "RoomSyncDocument",
+                "ChatStore+RoomCloud", "ChatStore+RoomDeliveries", "ChatStore+RoomHistory")]
+            importer = tmp / "RoomImport.swift"
+            importer.write_text(room_import_fixture())
+            binary = tmp / "check-rooms"
+            subprocess.run(["swiftc", "-parse-as-library", "-I", tmp, "-Xlinker", "-l:libsqlite3.so.0",
+                            "-D", "ROOM_IMPORT_TESTS", *sources, rooms, importer, SRC / "Backup/BackupFormat.swift",
+                            Path(__file__).with_name("room_store.swift"), "-o", binary], check=True, timeout=120)
+            subprocess.run([binary, schema], check=True, timeout=30,
+                           env={**os.environ, "HOME": directory, "XDG_DATA_HOME": directory})
 
 
 if __name__ == "__main__":

@@ -196,6 +196,23 @@ final class PsycheFsRouter: @unchecked Sendable {
         return URL(fileURLWithPath: path)
     }
 
+    /// Exclude shadow directories from the generic rootfs walk. Resolve
+    /// these prefixes separately with the same binding as the shell hook.
+    var snapshotPrefixes: Set<String> {
+        Set(perSessionBuckets.map(\.linuxPrefix) + Self.privateBotBuckets.map(\.linuxPrefix))
+    }
+
+    func snapshotRoots(for sid: String) -> [String: URL] {
+        let binding = botBinding(for: sid)
+        var roots: [String: URL] = [:]
+        for prefix in snapshotPrefixes {
+            if let host = resolveHostPath(forGuest: prefix, sid: sid, binding: binding) {
+                roots[prefix] = URL(fileURLWithPath: host, isDirectory: true)
+            }
+        }
+        return roots
+    }
+
     private func resolveHostPath(forGuest guestPath: String, sid: String, binding: BotFsBinding?) -> String? {
         // A Bot-bound session gets its own workspace/memory/browser (and, for
         // Private Bots, private_shared) before the legacy per-session buckets

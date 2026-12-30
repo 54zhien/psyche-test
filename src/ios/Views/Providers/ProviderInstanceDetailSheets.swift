@@ -205,6 +205,7 @@ struct ModelEntryDetailSheet: View {
     @State private var modelId: String = ""
     @State private var isHidden: Bool = false
     @State private var resetRequested = false
+    @State private var isSaving = false
     @State private var imageInput: Bool = false
     @State private var pdfInput: Bool = false
     @State private var audioInput: Bool = false
@@ -469,11 +470,18 @@ struct ModelEntryDetailSheet: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Save") {
                         Self.endEditing()
-                        save()
+                        guard !isSaving else { return }
+                        isSaving = true
+                        Task { @MainActor in
+                            defer { isSaving = false }
+                            await save()
+                        }
                     }
                         .font(.body.weight(.semibold))
                 }
             }
+            .disabled(isSaving)
+            .interactiveDismissDisabled(isSaving)
             .onAppear { loadFromEntry() }
             .sheet(isPresented: $showQuickTest) {
                 // [T-quicktest-stale-session] Fresh identity per model — this
@@ -623,7 +631,7 @@ struct ModelEntryDetailSheet: View {
         audioOutput = modality.contains(.audioOutput)
     }
 
-    private func save() {
+    private func save() async {
         // Keep the user's spacing verbatim in
         // the display NAME (see addModel for the full reasoning). Only a
         // whitespace-only entry counts as empty, which still falls back to the base
@@ -656,11 +664,13 @@ struct ModelEntryDetailSheet: View {
         let trimmedContextWindow = contextWindowText.trimmingCharacters(in: .whitespaces)
         let typedContextWindow: Int? = trimmedContextWindow.isEmpty ? nil : Int(trimmedContextWindow)
 
-        guard let current = store.entry(for: entry.uuid), current.uuid == entry.uuid else { return }
+        guard let current = store.entry(for: entry.uuid), current.uuid == entry.uuid else {
+            duplicateError = AppLocalized("Model no longer available")
+            return
+        }
         var updatedBaseModel = current.baseModel
         if finalId != entry.baseModel.id {
-            // updateEntry looks up the destination by provider/model. Do not
-            // let an ID edit replace a different model's stored settings.
+            // Give a specific error before the store rechecks the destination.
             if let target = store.entry(for: "\(current.providerInstanceId)/\(finalId)"),
                target.uuid != current.uuid {
                 duplicateError = AppLocalized("Model ID \"\(finalId)\" already exists.")
@@ -750,8 +760,15 @@ struct ModelEntryDetailSheet: View {
             userModifiedAt: current.userModifiedAt,
             absentSince: current.absentSince
         )
-        store.updateEntry(updatedEntry)
-        dismiss()
+        do {
+            guard try await store.updateEntry(updatedEntry, replacing: current.id) else {
+                duplicateError = AppLocalized("Model no longer available")
+                return
+            }
+            dismiss()
+        } catch {
+            duplicateError = error.localizedDescription
+        }
     }
 }
 

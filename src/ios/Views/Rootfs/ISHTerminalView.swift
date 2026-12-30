@@ -125,6 +125,9 @@ struct ISHTerminalView: View {
             // browser opens, loading forever". Cleared in .onDisappear.
             PsycheOpenURLBroker.shared.terminalVisible = true
         }
+        .onChange(of: sessionId) { sid in
+            viewModel.startShell(sessionId: sid, initCommand: initCommand)
+        }
         .onDisappear {
             PsycheOpenURLBroker.shared.terminalVisible = false
         }
@@ -195,85 +198,33 @@ struct ISHTerminalView: View {
 
 // MARK: - View Model
 
-/// Shell startup runs parts of its work in a
-/// detached task; every mutation of this view model still happens on the main
-/// actor, which the detached task reaches through `MainActor.run`.
+/// Mounts run on the coordinator. The view model receives readiness and
+/// feeds the emulator on the main queue, and sends input on its serial queue.
 class ISHTerminalViewModel: ObservableObject, @unchecked Sendable {
     let emulator = TerminalEmulator()
     private let logger = AppLogger(category: "ISHTerminalViewModel")
 
     private var isShellStarted = false
 
-    /// Monotonic token used to detect whether the currently installed global
-    /// outputCallback still belongs to this VM instance. See `installedCallbackGeneration`.
-    private static var generationCounter: Int = 0
-    private static let generationLock = NSLock()
-    private static var currentOwnerGeneration: Int = 0
-    /// The generation this VM installed when it last called setupOutputCallback.
-    /// Used by deinit to avoid clobbering a newer VM's callback during async teardown.
-    private var myGeneration: Int = 0
-
-    init() {
-        // NOTE: Do NOT install outputCallback here. On iOS 16, SwiftUI may init
-        // a provisional @StateObject that it later discards (e.g. during a
-        // fullScreenCover body re-evaluation). If we captured self in the C
-        // callback here, the captured [weak self] goes nil once SwiftUI drops
-        // the provisional VM, and all TTY output is silently discarded — the
-        // terminal stays black forever. Install from startShell() (onAppear)
-        // instead, by which point @StateObject has committed to storage.
-    }
-
-    deinit {
-        // Only clear the global callback if WE are the current owner. A newer
-        // VM may have taken ownership already — in that case clearing it would
-        // strand the new VM with no callback and cause the "second open hangs"
-        // bug. Swift ARC runs deinit asynchronously, so it is common for an
-        // old VM's deinit to land AFTER a new VM has already installed its
-        // own callback in startShell().
-        Self.generationLock.lock()
-        let owner = Self.currentOwnerGeneration
-        Self.generationLock.unlock()
-        if owner == myGeneration && myGeneration != 0 {
-            ISHKernel.shared.outputCallback = nil
-        }
-    }
-
-    private func setupOutputCallback() {
-        // Capture the emulator strongly — NOT self. The closure stays valid
-        // independent of VM lifetime; deinit clears it only if we still own
-        // the global slot.
-        let emulator = self.emulator
-        Self.generationLock.lock()
-        Self.generationCounter += 1
-        let gen = Self.generationCounter
-        Self.currentOwnerGeneration = gen
-        Self.generationLock.unlock()
-        myGeneration = gen
-
-        // The kernel coalesces and bounds raw bytes before dispatching to the
-        // main queue. A second pending buffer would add a copy and a UI turn.
-        ISHKernel.shared.outputCallback = { data in
-            emulator.feed(data)
-        }
-        // Wire up the terminal → TTY response path so the emulator can reply
-        // to queries like DSR (ESC[6n → ESC[row;colR). Without this, programs
-        // that query cursor position (e.g. Go's survey library used by gh) will
-        // block forever waiting for the response.
-        emulator.onResponse = { [weak self] data in
-            self?.sendInput(data)
-        }
-    }
+    private var currentSessionId: String?
+    private var generation: UInt64 = 0
+    private var ready = false
+    private var pendingInput = Data()
 
     func startShell(sessionId: String? = nil, initCommand: String? = nil) {
-        // Always (re)install the output callback first. This is safe to call
-        // multiple times — each call overwrites the previous global closure.
-        // Doing it here instead of in init() avoids the iOS 16 @StateObject
-        // churn problem where a provisional VM installs a callback that
-        // immediately becomes orphaned when SwiftUI discards the VM.
-        setupOutputCallback()
-
-        guard !isShellStarted else { return }
+        if isShellStarted && currentSessionId == sessionId && ISHKernel.shared.isCurrentTerminal(generation) { return }
+        currentSessionId = sessionId
         isShellStarted = true
+        ready = false
+        pendingInput.removeAll()
+        emulator.feed(ANSIParser.cancelSequence)
+        generation = ISHKernel.shared.beginTerminal { [weak self] data, dropped in
+            guard let self else { return }
+            if dropped { self.emulator.feed(ANSIParser.cancelSequence) }
+            self.emulator.feed(data)
+        }
+        emulator.onResponse = { [weak self] data in self?.sendInput(data) }
+        let token = generation
 
         let totalStart = CFAbsoluteTimeGetCurrent()
         var stepStart = totalStart
@@ -302,6 +253,7 @@ class ISHTerminalViewModel: ObservableObject, @unchecked Sendable {
                 try RootfsManager.shared.installIfNeeded()
                 logger.info("[StartShell] installIfNeeded: \(String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - stepStart) * 1000))ms")
             } catch {
+                isShellStarted = false
                 let msg = "Failed to install rootfs: \(error.localizedDescription)\r\n"
                 if let data = msg.data(using: .utf8) {
                     emulator.feed(data)
@@ -314,18 +266,24 @@ class ISHTerminalViewModel: ObservableObject, @unchecked Sendable {
             let err = ISHKernel.shared.boot(withRootPath: rootPath)
             logger.info("[StartShell] boot: \(String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - stepStart) * 1000))ms")
             if err < 0 {
+                isShellStarted = false
                 let msg = "Failed to boot kernel: \(err)\r\n"
                 if let data = msg.data(using: .utf8) {
                     emulator.feed(data)
                 }
                 return
             }
+            PsycheFsRouter.shared.installHook()
         } else {
             logger.info("[StartShell] kernel already booted, skipping install+boot")
         }
 
         stepStart = CFAbsoluteTimeGetCurrent()
-        RootfsManager.shared.applyDefaultMountOverlay()
+        guard RootfsManager.shared.applyDefaultMountOverlay() else {
+            isShellStarted = false
+            emulator.feed(Data("Failed to register the rootfs overlay.\r\n".utf8))
+            return
+        }
         logger.info("[StartShell] applyDefaultMountOverlay: \(String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - stepStart) * 1000))ms")
 
         Task { @MainActor in MirrorSpeedTestViewModel.shared.autoDetectOnceIfNeeded() }
@@ -351,15 +309,19 @@ class ISHTerminalViewModel: ObservableObject, @unchecked Sendable {
         if let sid = sessionId {
             let mountStart = CFAbsoluteTimeGetCurrent()
             logger.info("[StartShell] mountForSession dispatched (async) for \(sid)")
-            Task.detached { [weak self] in
-                await ISHExecutionCoordinator.shared.mountForSession(sid)
-                await MainActor.run {
-                    guard let self else { return }
-                    self.logger.info("[StartShell] mountForSession: \(String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - mountStart) * 1000))ms")
-                    self.finishStartShell(totalStart: totalStart,
-                                          sessionId: sessionId,
-                                          initCommand: initCommand)
+            Task { @MainActor [weak self] in
+                let mounted = await ISHExecutionCoordinator.shared.mountForSession(sid)
+                guard let self, self.generation == token,
+                      ISHKernel.shared.isCurrentTerminal(token) else { return }
+                guard mounted else {
+                    self.isShellStarted = false
+                    self.emulator.feed(Data("Failed to mount the session filesystem.\r\n".utf8))
+                    return
                 }
+                self.logger.info("[StartShell] mountForSession: \(String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - mountStart) * 1000))ms")
+                self.finishStartShell(totalStart: totalStart,
+                                      sessionId: sessionId,
+                                      initCommand: initCommand)
             }
             return
         }
@@ -381,10 +343,8 @@ class ISHTerminalViewModel: ObservableObject, @unchecked Sendable {
     private func finishStartShell(totalStart: CFAbsoluteTime,
                                   sessionId: String?,
                                   initCommand: String?) {
-        var stepStart = CFAbsoluteTimeGetCurrent()
-
         // Inject user-defined environment variables
-        stepStart = CFAbsoluteTimeGetCurrent()
+        let stepStart = CFAbsoluteTimeGetCurrent()
         let customEnv = EnvVarStore.allAsDict()
         // [T-envvar-disable] Always assign, even when empty. With the old
         // `if !customEnv.isEmpty` guard, deleting or disabling the last
@@ -393,44 +353,28 @@ class ISHTerminalViewModel: ObservableObject, @unchecked Sendable {
         ISHKernel.shared.customEnvironment = customEnv
         logger.info("[StartShell] envVars: \(String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - stepStart) * 1000))ms (\(customEnv.count) vars)")
 
-        // Start shell
-        stepStart = CFAbsoluteTimeGetCurrent()
         // Start as login shell (-l) so /etc/profile and /etc/profile.d/*.sh
         // are sourced, enabling command history and line editing.
-        let err = ISHKernel.shared.executeCommand(["/bin/sh", "-l"])
-        logger.info("[StartShell] executeCommand(/bin/sh -l): \(String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - stepStart) * 1000))ms")
-        if err < 0 {
-            let msg = "Failed to start shell: \(err)\r\n"
-            if let data = msg.data(using: .utf8) {
-                emulator.feed(data)
+        let token = generation
+        let context = sessionId.map { PsycheFsRouter.shared.context(for: $0) } ?? 0
+        ISHKernel.shared.startTerminal(token, command: ["/bin/sh", "-l"], fsContext: context) { [weak self] status in
+            guard let self, self.generation == token else { return }
+            guard status == 0 else {
+                self.isShellStarted = false
+                self.pendingInput.removeAll()
+                self.emulator.feed(Data("Failed to start shell: \(status)\r\n".utf8))
+                return
             }
-            return
-        }
-
-        logger.info("[StartShell] TOTAL: \(String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - totalStart) * 1000))ms (sessionId=\(sessionId ?? "nil"))")
-
-        // If opened from a session, cd to the session's shared directory
-        if sessionId != nil {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                if let data = "cd /var/psyche && clear\n".data(using: .utf8) {
-                    self?.sendInput(data)
-                }
-                // Pre-fill init command (without newline) so the user can review before pressing Enter
-                if let cmd = initCommand, !cmd.isEmpty {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                        if let data = cmd.data(using: .utf8) {
-                            self?.sendInput(data)
-                        }
-                    }
-                }
+            self.ready = true
+            self.handleResize(cols: self.emulator.cols, rows: self.emulator.rows)
+            if sessionId != nil { self.sendInput(Data("cd /var/psyche && clear\n".utf8)) }
+            // Pre-fill without submitting. Early keystrokes follow initial input.
+            if let cmd = initCommand, !cmd.isEmpty { self.sendInput(Data(cmd.utf8)) }
+            if !self.pendingInput.isEmpty {
+                self.sendInput(self.pendingInput)
+                self.pendingInput.removeAll()
             }
-        } else if let cmd = initCommand, !cmd.isEmpty {
-            // Pre-fill init command (without newline) after shell starts
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                if let data = cmd.data(using: .utf8) {
-                    self?.sendInput(data)
-                }
-            }
+            self.logger.info("[StartShell] ready: \(String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - totalStart) * 1000))ms")
         }
     }
 
@@ -440,11 +384,18 @@ class ISHTerminalViewModel: ObservableObject, @unchecked Sendable {
     private let inputQueue = DispatchQueue(label: "com.psyche.terminal.input")
 
     func sendInput(_ data: Data) {
+        let token = generation
+        guard isShellStarted, ISHKernel.shared.isCurrentTerminal(token) else { return }
+        guard ready else {
+            if data.count <= 64 * 1024 - pendingInput.count { pendingInput.append(data) }
+            else { logger.warning("[StartShell] early input exceeds 64 KiB") }
+            return
+        }
         let tEnq = TerminalRedrawLog.nowMs()
         let size = data.count
         inputQueue.async {
             let tDeq = TerminalRedrawLog.nowMs()
-            ISHKernel.shared.sendInput(data)
+            ISHKernel.shared.sendInput(data, generation: token)
             let tWrite = TerminalRedrawLog.nowMs()
             TerminalRedrawLog.log(String(format: "sendInput bytes=%d enq->deq=%.1fms write=%.1fms",
                 size, tDeq - tEnq, tWrite - tDeq))
@@ -464,8 +415,10 @@ class ISHTerminalViewModel: ObservableObject, @unchecked Sendable {
         emulator.resize(cols: cols, rows: rows)
         // Keep resizing ordered with input and off the UI thread. Sending
         // SIGWINCH can wait behind a guest holding the kernel pid lock.
+        guard ready else { return }
+        let token = generation
         inputQueue.async {
-            ISHKernel.shared.setTerminalSize(Int32(cols), rows: Int32(rows))
+            ISHKernel.shared.setTerminalSize(Int32(cols), rows: Int32(rows), generation: token)
         }
     }
 }

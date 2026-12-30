@@ -740,9 +740,9 @@ extension AIChatViewModel {
         let browserLoading = browserTabPool.hasLoadingTab
         // Stop clears the UI immediately. A second tap must still be able
         // to stop a process that has not finished after the first signal.
-        let shellRunning = (fsSessionId ?? sessionId).map {
+        let shellRunning = commandActivity.hasPendingLaunch || ((fsSessionId ?? sessionId).map {
             ISHExecutionCoordinator.hasStoppableCommand(sessionId: $0, ownerId: sessionId)
-        } ?? false
+        } ?? false)
         guard !runningCommandPids.isEmpty || shellRunning || toolDelayWaitActive || browserLoading else {
             logger.info("⏹️ stopCurrentCommand — nothing to stop sid=\(self.sessionId?.prefix(8) ?? "nil")")
             return

@@ -88,14 +88,14 @@ final class BackupJSONLReader<Payload: Codable> {
 
     deinit { try? handle?.close() }
 
-    func next() throws -> Payload? {
+    func next(onUnreadable: (Data) -> Void = { _ in }) throws -> Payload? {
         while true {
             try Task.checkCancellation()
             if offset < chunk.count {
                 if let end = chunk[offset...].firstIndex(of: 0x0A) {
                     line.append(chunk[offset..<end])
                     offset = end + 1
-                    if let value = decodeLine() { return value }
+                    if let value = decodeLine(onUnreadable: onUnreadable) { return value }
                 } else {
                     line.append(chunk[offset...])
                     offset = chunk.count
@@ -112,7 +112,7 @@ final class BackupJSONLReader<Payload: Codable> {
                 self.handle = nil
                 chunk = Data()
                 offset = 0
-                if let value = decodeLine() { return value }
+                if let value = decodeLine(onUnreadable: onUnreadable) { return value }
             }
             guard fileIndex < files.count else { return nil }
             handle = try FileHandle(forReadingFrom: files[fileIndex])
@@ -120,7 +120,7 @@ final class BackupJSONLReader<Payload: Codable> {
         }
     }
 
-    private func decodeLine() -> Payload? {
+    private func decodeLine(onUnreadable: (Data) -> Void) -> Payload? {
         defer { line.removeAll(keepingCapacity: false) }
         guard !line.isEmpty else { return nil }
         do {
@@ -128,6 +128,7 @@ final class BackupJSONLReader<Payload: Codable> {
             return try decoder.decode(Payload.self, from: line)
         } catch {
             unreadable += 1
+            onUnreadable(line)
             return nil
         }
     }
@@ -199,12 +200,19 @@ final class BackupRoomHistorySpool {
 extension ChatStore {
     /// Restore a staged history one record at a time inside the room savepoint.
     /// A read error or invalid message rolls back the room and all of its rows.
-    func restoreRoom(_ room: BotRoom, historyFile: URL?) throws -> Bool {
+    func restoreRoom(_ room: BotRoom, historyFile: URL?, expectedMessages: Int? = nil) throws -> Bool {
+        var decoded = 0
         let reader = historyFile.map { BackupJSONLReader<BotRoomMessage>(files: [$0], preciseDates: true) }
         return try restoreRoomRecords(room, createOnly: true) {
             let message = try reader?.next()
-            if message == nil, let reader, reader.unreadable > 0 {
+            if let reader, reader.unreadable > 0 {
                 throw BackupImporter.ImportError.unreadablePackage("Invalid staged room history")
+            }
+            // A truncated file can end cleanly on a record boundary.
+            if message != nil {
+                decoded += 1
+            } else if let expectedMessages, decoded != expectedMessages {
+                throw BackupImporter.ImportError.unreadablePackage("Incomplete staged room history")
             }
             return message
         }
@@ -327,6 +335,7 @@ extension BackupImporter {
         report.imported += rooms.imported
         report.skipped += rooms.skipped
         report.unreadable += rooms.unreadable
+        report.failed = rooms.historyFailure
         report.filesWritten += rooms.files
         report.bytesWritten += rooms.bytes
         report.missingBlobs += rooms.missing
@@ -577,20 +586,48 @@ extension BackupImporter {
     /// scheduling deliveries or agent turns.
     private func importRooms(root: URL, fileIndex: [BackupFileIndexEntry]) async throws
         -> (created: Set<String>, imported: Int, skipped: Int, unreadable: Int,
-            files: Int, bytes: Int64, missing: Int, fileWriteFailures: Int) {
+            files: Int, bytes: Int64, missing: Int, fileWriteFailures: Int, historyFailure: String?) {
         let dataDir = root.appendingPathComponent("data", isDirectory: true)
         let rooms = BackupJSONLReader<BotRoom>(directory: dataDir, base: "rooms", preciseDates: true)
         let messages = BackupJSONLReader<BotRoomMessage>(directory: dataDir, base: "room_messages", preciseDates: true)
         let spool = try BackupRoomHistorySpool(parent: root)
+        // The staged files contain only decodable rows. Track losses in the
+        // original shards before restoring any attachments, rooms or sessions.
+        struct MessageOwner: Decodable {
+            struct Payload: Decodable { let roomId: String }
+            let d: Payload
+        }
+        var damagedRooms = Set<String>()
+        var unknownOwner = false
         var invalidMessages = 0
-        while let message = try messages.next() {
+        func rejectHistory(_ id: String?) {
+            guard let id, BackupRoomArchive.validRoomId(id) else {
+                unknownOwner = true
+                return
+            }
+            damagedRooms.insert(id)
+        }
+        func unreadableRow(_ data: Data) {
+            let owner = try? JSONDecoder().decode(MessageOwner.self, from: data)
+            rejectHistory(owner?.d.roomId)
+        }
+        while let message = try messages.next(onUnreadable: unreadableRow) {
             guard BackupRoomArchive.validRoomId(message.roomId), !message.id.isEmpty else {
                 invalidMessages += 1
+                rejectHistory(message.roomId)
                 continue
             }
             try spool.append(message)
         }
         try spool.finishWriting()
+        let historyFailure: String?
+        if unknownOwner {
+            historyFailure = "Skipped all rooms because room_messages.jsonl contains a record with no readable room ID. Retry with an intact backup."
+        } else if !damagedRooms.isEmpty {
+            historyFailure = "Skipped \(damagedRooms.count) room(s) with invalid records in room_messages.jsonl. Retry with an intact backup."
+        } else {
+            historyFailure = nil
+        }
         let store = ChatStore.shared
         let fm = FileManager.default
         var created = Set<String>()
@@ -610,6 +647,10 @@ extension BackupImporter {
             try Task.checkCancellation()
             visited.insert(room.id)
             guard BackupRoomArchive.validRoomId(room.id) else { unreadable += 1; continue }
+            if unknownOwner || damagedRooms.contains(room.id) {
+                skipped += 1 + (spool.counts[room.id] ?? 0)
+                continue
+            }
             if await store.getRoom(room.id) != nil { skipped += 1; continue }
             let historyFile = spool.file(for: room.id)
             let history = historyFile.map { BackupJSONLReader<BotRoomMessage>(files: [$0], preciseDates: true) }
@@ -672,11 +713,12 @@ extension BackupImporter {
                 if let history, history.unreadable > 0 {
                     throw BackupError.writeFailed("Invalid staged room history", underlying: nil)
                 }
-                guard try await store.restoreRoom(room, historyFile: historyFile) else {
+                let expected = spool.counts[room.id] ?? 0
+                guard try await store.restoreRoom(room, historyFile: historyFile, expectedMessages: expected) else {
                     throw BackupError.writeFailed("Could not restore room or its members", underlying: nil)
                 }
                 created.insert(room.id)
-                imported += 1 + (spool.counts[room.id] ?? 0)
+                imported += 1 + expected
                 files += ownedFiles.count
                 bytes += roomBytes
             } catch {
@@ -688,7 +730,7 @@ extension BackupImporter {
         }
         unreadable += rooms.unreadable
         for (id, count) in spool.counts where !visited.contains(id) { skipped += count }
-        return (created, imported, skipped, unreadable, files, bytes, missing, fileWriteFailures)
+        return (created, imported, skipped, unreadable, files, bytes, missing, fileWriteFailures, historyFailure)
     }
 
     // MARK: - Bots

@@ -1,6 +1,13 @@
 import DequeModule
 import Foundation
 
+// A Character can contain arbitrarily many combining scalars. Enforce a
+// separate byte ceiling as well as the normal user-facing character budget.
+private func shellByteSuffix(_ text: String, bytes: Int) -> String {
+    let suffix = text.utf8.suffix(bytes).drop(while: { $0 & 0xC0 == 0x80 })
+    return String(decoding: suffix, as: UTF8.self)
+}
+
 /// The transcript returned to the caller on timeout or abandonment. Charge
 /// one separator per line, as the coordinator has always done. A single
 /// oversized diagnostic survives until the next line replaces it.
@@ -13,6 +20,7 @@ struct ISHShellOutputTail {
     private let limit: Int
     private var lines = Deque<Line>()
     private var cost = 0
+    private var byteCost = 0
     private var truncated = false
 
     init(limit: Int) {
@@ -20,15 +28,36 @@ struct ISHShellOutputTail {
     }
 
     mutating func append(_ text: String) {
-        let line = Line(text: text, cost: text.count + 1)
+        // Keep a single diagnostic intact for small logical budgets. Even
+        // that exception has a hard ceiling for hostile/no-newline output.
+        let byteLimit = max(4096, limit * 4)
+        var retained = text
+        if retained.utf8.count > byteLimit {
+            retained = shellByteSuffix(retained, bytes: byteLimit)
+            truncated = true
+        }
+        if retained.utf8.count > max(4096, limit), retained.count > max(4096, limit) {
+            retained = String(retained.suffix(max(4096, limit)))
+            truncated = true
+        }
+        let line = Line(text: retained, cost: retained.count + 1)
         // Release evicted Strings immediately. A prefix index into an Array
         // retained thousands of old lines, including very large JSON rows.
         while cost + line.cost > limit, let oldest = lines.popFirst() {
-            cost -= oldest.cost
-            truncated = true
+            drop(oldest)
+        }
+        while byteCost + retained.utf8.count > byteLimit, let oldest = lines.popFirst() {
+            drop(oldest)
         }
         lines.append(line)
         cost += line.cost
+        byteCost += retained.utf8.count
+    }
+
+    private mutating func drop(_ line: Line) {
+        cost -= line.cost
+        byteCost -= line.text.utf8.count
+        truncated = true
     }
 
     func snapshot() -> (text: String, truncated: Bool) {
@@ -88,6 +117,10 @@ struct ISHShellOutputPreview {
            let start = text.index(text.endIndex, offsetBy: -limit, limitedBy: text.startIndex),
            start != text.startIndex {
             text = String(text[start...])
+            truncated = true
+        }
+        if text.utf8.count > max(4096, limit * 8) {
+            text = shellByteSuffix(text, bytes: max(4096, limit * 8))
             truncated = true
         }
         // A suffix of multibyte graphemes can still be larger than the

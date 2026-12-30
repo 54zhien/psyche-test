@@ -214,6 +214,16 @@ do {
     expect("reset() recovers an overflowed parser", printed(feed(p, Array("R".utf8))) == "R")
 }
 
+// The ring reports loss on the first retained delivery, including when
+// the discarded interval held the terminator or UTF-8 continuation.
+for start in [[0xf0, 0x9f], Array("\u{1b}]1337;lost".utf8), Array("\u{1b}[12;".utf8)] {
+    let parser = ANSIParser()
+    _ = feed(parser, start)
+    parser.feed(ANSIParser.cancelSequence) { _ in fatalError("CAN leaked to the display") }
+    let actions = feed(parser, [0x98, 0x80] + Array("OK".utf8))
+    expect("queue gap cancels pending UTF-8, OSC and CSI", printed(actions) == "OK" && oscDispatches(actions).isEmpty)
+}
+
 if fails > 0 { print("RESULT fail \(fails) check(s)") }
 """#
 
@@ -257,8 +267,8 @@ check("parser caps the OSC payload and tracks its byte cost",
 let tty = source("iSH/ISHTerminalOutput.h")
 check("TTY output is bounded before the first main queue dispatch",
       tty.contains("ISHTerminalOutputCapacity = 4 << 20")
-      && kernel.contains("if (ISHTerminalAppend(&terminalOutput, buf, len))")
-      && kernel.contains("ISHTerminalTake(&terminalOutput, bytes, sizeof(bytes), &more)")
+      && kernel.contains("if (ISHTerminalAppend(&terminalOutput, tty, buf, len))")
+      && kernel.contains("ISHTerminalTake(&terminalOutput, bytes, sizeof(bytes), &more, &generation, &dropped)")
       && terminalView.contains("emulator.feed(data)"))
 let ttyBin = tmp.appendingPathComponent("tty")
 let ttyTest = iosRoot.appendingPathComponent("../../scripts/ios-unit-tests/ISHTerminalOutputTests.c")

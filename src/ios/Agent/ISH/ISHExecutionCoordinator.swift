@@ -67,42 +67,43 @@ actor ISHExecutionCoordinator {
 
     // MARK: - Public API
 
-    /// Runs a command in the session’s mount context.
-    func execute(
+    nonisolated static func reserve(sessionId: String, ownerId: String?) -> ISHShellRegistry.Command {
+        commands.reserve(sessionId: sessionId, ownerId: ownerId)
+    }
+
+    /// Arm Stop and the deadline without waiting for a blocked mount actor.
+    nonisolated func execute(
         sessionId: String,
         command: String,
         timeout: TimeInterval?,
         ownerId: String? = nil,
+        reservation: ISHShellRegistry.Command? = nil,
         lineCallback: @escaping (String) -> Void,
         pidCallback: @escaping (Int32) -> Void
     ) async throws -> ISHCommandResult {
-        guard ISHKernel.shared.isBooted else {
+        let launch = reservation ?? Self.commands.command(sessionId: sessionId, ownerId: ownerId)
+        guard ISHKernel.shared.isBooted, !Task.isCancelled else {
+            _ = launch.claim()
+            try Task.checkCancellation()
             throw ISHCoordinatorError.kernelNotBooted
         }
+        return try await runCommand(sessionId: sessionId, launch: launch, command: command,
+                                    timeout: timeout, lineCallback: lineCallback, pidCallback: pidCallback)
+    }
 
-        try Task.checkCancellation()
-
+    private func prepareLaunch(_ sessionId: String, launch: ISHShellRegistry.Command) -> UInt64? {
+        guard launch.isRunning else { return nil }
+        guard ensureStaticMountsInitialized(for: sessionId), launch.isRunning else { return nil }
         mountedSessionId = sessionId
-        ensureStaticMountsInitialized(for: sessionId)
-
-        let fsContext = PsycheFsRouter.shared.context(for: sessionId)
-
-        return try await runCommand(
-            sessionId: sessionId,
-            ownerId: ownerId,
-            fsContext: fsContext,
-            command: command,
-            timeout: timeout,
-            lineCallback: lineCallback,
-            pidCallback: pidCallback
-        )
+        return PsycheFsRouter.shared.context(for: sessionId)
     }
 
     /// Called from loadSession() for UI readiness. Per-session buckets are
     /// routed by PsycheFsRouter's hook now (no bind-mount swap needed), so
     /// this just kicks off the one-time static mount layer and remembers
     /// the most-recently-active session for backward-compat consumers.
-    func mountForSession(_ sessionId: String) {
+    @discardableResult
+    func mountForSession(_ sessionId: String) -> Bool {
         // [MOUNT-DIAG] So we can see the exact ordering between session load
         // and the deferred external-mount snapshot apply.
         let booted = ISHKernel.shared.isBooted
@@ -111,32 +112,39 @@ actor ISHExecutionCoordinator {
         guard booted else {
             logger.warning("MOUNT mountForSession(\(sessionId)) skipped — kernel not booted")
             mountedSessionId = nil
-            return
+            return false
         }
         _ = PsycheFsRouter.shared.context(for: sessionId)
-        ensureStaticMountsInitialized(for: sessionId)
+        guard ensureStaticMountsInitialized(for: sessionId) else { return false }
         mountedSessionId = sessionId
+        return true
     }
 
     /// Ensure the static mount layer (memory/skills/shared + external folders)
     /// is in place. Safe to call repeatedly; idempotent at the iSH kernel level.
-    func ensureMounted(for sessionId: String) {
+    @discardableResult
+    func ensureMounted(for sessionId: String) -> Bool {
         guard ISHKernel.shared.isBooted else {
             logger.warning("MOUNT ensureMounted(\(sessionId)) skipped — kernel not booted")
-            return
+            return false
         }
-        ensureStaticMountsInitialized(for: sessionId)
+        guard ensureStaticMountsInitialized(for: sessionId) else { return false }
         if mountedSessionId == nil { mountedSessionId = sessionId }
+        return true
     }
 
-    private func ensureStaticMountsInitialized(for sessionId: String) {
+    private func ensureStaticMountsInitialized(for sessionId: String) -> Bool {
         // Static mounts are session-independent, but performMount needs a sid
         // to log against; once the first session has initialized them, all
         // others are no-ops. The per-session buckets are NOT touched here —
         // they're hooked by PsycheFsRouter.
-        if !staticMountsInitialized.isEmpty { return }
-        performMount(sessionId)
+        if !staticMountsInitialized.isEmpty { return true }
+        guard performMount(sessionId) else {
+            logger.error("MOUNT incomplete, will retry on next request")
+            return false
+        }
         staticMountsInitialized.insert(sessionId)
+        return true
     }
 
     #if DEBUG
@@ -199,10 +207,9 @@ actor ISHExecutionCoordinator {
     // MARK: - Private
 
     /// Bridge ISHShellExecutor's callback API to async/await.
-    private func runCommand(
+    nonisolated private func runCommand(
         sessionId: String,
-        ownerId: String?,
-        fsContext: UInt64,
+        launch: ISHShellRegistry.Command,
         command: String,
         timeout: TimeInterval?,
         lineCallback: @escaping (String) -> Void,
@@ -210,36 +217,8 @@ actor ISHExecutionCoordinator {
     ) async throws -> ISHCommandResult {
         let effectiveTimeout = timeout ?? 300 // 5 minute default
 
-        // Load user-defined env vars (nonisolated, reads from disk + Keychain)
-        let customEnv = EnvVarStore.allAsDict()
-
-        // Feed the command as a script via stdin pipe to /bin/sh.
-        // This avoids shell quoting issues with multi-line or special-char commands.
-        // The command runs inside a subshell with stdin redirected to /dev/null,
-        // so child processes (e.g. stdio MCP servers) get immediate EOF instead of
-        // inheriting the spent pipe and hanging forever. Pipe input within the
-        // command (e.g. echo "data" | cmd) still works because the shell creates
-        // new pipes that override the subshell's fd 0.
-        //
-        // The `{ exec 0</dev/null; } 2>/dev/null` form only silences stderr for the
-        // exec builtin itself (in case /dev/null is missing from meta.db), without
-        // persistently redirecting the subshell's fd 2 — the command's own stderr
-        // must still reach us so `--help` text and error messages are captured.
-        // [T-heredoc-trailing-newline] The command is wrapped in a subshell and
-        // must be followed by a NEWLINE before the closing `)`. Without it, a
-        // command ending in a heredoc terminator (…\nEOF) becomes `…\nEOF)` —
-        // the `)` glued onto the terminator line, so ash never recognises the
-        // terminator and fails deterministically with
-        // `unexpected end of file (expecting ")")`. A newline puts the closing
-        // `)` on its own line; it is a no-op for every other command.
-        let scriptContent = "cd /root\n({ exec 0</dev/null; } 2>/dev/null || true; \(command)\n)\n"
-        let stdinData = scriptContent.data(using: .utf8)
-
         return try await withCheckedThrowingContinuation { continuation in
-            // [T-ish-continuation-double-resume] Exit, launch failure, Stop
-            // and timeout race across queues, even before the pid is known.
-            let launch = Self.commands.command(sessionId: sessionId, ownerId: ownerId)
-
+            let process = ISHShellProcess()
             // [T-ish-shell-timeout-preserve-output] Mirror every line the
             // command emits, so a timeout can hand back what it actually
             // printed instead of only announcing that it died.
@@ -273,60 +252,6 @@ actor ISHExecutionCoordinator {
                 return retained.snapshot()
             }
 
-            let pid = ISHShellExecutor.executeExecutable(
-                "/bin/sh",
-                arguments: nil,
-                // [T-envvar-disable] Always the current set, even empty. The
-                // executor adds nothing for nil today (no fallback to the
-                // kernel's terminal environment), but an explicit dictionary
-                // keeps "exactly the enabled variables" independent of that.
-                environment: customEnv,
-                stdinData: stdinData,
-                fsContext: fsContext,
-                lineCallback: { line, _ in
-                recordPartial(line)
-                lineCallback(line)
-            }, completion: { result in
-                guard launch.claim() else { return }
-                var output = result.output
-                let errOutput = result.errorOutput
-                if !errOutput.isEmpty {
-                    output += (output.isEmpty ? "" : "\n") + errOutput
-                }
-
-                if result.exitCode != 0 && !output.contains("exit code") {
-                    output += "\n(exit code: \(result.exitCode))"
-                }
-
-                let whitespace = CharacterSet.whitespacesAndNewlines
-                if output.unicodeScalars.allSatisfy({ whitespace.contains($0) }) {
-                    output = "(command completed with no output)"
-                }
-
-                logger.info("Command completed. Exit code: \(result.exitCode), output: \(output.utf8.count) bytes")
-                continuation.resume(returning: ISHCommandResult(output: output, exitCode: Int(result.exitCode)))
-            })
-
-            if pid <= 0 {
-                guard launch.claim() else { return }
-                let errorMsg: String
-                switch ISHShellExecutorError(rawValue: Int(pid)) {
-                case .processCreationFailed:
-                    errorMsg = "Failed to create process"
-                case .execFailed:
-                    errorMsg = "Failed to execute command"
-                case .timeout:
-                    errorMsg = "Command timed out"
-                case .cancelled:
-                    errorMsg = "Command cancelled"
-                default:
-                    errorMsg = "Execution error (code: \(pid))"
-                }
-                logger.error("ISHShellExecutor failed: \(errorMsg)")
-                continuation.resume(returning: ISHCommandResult(output: "Error: \(errorMsg)", exitCode: -1))
-                return
-            }
-
             /// Hand back what the command printed, then why the transcript
             /// stops. The notice goes AFTER the output: the model reads in
             /// order, and the last thing it should see is why it ends.
@@ -351,22 +276,27 @@ actor ISHExecutionCoordinator {
             // kill, the tool gets its result now and the process is left
             // behind (its reader context is released so it does not leak).
             func abandon() {
-                guard launch.claim() else { return }
+                guard launch.claim(cancelled: true) else { return }
+                let pid = launch.pid
                 pidCallback(0)
+                if pid == 0 {
+                    continuation.resume(returning: ISHCommandResult(output: "[Stopped by user during launch]", exitCode: -1))
+                    return
+                }
                 let notice = "[Stopped by user. The command did not exit within \(Int(Self.stopAbandonGrace))s of the stop signal - it is probably blocked in file I/O (for example an iCloud folder waiting to sync) - so Psyche stopped waiting for it.]"
                 let output = outputEndingWith(notice, emptyNotice: notice)
                 logger.warning("[ShellStop] abandoned pid=\(pid) sid=\(sessionId.prefix(8)) — no exit \(Self.stopAbandonGrace)s after stop")
                 continuation.resume(returning: ISHCommandResult(output: output, exitCode: -1))
-                Self.killQueue.async {
-                    // Retry if the first signal did not stop the command.
-                    ISHShellExecutor.killProcessGroup(pid)
-                    ISHShellExecutor.finalizeTimedOutPid(pid)
-                }
+                Self.killQueue.async { ISHShellExecutor.stopProcess(process, finalize: true) }
             }
 
-            // Timeout safety net
-            let armed = launch.arm(pid: pid, timeout: effectiveTimeout, abandon: abandon) {
-                guard launch.claim() else { return }
+            // Timeout safety net. Return from the continuation body immediately:
+            // a synchronous mount or exec here would delay delivery of the result.
+            let armed = launch.arm(timeout: effectiveTimeout, abandon: abandon, stop: {
+                Self.killQueue.async { ISHShellExecutor.stopProcess(process, finalize: false) }
+            }) {
+                guard launch.claim(cancelled: true) else { return }
+                let pid = launch.pid
                 // [T-shell-stop-abandon] The tool gets its result FIRST; the
                 // kill follows on killQueue. killProcessGroup takes the
                 // kernel's pids_lock and can block for an unbounded time, and
@@ -381,26 +311,113 @@ actor ISHExecutionCoordinator {
                     emptyNotice: notice + " with no output captured]")
                 logger.warning("Command timed out after \(effectiveTimeout)s — killing process group pid=\(pid), preserving \(timedOutput.count) chars of output")
                 continuation.resume(returning: ISHCommandResult(output: timedOutput, exitCode: -1))
-                Self.killQueue.async {
-                    // [T-ish-thread-leak] Reap the WHOLE process group, not
-                    // just the root pid: killProcessGroup sweeps pgid +
-                    // descendants with a SIGTERM -> SIGKILL escalation.
-                    ISHShellExecutor.killProcessGroup(pid)
-                    // Release the execution context
-                    // ourselves instead of waiting for an exit notification
-                    // that never comes for an already-reaped zombie (its two
-                    // reader threads would poll a dead pipe forever). After
-                    // the kill, and a no-op if the command exited in time.
-                    ISHShellExecutor.finalizeTimedOutPid(pid)
+                if pid > 0 {
+                    Self.killQueue.async { ISHShellExecutor.stopProcess(process, finalize: true) }
                 }
             }
-            if armed { pidCallback(pid) }
+            guard armed else { return }
+            Task {
+                guard let fsContext = await self.prepareLaunch(sessionId, launch: launch) else {
+                    guard launch.claim() else { return }
+                    continuation.resume(returning: ISHCommandResult(output: "Error: iSH filesystem mount incomplete", exitCode: -1))
+                    return
+                }
+                guard launch.isRunning else { return }
+                // Load user-defined env vars (nonisolated, reads from disk + Keychain)
+                let customEnv = EnvVarStore.allAsDict()
+
+                // Feed the command as a script via stdin pipe to /bin/sh.
+                // This avoids shell quoting issues with multi-line or special-char commands.
+                // The command runs inside a subshell with stdin redirected to /dev/null,
+                // so child processes (e.g. stdio MCP servers) get immediate EOF instead of
+                // inheriting the spent pipe and hanging forever. Pipe input within the
+                // command (e.g. echo "data" | cmd) still works because the shell creates
+                // new pipes that override the subshell's fd 0.
+                //
+                // The `{ exec 0</dev/null; } 2>/dev/null` form only silences stderr for the
+                // exec builtin itself (in case /dev/null is missing from meta.db), without
+                // persistently redirecting the subshell's fd 2 — the command's own stderr
+                // must still reach us so `--help` text and error messages are captured.
+                // [T-heredoc-trailing-newline] The command is wrapped in a subshell and
+                // must be followed by a NEWLINE before the closing `)`. Without it, a
+                // command ending in a heredoc terminator (…\nEOF) becomes `…\nEOF)` —
+                // the `)` glued onto the terminator line, so ash never recognises the
+                // terminator and fails deterministically with
+                // `unexpected end of file (expecting ")")`. A newline puts the closing
+                // `)` on its own line; it is a no-op for every other command.
+                let scriptContent = "cd /root\n({ exec 0</dev/null; } 2>/dev/null || true; \(command)\n)\n"
+                let stdinData = scriptContent.data(using: .utf8)
+
+                guard launch.isRunning else { return }
+                let pid = ISHShellExecutor.executeExecutable(
+                    "/bin/sh",
+                    arguments: nil,
+                    // [T-envvar-disable] Always the current set, even empty. The
+                    // executor adds nothing for nil today (no fallback to the
+                    // kernel's terminal environment), but an explicit dictionary
+                    // keeps "exactly the enabled variables" independent of that.
+                    environment: customEnv,
+                    stdinData: stdinData,
+                    fsContext: fsContext,
+                    process: process,
+                    lineCallback: { line, _ in
+                        guard launch.isRunning else { return }
+                        recordPartial(line)
+                        lineCallback(line)
+                    }, completion: { result in
+                        guard launch.claim() else { return }
+                        var output = result.output
+                        let errOutput = result.errorOutput
+                        if !errOutput.isEmpty {
+                            output += (output.isEmpty ? "" : "\n") + errOutput
+                        }
+
+                        if result.exitCode != 0 && !output.contains("exit code") {
+                            output += "\n(exit code: \(result.exitCode))"
+                        }
+
+                        let whitespace = CharacterSet.whitespacesAndNewlines
+                        if output.unicodeScalars.allSatisfy({ whitespace.contains($0) }) {
+                            output = "(command completed with no output)"
+                        }
+
+                        logger.info("Command completed. Exit code: \(result.exitCode), output: \(output.utf8.count) bytes")
+                        continuation.resume(returning: ISHCommandResult(output: output, exitCode: Int(result.exitCode)))
+                    })
+
+                if pid <= 0 {
+                    guard launch.claim() else { return }
+                    let errorMsg: String
+                    switch ISHShellExecutorError(rawValue: Int(pid)) {
+                    case .processCreationFailed:
+                        errorMsg = "Failed to create process"
+                    case .execFailed:
+                        errorMsg = "Failed to execute command"
+                    case .timeout:
+                        errorMsg = "Command timed out"
+                    case .cancelled:
+                        errorMsg = "Command cancelled"
+                    default:
+                        errorMsg = "Execution error (code: \(pid))"
+                    }
+                    logger.error("ISHShellExecutor failed: \(errorMsg)")
+                    continuation.resume(returning: ISHCommandResult(output: "Error: \(errorMsg)", exitCode: -1))
+                    return
+                }
+
+                switch launch.publish(pid: pid) {
+                case .running: pidCallback(pid)
+                case .cancelled:
+                    Self.killQueue.async { ISHShellExecutor.stopProcess(process, finalize: true) }
+                case .finished: break
+                }
+            }
         }
     }
 
     // MARK: - Mounts
 
-    private func performMount(_ sid: String) {
+    private func performMount(_ sid: String) -> Bool {
         let mountStart = CFAbsoluteTimeGetCurrent()
         let fm = FileManager.default
 
@@ -417,7 +434,7 @@ actor ISHExecutionCoordinator {
         logger.info("MOUNT-DIAG performMount-entry sid=\(sid) booted=\(booted) snapshotCount=\(extSnap.count) staticInit=\(self.staticMountsInitialized.count)")
 
         // Ensure parent dirs exist in meta.db
-        RootfsManager.shared.ensureFakefsMetadata(for: AIChatViewModel.psycheLinuxBaseDir, isDirectory: true)
+        guard RootfsManager.shared.ensureFakefsMetadata(for: AIChatViewModel.psycheLinuxBaseDir, isDirectory: true) else { return false }
 
         // Only the global (cross-session) directories are bind-mounted here.
         // The per-session buckets (offloads/attachments/workspace/browser) are
@@ -440,7 +457,11 @@ actor ISHExecutionCoordinator {
             logger.info("MOUNT [\(idx)] persistDir.count= \(persistDir.path.count)")
 
             // Ensure persistent directory exists on host
-            try? fm.createDirectory(at: persistDir, withIntermediateDirectories: true)
+            do { try fm.createDirectory(at: persistDir, withIntermediateDirectories: true) }
+            catch {
+                logger.error("MOUNT cannot create \(persistDir.path): \(error)")
+                return false
+            }
 
             // Remove old data directory or stale symlink so fakefs_bind_mount can succeed.
             // We must clear the path at data/<linuxDir> so that the C layer can create
@@ -486,7 +507,7 @@ actor ISHExecutionCoordinator {
                     let dataVarPsyche = RootfsManager.shared.dataPath.appendingPathComponent("var/psyche").path
                     guard hostDir.path.hasPrefix(dataVarPsyche) else {
                         logger.error("MOUNT [\(idx)] SAFETY: refusing removeItem outside var/psyche: \(hostDir.path)")
-                        break
+                        return false
                     }
                     let kind = isDir ? "dir" : "file"
                     logger.info("MOUNT [\(idx)] removing real \(kind) at \(hostDir.path)")
@@ -507,9 +528,9 @@ actor ISHExecutionCoordinator {
             let err = ISHKernel.shared.bindMountPath(linuxDir, toHostPath: persistDir.path)
             if err < 0 {
                 logger.error("MOUNT [\(idx)] bind mount FAILED: \(linuxDir) -> \(persistDir.path) err=\(err)")
+                return false
             } else {
                 logger.info("MOUNT [\(idx)] bind mount OK: \(linuxDir) -> \(persistDir.path)")
-                mountedPaths[linuxDir] = persistDir
 
                 // Verify: list files visible via the host symlink path after mount
                 if let hostDir = resolveHostPath(linuxDir) {
@@ -528,6 +549,12 @@ actor ISHExecutionCoordinator {
                 // Register existing files in meta.db so iSH fakefs can see them (recursive)
                 let metaStart = CFAbsoluteTimeGetCurrent()
                 let registered = registerFakefsMetadataRecursively(for: persistDir, linuxPrefix: linuxDir)
+                // registerTree always visits the root, even for an empty directory.
+                guard registered > 0 else {
+                    mountedPaths.removeValue(forKey: linuxDir)
+                    return false
+                }
+                mountedPaths[linuxDir] = persistDir
                 let metaMs = (CFAbsoluteTimeGetCurrent() - metaStart) * 1000
                 logger.info("MOUNT [\(idx)] registered \(registered) meta.db entries (batch) in \(String(format: "%.1f", metaMs))ms")
             }
@@ -536,10 +563,11 @@ actor ISHExecutionCoordinator {
         // After session-scoped mounts, also bind-mount every user-mounted
         // external folder (see MountedFoldersManager) so iSH shell can read/write
         // them just like /var/psyche/shared.
-        mountExternalFoldersLocked()
+        guard mountExternalFoldersLocked() else { return false }
 
         let elapsed = (CFAbsoluteTimeGetCurrent() - mountStart) * 1000
         logger.info("MOUNT bind-mounted \(subdirs.count) dirs for session \(sid) in \(String(format: "%.1f", elapsed))ms")
+        return true
     }
 
     /// One entry in an external-folder mount snapshot.
@@ -580,14 +608,9 @@ actor ISHExecutionCoordinator {
     /// [T-shell-stop-blocked-by-actor] The kernel's pids_lock can block.
     /// Neither the UI nor the coordinator should queue behind a signal.
     nonisolated private static func signal(_ targets: [ISHShellRegistry.Target]) {
-        for target in targets {
-            Self.killQueue.async {
-                guard target.command.isRunning else { return }
-                let pid = target.pid
-                logger.info("Coordinator stopping command pid=\(pid) sid=\(target.command.sessionId) (nonisolated)")
-                ISHShellExecutor.killProcessGroup(pid)
-            }
-        }
+        // Latch cancellation synchronously, including when pid is still 0.
+        // The registered stop closure queues the potentially blocking signal.
+        for target in targets { target.stop() }
     }
 
     /// Snapshot once so a new command in the same workspace cannot be swept
@@ -660,14 +683,14 @@ actor ISHExecutionCoordinator {
             logger.info("MOUNT external: kernel not booted, will apply snapshot on next performMount")
             return
         }
-        mountExternalFoldersLocked()
+        if !mountExternalFoldersLocked() { staticMountsInitialized.removeAll() }
     }
 
     /// Internal: actually perform the external-folder bind mounts.
     /// Reconciles the bind-mount table against the shared snapshot —
     /// unbinds stale ones, binds new ones, updates changed host paths.
     /// Caller guarantees kernel is booted.
-    private func mountExternalFoldersLocked() {
+    private func mountExternalFoldersLocked() -> Bool {
         let snapshot = Self.getExternalMountSnapshot()
         logger.info("MOUNT external: applying snapshot with \(snapshot.count) entries")
         let desiredPaths = Set(snapshot.map(\.linuxDir))
@@ -684,11 +707,12 @@ actor ISHExecutionCoordinator {
         }
         externalMountLinuxPaths = desiredPaths
 
-        guard !snapshot.isEmpty else { return }
+        guard !snapshot.isEmpty else { return true }
 
         // Ensure the parent /var/psyche/mounts dir exists in meta.db so fakefs
         // can list it.
-        RootfsManager.shared.ensureFakefsMetadata(for: AIChatViewModel.psycheMountsLinuxDir, isDirectory: true)
+        guard RootfsManager.shared.ensureFakefsMetadata(for: AIChatViewModel.psycheMountsLinuxDir, isDirectory: true) else { return false }
+        var complete = true
 
         for (idx, entry) in snapshot.enumerated() {
             logger.info("MOUNT external [\(idx)] \(entry.linuxDir) -> \(entry.hostPath) (ro=\(entry.readOnly))")
@@ -719,16 +743,22 @@ actor ISHExecutionCoordinator {
             let bindMs = (CFAbsoluteTimeGetCurrent() - bindStart) * 1000
             if err < 0 {
                 logger.error("MOUNT external [\(idx)] bind mount FAILED err=\(err) bindMs=\(String(format: "%.1f", bindMs))")
+                mountedPaths.removeValue(forKey: entry.linuxDir)
+                complete = false
                 continue
             }
             logger.info("MOUNT-DIAG bind [\(idx)] OK err=\(err) bindMs=\(String(format: "%.1f", bindMs))")
-            mountedPaths[entry.linuxDir] = URL(fileURLWithPath: entry.hostPath)
 
             // Register the top-level mount dir in meta.db. We deliberately do
             // NOT enumerate + register every file recursively: external vaults
             // can be huge, and fakefs auto-creates inodes on demand via
             // bind_mount_ensure_inode() when the shell actually touches a path.
-            RootfsManager.shared.ensureFakefsMetadata(for: entry.linuxDir, isDirectory: true, includingParents: false)
+            guard RootfsManager.shared.ensureFakefsMetadata(for: entry.linuxDir, isDirectory: true, includingParents: false) else {
+                mountedPaths.removeValue(forKey: entry.linuxDir)
+                complete = false
+                continue
+            }
+            mountedPaths[entry.linuxDir] = URL(fileURLWithPath: entry.hostPath)
 
             // [MOUNT-DIAG] Post-bind verification: try to list one host-path
             // entry. If this comes back empty/fails after a successful stat
@@ -741,7 +771,8 @@ actor ISHExecutionCoordinator {
             }
         }
 
-        logger.info("MOUNT external: bind-mounted \(snapshot.count) external folder(s)")
+        if complete { logger.info("MOUNT external: bind-mounted \(snapshot.count) external folder(s)") }
+        return complete
     }
 
     // MARK: - Host paths and fakefs metadata

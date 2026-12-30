@@ -335,21 +335,20 @@ extension SkillStore {
         let skill = try importSkill(content: skillContent, source: .file, enabledForNew: false)
         let skillDir = skillsDir.appendingPathComponent(skill.id)
         let rootfsDir = rootfsSkillsDir.appendingPathComponent(skill.id)
-        var metadata = FakeFSMetadata.Batch()
-        // Also register successfully copied files if a later copy fails.
-        defer { RootfsManager.shared.registerFakefsBatch(metadata) }
-        for (relative, staged) in files {
-            guard let destFile = Self.skillArchiveDestination(relative, under: skillDir),
-                  let rootfsFile = Self.skillArchiveDestination(relative, under: rootfsDir) else {
-                throw SkillError.invalidArchive
+        try RootfsManager.shared.fakeFSMetadata.registerCopiedFiles { metadata in
+            for (relative, staged) in files {
+                guard let destFile = Self.skillArchiveDestination(relative, under: skillDir),
+                      let rootfsFile = Self.skillArchiveDestination(relative, under: rootfsDir) else {
+                    throw SkillError.invalidArchive
+                }
+                try fm.createDirectory(at: destFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let payload = try Data(contentsOf: staged)
+                try payload.write(to: destFile, options: .atomic)
+                try fm.createDirectory(at: rootfsFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try payload.write(to: rootfsFile, options: .atomic)
+                let linuxPath = "/var/psyche/skills/\(skill.id)/\(relative)"
+                metadata.add(linuxPath, isDirectory: false, includingParents: true)
             }
-            try fm.createDirectory(at: destFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let payload = try Data(contentsOf: staged)
-            try payload.write(to: destFile, options: .atomic)
-            try fm.createDirectory(at: rootfsFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try payload.write(to: rootfsFile, options: .atomic)
-            let linuxPath = "/var/psyche/skills/\(skill.id)/\(relative)"
-            metadata.add(linuxPath, isDirectory: false, includingParents: true)
         }
 
         // Re-mark dirty after all bundled files are written so the sync cycle

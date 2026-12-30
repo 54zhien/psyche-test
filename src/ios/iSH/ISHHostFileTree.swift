@@ -22,7 +22,7 @@ enum ISHHostFileTree {
 
     static func walk(
         at root: URL, linuxPrefix: String, options: FileManager.DirectoryEnumerationOptions,
-        visit: (Entry) throws -> Void
+        excluding: Set<String> = [], visit: (Entry) throws -> Void
     ) throws {
         let hostPath = root.path
         var info = stat()
@@ -32,8 +32,14 @@ enum ISHHostFileTree {
         let first = Entry(path: linuxPrefix, status: info)
         try visit(first)
         guard first.isDirectory else { return }
+        var enumerationError: Error?
         guard let enumerator = FileManager.default.enumerator(
-            at: root, includingPropertiesForKeys: [], options: options
+            at: root, includingPropertiesForKeys: [], options: options,
+            errorHandler: { _, error in
+                if (error as NSError).code == NSFileReadNoSuchFileError { return true }
+                enumerationError = error
+                return false
+            }
         ) else { throw CocoaError(.fileReadUnknown) }
 
         let base = hostPath.hasSuffix("/") ? hostPath : hostPath + "/"
@@ -42,9 +48,17 @@ enum ISHHostFileTree {
         func next(_ url: URL) throws {
             let path = url.path
             // iSH can remove an entry after readdir and before lstat.
-            guard path.utf8.starts(with: base.utf8), lstat(path, &info) == 0 else { return }
+            guard path.utf8.starts(with: base.utf8) else { return }
+            guard lstat(path, &info) == 0 else {
+                if errno == ENOENT { return }
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
             let suffix = String(decoding: path.utf8.dropFirst(offset), as: UTF8.self)
             let entry = Entry(path: guest + suffix, status: info)
+            if excluding.contains(entry.path) {
+                if entry.isDirectory { enumerator.skipDescendants() }
+                return
+            }
             if entry.isLink { enumerator.skipDescendants() }
             try visit(entry)
         }
@@ -56,6 +70,7 @@ enum ISHHostFileTree {
             try next(url)
             #endif
         }
+        if let enumerationError { throw enumerationError }
     }
 }
 
@@ -81,15 +96,21 @@ struct ISHShellFileSnapshot: Sendable {
         }
     }
 
-    private let root: URL
-    private let linuxPrefix: String
+    private let roots: [String: URL]
+    private let excluding: Set<String>
     private let stamps: [Data: Stamp]
 
-    init(at root: URL, linuxPrefix: String) throws {
-        self.root = root
-        self.linuxPrefix = linuxPrefix
+    init(at root: URL, linuxPrefix: String, excluding: Set<String> = []) throws {
+        try self.init(roots: [linuxPrefix: root], excluding: excluding)
+    }
+
+    /// Capture the exact guest-to-host mapping once for both passes. A
+    /// concurrent session switch must never redirect the second scan.
+    init(roots: [String: URL], excluding: Set<String> = []) throws {
+        self.roots = roots
+        self.excluding = excluding
         var files: [Data: Stamp] = [:]
-        try Self.scan(at: root, linuxPrefix: linuxPrefix) { path, stamp in
+        try Self.scan(roots: roots, excluding: excluding) { path, stamp in
             files[Data(path.utf8)] = stamp
         }
         stamps = files
@@ -97,18 +118,25 @@ struct ISHShellFileSnapshot: Sendable {
 
     func changedPaths() throws -> [String] {
         var paths: [String] = []
-        try Self.scan(at: root, linuxPrefix: linuxPrefix) { path, stamp in
+        try Self.scan(roots: roots, excluding: excluding) { path, stamp in
             // A rename over an existing file can keep its size and mtime.
             if stamps[Data(path.utf8)] != stamp { paths.append(path) }
         }
         return paths.sorted()
     }
 
-    private static func scan(at root: URL, linuxPrefix: String, visit: (String, Stamp) -> Void) throws {
+    private static func scan(roots: [String: URL], excluding: Set<String>, visit: (String, Stamp) -> Void) throws {
+        for (linuxPrefix, root) in roots {
+            try scan(at: root, linuxPrefix: linuxPrefix, excluding: excluding, visit: visit)
+        }
+    }
+
+    private static func scan(at root: URL, linuxPrefix: String, excluding: Set<String>,
+                             visit: (String, Stamp) -> Void) throws {
         try Task.checkCancellation()
         do {
             try ISHHostFileTree.walk(at: root, linuxPrefix: linuxPrefix,
-                                     options: [.skipsHiddenFiles, .skipsPackageDescendants]) { entry in
+                                     options: [.skipsHiddenFiles, .skipsPackageDescendants], excluding: excluding) { entry in
                 try Task.checkCancellation()
                 guard entry.isRegular else { return }
                 visit(entry.path, Stamp(entry.status))

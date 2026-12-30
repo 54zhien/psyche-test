@@ -66,7 +66,11 @@ extension ChatStore {
         sqlite3_finalize(stmt)
 
         guard !rawRooms.isEmpty else { return [] }
-        let membersByRoom = allRoomMembersByRoomId()
+        guard let membersByRoom = allRoomMembersByRoomId() else {
+            // Retry interrupted bulk reads individually. Keep the room IDs
+            // visible so the exporter still performs its checked read.
+            return rawRooms.map { getRoom($0.id) ?? $0 }
+        }
         let work = Dictionary(grouping: roomDeliveries(), by: \.roomId)
         return rawRooms.map { room in
             var hydrated = room
@@ -77,6 +81,13 @@ extension ChatStore {
     }
 
     func getRoom(_ id: String) -> BotRoom? {
+        guard var room = try? checkedRoomWithMembers(id) else { return nil }
+        room.deliveries = roomDeliveries(roomId: id)
+        return room
+    }
+
+    /// Only a successful lookup with no matching row means the room is absent.
+    func checkedRoomWithMembers(_ id: String) throws -> BotRoom? {
         ensureRoomSettingsColumn()
         let sql = """
             SELECT \(Self.roomSelectColumns)
@@ -84,21 +95,18 @@ extension ChatStore {
             WHERE id = ?
             """
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
-            sqlite3_finalize(stmt)
-            return nil
+        defer { sqlite3_finalize(stmt) }
+        guard let db, sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw RoomSyncDocument.Conflict.inconsistentHistory
         }
         bindText(stmt, index: 1, value: id)
-
-        var decoded: BotRoom?
-        if sqlite3_step(stmt) == SQLITE_ROW {
-            decoded = decodeRoomRow(stmt, memberBotIds: [])
+        let step = sqlite3_step(stmt)
+        if step == SQLITE_DONE { return nil }
+        guard step == SQLITE_ROW, var room = decodeRoomRow(stmt, memberBotIds: []),
+              sqlite3_step(stmt) == SQLITE_DONE else {
+            throw RoomSyncDocument.Conflict.inconsistentHistory
         }
-        sqlite3_finalize(stmt)
-
-        guard var room = decoded else { return nil }
-        room.deliveries = roomDeliveries(roomId: id)
-        room.memberBotIds = listRoomMemberIds(roomId: room.id)
+        room.memberBotIds = try listRoomMemberIds(roomId: room.id)
         return room
     }
 
@@ -633,38 +641,40 @@ extension ChatStore {
 
     // MARK: - Private Helpers
 
-    private func allRoomMembersByRoomId() -> [String: [String]] {
+    private func allRoomMembersByRoomId() -> [String: [String]]? {
         let sql = "SELECT room_id, bot_id FROM bot_room_members ORDER BY sort_order ASC, joined_at ASC"
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
-            sqlite3_finalize(stmt)
-            return [:]
-        }
         defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
         var map: [String: [String]] = [:]
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        var step = sqlite3_step(stmt)
+        while step == SQLITE_ROW {
             let roomId = Self.colText(stmt, 0)
             let botId = Self.colText(stmt, 1)
-            guard !roomId.isEmpty, !botId.isEmpty else { continue }
+            guard !roomId.isEmpty, !botId.isEmpty else { return nil }
             map[roomId, default: []].append(botId)
+            step = sqlite3_step(stmt)
         }
-        return map
+        return step == SQLITE_DONE ? map : nil
     }
 
-    private func listRoomMemberIds(roomId: String) -> [String] {
+    private func listRoomMemberIds(roomId: String) throws -> [String] {
         let sql = "SELECT bot_id FROM bot_room_members WHERE room_id = ? ORDER BY sort_order ASC, joined_at ASC"
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
-            sqlite3_finalize(stmt)
-            return []
-        }
         defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw RoomSyncDocument.Conflict.invalidMember
+        }
         bindText(stmt, index: 1, value: roomId)
         var ids: [String] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        var step = sqlite3_step(stmt)
+        while step == SQLITE_ROW {
             let id = Self.colText(stmt, 0)
-            if !id.isEmpty { ids.append(id) }
+            guard !id.isEmpty else { throw RoomSyncDocument.Conflict.invalidMember }
+            ids.append(id)
+            step = sqlite3_step(stmt)
         }
+        guard step == SQLITE_DONE else { throw RoomSyncDocument.Conflict.invalidMember }
         return ids
     }
 

@@ -40,6 +40,16 @@ typedef void (^ISHCommandCompletionCallback)(NSString * _Nullable output, NSErro
 /// abi, each image (ok / rejected) and blocks / AOT hits per module.
 + (NSString *)aojitStatusReport;
 
+/// Reserve the terminal before asynchronous mounting. All UI ownership
+/// changes and callbacks are on the main queue. Writes run off that queue.
+- (uint64_t)beginTerminalWithOutput:(void (^)(NSData *data, BOOL dropped))output
+    NS_SWIFT_NAME(beginTerminal(output:));
+- (BOOL)isCurrentTerminal:(uint64_t)generation;
+- (void)startTerminal:(uint64_t)generation command:(NSArray<NSString *> *)command
+            fsContext:(uint64_t)fsContext ready:(void (^)(int status))ready;
+- (void)sendInput:(NSData *)data generation:(uint64_t)generation;
+- (void)setTerminalSize:(int)columns rows:(int)rows generation:(uint64_t)generation;
+
 /// Execute a command (starts interactive shell)
 /// @param command Command and arguments array, e.g. @[@"/bin/sh", @"-l"]
 /// @return 0 on success, negative error code on failure

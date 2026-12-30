@@ -75,7 +75,9 @@ struct FakeFSMetadata {
         // A missing rootfs must never turn into an empty database.
         try Self.check(sqlite3_open_v2(databaseURL.path, &handle, SQLITE_OPEN_READWRITE, nil))
         guard let db = handle else { throw Failure.sqlite(SQLITE_CANTOPEN) }
-        try Self.check(sqlite3_busy_timeout(db, 50))
+        // Allow short guest write bursts to finish. Persistent contention
+        // still reaches the caller as SQLITE_BUSY, with no partial transaction.
+        try Self.check(sqlite3_busy_timeout(db, 500))
         try Self.check(sqlite3_exec(db, "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE", nil, nil, nil))
         do {
             let result = try body(db)
@@ -149,6 +151,20 @@ struct FakeFSMetadata {
             }
             return report
         }
+    }
+
+    /// Preserve metadata for files copied before a later copy failed. On
+    /// success, commit must succeed before the caller can report completion.
+    func registerCopiedFiles(_ copy: (inout Batch) throws -> Void) throws {
+        var batch = Batch()
+        do {
+            try copy(&batch)
+        } catch {
+            let copyError = error
+            try register(batch)
+            throw copyError
+        }
+        try register(batch)
     }
 
     /// Walk outside the write transaction. Limit both peak memory and the

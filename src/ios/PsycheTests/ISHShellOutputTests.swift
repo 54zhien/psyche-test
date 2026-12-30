@@ -51,6 +51,20 @@ final class ISHShellOutputTests: XCTestCase {
         }
     }
 
+    func testTimeoutAndPreviewBoundSingleHugeLinesAndCombiningRuns() {
+        var tail = ISHShellOutputTail(limit: 256_000)
+        tail.append(String(repeating: "x", count: 1_000_000) + "fatal")
+        XCTAssertEqual(tail.snapshot().text.count, 256_000)
+        XCTAssertTrue(tail.snapshot().text.hasSuffix("fatal") && tail.snapshot().truncated)
+        let huge = "e" + String(repeating: "\u{301}", count: 600_000) + "end"
+        tail.append(huge)
+        XCTAssertLessThanOrEqual(tail.snapshot().text.utf8.count, 1_024_000)
+        var preview = ISHShellOutputPreview()
+        let visible = preview.append(huge, now: 0)!
+        XCTAssertTrue(visible.hasSuffix("end") && visible.hasPrefix("…[output truncated]…"))
+        XCTAssertLessThan(visible.utf8.count, 241_000)
+    }
+
     func testPreviewFlushesFirstLineThenLatestBatchExactlyOnce() {
         var preview = ISHShellOutputPreview(limit: 30_000)
         XCTAssertEqual(preview.append("first", now: 0), "first")

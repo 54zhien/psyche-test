@@ -47,6 +47,18 @@ static const NSTimeInterval ISHShellExecutorStaleContextAge = 7200.0; // 2h
 
 #pragma mark - Execution Context
 
+@interface ISHShellProcess ()
+@property (nonatomic) pid_t_ pid;
+@property (nonatomic) pid_t_ pgid;
+@property (nonatomic) struct task *leader;
+@end
+
+@implementation ISHShellProcess
+- (void)dealloc {
+    if (_pid > 1) ISHUnpinInitChild(_pid);
+}
+@end
+
 @interface ISHShellExecutionContext : NSObject {
     int _stdoutPipe[2];
     int _stderrPipe[2];
@@ -59,6 +71,8 @@ static const NSTimeInterval ISHShellExecutorStaleContextAge = 7200.0; // 2h
     _Atomic int32_t _liveReaders;
 }
 @property (nonatomic) int guestPid;
+@property (nonatomic) ISHShellProcess *process;
+@property (nonatomic) dispatch_semaphore_t callbackSlots;
 @property (nonatomic) NSDate *startTime;
 @property (nonatomic, copy) ISHShellLineCallback lineCallback;
 @property (nonatomic, copy) ISHShellCompletionCallback completion;
@@ -101,6 +115,7 @@ static const NSTimeInterval ISHShellExecutorStaleContextAge = 7200.0; // 2h
 - (instancetype)init {
     if (self = [super init]) {
         atomic_init(&_liveReaders, 0);
+        _callbackSlots = dispatch_semaphore_create(2);
         _stdoutBuffer = [NSMutableString string];
         _stderrBuffer = [NSMutableString string];
         _stdoutPipe[0] = -1;
@@ -286,6 +301,11 @@ static _Atomic int32_t _sweptContexts = 0;
 + (int)executeCommand:(NSString *)command
          lineCallback:(ISHShellLineCallback)lineCallback
            completion:(ISHShellCompletionCallback)completion {
+    return [self executeCommand:command process:[ISHShellProcess new] lineCallback:lineCallback completion:completion];
+}
+
++ (int)executeCommand:(NSString *)command process:(ISHShellProcess *)process
+         lineCallback:(ISHShellLineCallback)lineCallback completion:(ISHShellCompletionCallback)completion {
     // [T-heredoc-trailing-newline] busybox ash's heredoc parser needs a newline
     // after the terminator line to confirm the here-doc is closed. When the
     // command string ends exactly at the terminator with no trailing "\n"
@@ -298,7 +318,7 @@ static _Atomic int32_t _sweptContexts = 0;
     NSString *normalized = [command hasSuffix:@"\n"] ? command : [command stringByAppendingString:@"\n"];
     return [self executeExecutable:@"/bin/sh"
                          arguments:@[@"-c", normalized]
-                       environment:nil
+                       environment:nil stdinData:nil fsContext:0 process:process
                       lineCallback:lineCallback
                         completion:completion];
 }
@@ -339,6 +359,20 @@ static _Atomic int32_t _sweptContexts = 0;
             lineCallback:(ISHShellLineCallback)lineCallback
               completion:(ISHShellCompletionCallback)completion {
 
+    return [self executeExecutable:executable arguments:arguments environment:environment
+                        stdinData:stdinData fsContext:fsContext process:[ISHShellProcess new]
+                     lineCallback:lineCallback completion:completion];
+}
+
++ (int)executeExecutable:(NSString *)executable
+               arguments:(NSArray<NSString *> *)arguments
+             environment:(NSDictionary<NSString *, NSString *> *)environment
+               stdinData:(NSData *)stdinData
+               fsContext:(uint64_t)fsContext
+                 process:(ISHShellProcess *)process
+            lineCallback:(ISHShellLineCallback)lineCallback
+              completion:(ISHShellCompletionCallback)completion {
+    if (!process || process.pid) return ISHShellExecutorErrorProcessCreationFailed;
     // Bail out if the iSH kernel hasn't booted yet. become_new_init_child()
     // calls pid_get_task(1) and then assert(init != NULL); on a non-booted
     // kernel that assert fires and the process crashes (seen as a SIGABRT
@@ -513,6 +547,13 @@ static _Atomic int32_t _sweptContexts = 0;
 
     // A short command can exit on another thread before task_start returns.
     // Publish both reader reservations and the context before it can run.
+    // become_new_init_child calls task_setsid. Pin before task_start so a
+    // fast exit can never free and recycle the group during a pending Stop.
+    ISHPinInitChild(task->pid);
+    process.pid = task->pid;
+    process.pgid = task->group->pgid;
+    process.leader = task;
+    ctx.process = process;
     ctx.guestPid = task->pid;
     ctx.result.pid = ctx.guestPid;
     [ctx reservePipeReaders];
@@ -522,6 +563,8 @@ static _Atomic int32_t _sweptContexts = 0;
     err = task_start(task);
     if (err < 0) {
         [self unregisterContext:ctx];
+        ISHUnpinInitChild(process.pid);
+        process.pid = 0;
         [ctx releaseReader];
         [ctx releaseReader];
         if (stdinPipe[1] >= 0) close(stdinPipe[1]);
@@ -580,7 +623,8 @@ static _Atomic int32_t _sweptContexts = 0;
 
     __block ISHShellExecutionResult *result = nil;
 
-    int pid = [self executeCommand:command
+    ISHShellProcess *process = [ISHShellProcess new];
+    int pid = [self executeCommand:command process:process
                       lineCallback:lineCallback
                         completion:^(ISHShellExecutionResult *execResult) {
         result = execResult;
@@ -607,7 +651,7 @@ static _Atomic int32_t _sweptContexts = 0;
         // [T-ish-thread-leak] SIGKILL to root alone leaves children + their
         // emu task threads spinning (gh-NNN leak). killProcessGroup sweeps the
         // pgid + descendants and escalates SIGTERM→SIGKILL.
-        [self killProcessGroup:pid];
+        [self stopProcess:process finalize:NO];
 
         // Clean up HERE rather than waiting to be told the process died.
         //
@@ -704,91 +748,44 @@ static BOOL ISHTaskIsDescendantOf(struct task *t, pid_t_ rootPid) {
     return NO;
 }
 
-+ (void)killProcessGroup:(int)pid {
-    // Signal every task belonging to this shell_execute command — matched
-    // either by pgid OR by being a descendant of the root pid. The ancestry
-    // arm is needed because busybox ash sometimes puts subshells into a
-    // fresh process group (setpgid(0,0) for job control), which would leave
-    // `sleep` and similar grandchildren invisible to a pgid-only sweep —
-    // that is why the Stop button failed to kill `sleep`.
-    //
-    // Safety rails:
-    //   - Refuse pid <= 1: pid 1 is init; an ancestry sweep rooted at init
-    //     would match every task in iSH and tear the whole kernel down.
-    //   - Re-verify the task pointer on the deferred SIGKILL pass. If the
-    //     root has already exited and its pid was recycled to an unrelated
-    //     task, the pointer comparison fails and we abort the sweep —
-    //     otherwise we would kill an innocent command and its descendants.
-    if (pid <= 1) {
-        NSLog(@"ISHShellExecutor: refusing killProcessGroup for pid=%d", pid);
-        return;
-    }
+// Keep the launch handle (and thus the zombie PID reservation) through both
+// passes. A new session cannot reuse this PGID while the reservation is live.
+static void ISHSignalShell(ISHShellProcess *process, int signal) {
+    pid_t_ pid = process.pid;
+    pid_t_ pgid = process.pgid;
+    if (pid <= 1 || pid > MAX_PID) return;
     struct siginfo_ info = SIGINFO_NIL;
-
     lock(&pids_lock);
-    struct task *rootTask = pid_get_task((dword_t)pid);
-    pid_t_ pgid = 0;
-    if (rootTask) {
-        // [T-ish-killpg-null-group] `task_destroy` zeroes the task struct and
-        // defers its free, but the pid table can still return that task during
-        // the window. Reading `rootTask->group->pgid` here dereferenced a NULL
-        // group (crash-...: killProcessGroup from Stop / the timeout work item
-        // / stopAllNonisolated racing the exit hook). A task that is already on
-        // its way out has no group left to match, so keep pgid at 0 and let the
-        // ancestry sweep below do the rest.
-        if (rootTask->group != NULL) {
-            pgid = rootTask->group->pgid;
-        }
-        for (int i = 2; i < MAX_PID; i++) {
-            struct task *t = pid_get_task(i);
-            if (!t) continue;
-            // `task_destroy` zeroes the struct
-            // before deferring the free, so a task still reachable from the
-            // pid table can have a NULL group for that window.
-            BOOL byPgid = (pgid != 0 && t->group != NULL && t->group->pgid == pgid);
-            BOOL byAncestry = ISHTaskIsDescendantOf(t, (pid_t_)pid);
-            if (byPgid || byAncestry) {
-                send_signal(t, SIGTERM_, info);
-            }
+    struct task *leader = process.leader;
+    if (ISHShellLeaderMatches(pid, pgid, leader)) {
+        for (int i = 2; i <= MAX_PID; i++) {
+            struct task *task = pid_get_task(i);
+            if (!task || !task->group) continue;
+            // New job-control groups in this shell's session also survive
+            // reparenting. Never sweep a shared init session or group.
+            if (ISHShellGroupContains(leader, pgid, task) || (!leader->zombie && ISHTaskIsDescendantOf(task, pid)))
+                send_signal(task, signal, info);
         }
     }
     unlock(&pids_lock);
+}
 
-    if (rootTask == NULL) {
-        // Root already gone — don't schedule a delayed SIGKILL against a pid
-        // that might already have been recycled.
-        return;
-    }
-
-    // After a short delay, SIGKILL any survivors. SIGTERM may be caught
-    // or, for tasks blocked inside host nanosleep, need the pthread_kill
-    // wakeup that send_signal already issues — give the wakeup a chance
-    // to land and the signal handler to run before escalating.
-    int capturedPid = pid;
-    struct task *capturedRoot = rootTask;
-    pid_t_ capturedPgid = pgid;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(200 * NSEC_PER_MSEC)), dispatch_get_global_queue(0, 0), ^{
-        lock(&pids_lock);
-        // Verify the pid still maps to the same task struct we saw earlier.
-        // pid_get_task returns NULL once task_destroy unlinks the task, and
-        // a different pointer if the pid slot has been reused. Either way
-        // the original command is already gone — skip the sweep.
-        struct task *still = pid_get_task((dword_t)capturedPid);
-        if (still != capturedRoot) {
-            unlock(&pids_lock);
-            return;
-        }
-        for (int i = 2; i < MAX_PID; i++) {
-            struct task *t = pid_get_task(i);
-            if (!t) continue;
-            BOOL byPgid = (capturedPgid != 0 && t->group != NULL && t->group->pgid == capturedPgid);
-            BOOL byAncestry = ISHTaskIsDescendantOf(t, (pid_t_)capturedPid);
-            if (byPgid || byAncestry) {
-                send_signal(t, SIGKILL_, info);
-            }
-        }
-        unlock(&pids_lock);
++ (void)stopProcess:(ISHShellProcess *)process finalize:(BOOL)finalize {
+    if (process.pid <= 1) return;
+    ISHSignalShell(process, SIGTERM_);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC),
+                   dispatch_get_global_queue(0, 0), ^{
+        ISHSignalShell(process, SIGKILL_);
     });
+    if (finalize) [self finalizeTimedOutPid:process.pid];
+}
+
++ (void)killProcessGroup:(int)pid {
+    ISHShellProcess *process;
+    @synchronized(_activeExecutions) {
+        process = _activeExecutions[@(pid)].process;
+    }
+    if (process) [self stopProcess:process finalize:NO];
 }
 
 #pragma mark - Finalisation
@@ -951,6 +948,37 @@ static int ISHDecodeWaitStatus(int status) {
 }
 
 #pragma mark - Pipe Reading
+
+// NSString lengths are UTF-16 units. Drop a middle window in large chunks,
+// so sustained output does not shift a megabyte for every short write.
+// The next trim starts at exactly the same boundary and replaces the marker.
+enum { ISHStreamLimit = 1 << 20, ISHLineLimit = 512 << 10 };
+static void ISHTrimOutput(NSMutableString *buffer, NSUInteger limit) {
+    if (buffer.length <= limit) return;
+    NSUInteger start = limit / 4;
+    NSUInteger end = buffer.length - limit / 2;
+    if (CFStringIsSurrogateLowCharacter([buffer characterAtIndex:start])) start--;
+    if (CFStringIsSurrogateLowCharacter([buffer characterAtIndex:end])) end++;
+    [buffer replaceCharactersInRange:NSMakeRange(start, end - start)
+                         withString:@"…[OUTPUT TRUNCATED] Pipe output omitted…"];
+}
+
+// Backpressure must apply before dispatch: even bounded transcripts can
+// otherwise leave an unbounded number of batches queued on the main thread.
++ (void)deliverLines:(NSArray<NSString *> *)lines context:(ISHShellExecutionContext *)ctx
+            isStdErr:(BOOL)isStdErr {
+    if (!lines.count) return;
+    dispatch_semaphore_t slots = ctx.callbackSlots;
+    while (dispatch_semaphore_wait(slots, dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC))) {
+        if (ctx.isCompleted) return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!ctx.isCompleted) {
+            for (NSString *line in lines) ctx.lineCallback(line, isStdErr);
+        }
+        dispatch_semaphore_signal(slots);
+    });
+}
 
 + (void)startReaderForPipe:(int)fd context:(ISHShellExecutionContext *)ctx isStdErr:(BOOL)isStdErr {
     // The context reserved both readers before the guest became runnable.
@@ -1263,21 +1291,11 @@ static NSString *ISHDecodeUTF8Chunk(const uint8_t *b, NSUInteger len) {
 
     // Flush any remaining pending bytes (incomplete UTF-8 at EOF)
     if (pendingBytes.length > 0) {
-        [lineBuffer appendString:[self decodeShellOutputFromPending:pendingBytes isFinal:YES]];
+        [self processChunk:[self decodeShellOutputFromPending:pendingBytes isFinal:YES]
+                lineBuffer:lineBuffer context:ctx outputBuffer:outputBuffer isStdErr:isStdErr];
     }
-
-    // Process any remaining partial line
-    if (lineBuffer.length > 0) {
-        @synchronized(outputBuffer) {
-            [outputBuffer appendString:lineBuffer];
-        }
-
-        if (ctx.lineCallback) {
-            NSString *tailCopy = [lineBuffer copy];
-            dispatch_async(dispatch_get_main_queue(), ^{
-                ctx.lineCallback(tailCopy, isStdErr);
-            });
-        }
+    if (lineBuffer.length && ctx.lineCallback) {
+        [self deliverLines:@[[lineBuffer copy]] context:ctx isStdErr:isStdErr];
     }
 }
 
@@ -1303,9 +1321,13 @@ static NSString *ISHDecodeUTF8Chunk(const uint8_t *b, NSUInteger len) {
         cursor = searchStart = NSMaxRange(newlineRange);
     }
 
-    if (cursor == 0) return nil;
+    if (cursor == 0) {
+        ISHTrimOutput(pending, ISHLineLimit);
+        return nil;
+    }
     NSString *complete = [pending substringToIndex:cursor];
     [pending deleteCharactersInRange:NSMakeRange(0, cursor)];
+    ISHTrimOutput(pending, ISHLineLimit);
     return complete;
 }
 
@@ -1315,23 +1337,16 @@ static NSString *ISHDecodeUTF8Chunk(const uint8_t *b, NSUInteger len) {
         outputBuffer:(NSMutableString *)outputBuffer
             isStdErr:(BOOL)isStdErr {
     if (chunk.length == 0) return;
-    ISHShellLineCallback cb = ctx.lineCallback;
-    NSMutableArray<NSString *> *batchLines = cb ? [NSMutableArray array] : nil;
-    NSString *completedChunk = [self appendShellOutput:chunk pending:lineBuffer lines:batchLines];
-    if (!completedChunk) return;
-
-    // One output append and at most one main-queue hop per read.
+    // Capture all decoded bytes independently of LF delivery. This preserves
+    // the tail of a giant unterminated line even during a forced finalization.
     @synchronized(outputBuffer) {
-        [outputBuffer appendString:completedChunk];
+        [outputBuffer appendString:chunk];
+        ISHTrimOutput(outputBuffer, ISHStreamLimit);
     }
-
-    if (cb && batchLines.count > 0) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            for (NSString *line in batchLines) {
-                cb(line, isStdErr);
-            }
-        });
-    }
+    if (!ctx.lineCallback) return;
+    NSMutableArray<NSString *> *batchLines = [NSMutableArray array];
+    [self appendShellOutput:chunk pending:lineBuffer lines:batchLines];
+    [self deliverLines:batchLines context:ctx isStdErr:isStdErr];
 }
 
 @end

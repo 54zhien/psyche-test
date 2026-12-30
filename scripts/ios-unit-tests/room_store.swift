@@ -56,6 +56,70 @@ final class ChatStore {
 
 @main
 enum RoomStoreChecks {
+    static func rosterChecks(_ schema: String) throws {
+        let store = ChatStore(schema: schema)
+        let room = BotRoom(name: "Roster", memberBotIds: ["b", "a"])
+        precondition(store.upsertRoom(room))
+
+        // Interrupt just the member cursor after its first result. Later
+        // statements (in particular the message query) must still succeed.
+        func interrupted(_ read: () throws -> Void) throws {
+            var fired = false
+            try withUnsafeMutablePointer(to: &fired) { flag in
+                precondition(sqlite3_trace_v2(store.db, UInt32(SQLITE_TRACE_ROW), { _, context, raw, _ in
+                    let stmt = OpaquePointer(raw)
+                    if let sql = sqlite3_sql(stmt), String(cString: sql).contains("FROM bot_room_members") {
+                        sqlite3_progress_handler(sqlite3_db_handle(stmt), 1, { context in
+                            let flag = context!.assumingMemoryBound(to: Bool.self)
+                            if flag.pointee { return 0 }
+                            flag.pointee = true
+                            return 1
+                        }, context)
+                    }
+                    return 0
+                }, flag) == SQLITE_OK)
+                defer {
+                    sqlite3_progress_handler(store.db, 0, nil, nil)
+                    sqlite3_trace_v2(store.db, 0, nil, nil)
+                    precondition(flag.pointee, "member query was not interrupted")
+                }
+                try read()
+            }
+        }
+        try interrupted { precondition(store.roomArchive(roomId: room.id) == nil, "partial backup roster") }
+        try interrupted {
+            do { _ = try store.checkedRoomArchive(roomId: room.id); fatalError("partial archive roster") }
+            catch RoomSyncDocument.Conflict.invalidMember {}
+        }
+        try interrupted {
+            do { _ = try store.roomDocument(room.id); fatalError("partial cloud roster") }
+            catch RoomSyncDocument.Conflict.invalidMember {}
+        }
+        try interrupted { precondition(store.listRooms().first?.memberBotIds == room.memberBotIds) }
+        try interrupted { precondition(!store.restoreRoom(room, messages: [], createOnly: true)) }
+        let snapshot = try store.roomDocument(room.id)
+        precondition(snapshot?.room.memberBotIds == room.memberBotIds)
+        let absent = try store.roomDocument("missing")
+        precondition(absent == nil)
+        // Removing the last Bot leaves a real, empty roster. A completed
+        // read is distinct from an interrupted query even in that case.
+        let empty = BotRoom(name: "Former member", memberBotIds: ["a"])
+        precondition(store.upsertRoom(empty))
+        store.removeBotFromAllRooms("a")
+        let archived = try store.checkedRoomArchive(roomId: empty.id)
+        precondition(archived?.room.memberBotIds == [])
+        do { _ = try store.roomDocument(empty.id); fatalError("empty cloud roster") }
+        catch RoomSyncDocument.Conflict.invalidMember {}
+        precondition(sqlite3_set_authorizer(store.db, { _, action, table, _, _, _ in
+            if action == SQLITE_READ, let table, String(cString: table) == "bot_room_members" { return SQLITE_DENY }
+            return SQLITE_OK
+        }, nil) == SQLITE_OK)
+        defer { sqlite3_set_authorizer(store.db, nil, nil) }
+        do { _ = try store.roomDocument(room.id); fatalError("unreadable roster") }
+        catch RoomSyncDocument.Conflict.invalidMember {}
+        print("Room roster interruption, recovery and prepare failure passed.")
+    }
+
     static func historyChecks(_ schema: String) throws {
         let store = ChatStore(schema: schema)
         let room = BotRoom(name: "Archive", memberBotIds: ["a"])
@@ -141,10 +205,72 @@ enum RoomStoreChecks {
         print("Room batch writes, equal timestamps, rollback and read failures passed.")
     }
 
-    static func main() throws {
+    #if ROOM_IMPORT_TESTS
+    static func roomImportChecks(_ root: URL) async throws {
+        let store = ChatStore.shared
+        let dir = root.appendingPathComponent("data")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let damaged = BotRoom(id: "r1", name: "Damaged", memberBotIds: ["a"])
+        let intact = BotRoom(id: "r2", name: "Intact", memberBotIds: ["b"])
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        func row<T: Codable>(_ type: String, _ value: T) throws -> Data {
+            var data = try encoder.encode(BackupRecordEnvelope(t: type, d: value))
+            data.append(0x0A)
+            return data
+        }
+        func message(_ room: BotRoom, _ id: String) throws -> Data {
+            try row("RoomMessageV1", BotRoomMessage(id: id, roomId: room.id, senderKind: .person,
+                senderId: "user", senderName: "User", text: "Test \(id)"))
+        }
+        let rooms = try row("RoomV1", damaged) + row("RoomV1", intact)
+        try rooms.write(to: dir.appendingPathComponent("rooms.jsonl"))
+        let history = dir.appendingPathComponent("room_messages.jsonl")
+        let shard = dir.appendingPathComponent("room_messages-0002.jsonl")
+        let first = try message(damaged, "m1") + message(intact, "m2")
+        let last = try message(damaged, "m3")
+        try first.write(to: history)
+        try (last + Data("{".utf8)).write(to: shard)  // Truncated final row, unknown room.
+        let importer = BackupImporter()
+        let unknown = try await importer.importRooms(root: root, fileIndex: [])
+        precondition(unknown.created.isEmpty && unknown.unreadable == 1 && unknown.skipped >= 2)
+        precondition(unknown.historyFailure?.contains("room_messages.jsonl") == true)
+        precondition(store.listRooms().isEmpty, "a bad shard created incomplete rooms")
+
+        try last.write(to: shard)
+        let bad = Data(#"{"d":{"roomId":"r1","id":"bad"}}"#.utf8)  // Only the owner is readable.
+        try (first + bad + Data([0x0A])).write(to: history)
+        let scoped = try await importer.importRooms(root: root, fileIndex: [])
+        precondition(scoped.created == [intact.id] && scoped.unreadable == 1 && scoped.skipped >= 1)
+        precondition(scoped.historyFailure?.contains("room_messages.jsonl") == true)
+        precondition(store.getRoom(damaged.id) == nil && store.roomSyncRevision(damaged.id) == 0)
+        precondition(store.listRoomMessages(roomId: intact.id).map(\.id) == ["m2"])
+
+        try (first + message(damaged, "")).write(to: history)
+        let invalid = try await importer.importRooms(root: root, fileIndex: [])
+        precondition(invalid.created.isEmpty && invalid.unreadable == 1 && store.getRoom(damaged.id) == nil)
+        // A staged file can also be truncated between records, without a decode error.
+        do {
+            _ = try store.restoreRoom(damaged, historyFile: shard, expectedMessages: 2)
+            fatalError("truncated staged history")
+        } catch BackupImporter.ImportError.unreadablePackage {}
+        precondition(store.getRoom(damaged.id) == nil && store.roomTrigger(roomId: damaged.id, messageId: "m3") == nil)
+
+        try first.write(to: history)
+        let retry = try await importer.importRooms(root: root, fileIndex: [])
+        precondition(retry.created == [damaged.id] && retry.imported == 3 && retry.unreadable == 0)
+        precondition(retry.historyFailure == nil)
+        precondition(store.listRoomMessages(roomId: damaged.id).map(\.id) == ["m1", "m3"])
+        precondition(store.listRoomMessages(roomId: intact.id).map(\.id) == ["m2"])
+        print("Damaged room history, isolation and clean retry passed.")
+    }
+    #endif
+
+    static func main() async throws {
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: temp) }
+        #if canImport(CryptoKit)
         let original = Data(#"{"providers":[{"apiKey":"demo-key"}],"envVars":[{"value":"demo-token"}]}"#.utf8)
         let kdf = BackupCrypto.currentKDF(salt: BackupCrypto.makeSalt())
         let keys = try BackupCrypto.deriveKeys(passphrase: "fixture", kdf: kdf)
@@ -156,6 +282,7 @@ enum RoomStoreChecks {
         try BackupCrypto.decryptFile(at: member, to: restoredSecrets, key: keys.secretsKey, path: "secrets.json.enc")
         let readBack = try Data(contentsOf: restoredSecrets)
         precondition(readBack == original)
+        #endif
         let scope = BackupCredentialScope(categories: [.environmentVariables], includeCredentials: true)
         precondition(scope.environment && !scope.mcp && !scope.providers)
         precondition(BackupCredentialScope.requiresPassphrase(categories: [.providers], includeCredentials: true))
@@ -174,7 +301,11 @@ enum RoomStoreChecks {
         }
         print("Backup credential scope, redaction and room paths passed.")
         let schema = try String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8)
+        try rosterChecks(schema)
         try historyChecks(schema)
+        #if ROOM_IMPORT_TESTS
+        try await roomImportChecks(temp)
+        #endif
         let store = ChatStore(schema: schema)
         let room = BotRoom(name: "Research", memberBotIds: ["b", "a"])
         precondition(store.upsertRoom(room))

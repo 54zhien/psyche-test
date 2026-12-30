@@ -23,7 +23,13 @@
 #error "Build this test with assertions enabled"
 #endif
 
-extern int do_wait(int idtype, pid_t_ id, struct siginfo_ *info, struct rusage_ *usage, int options);
+#if defined(__linux__) && defined(GUEST_X86)
+// This test never exits PID 1. The native x86 fixture has no ARM JIT
+// profiling implementation, so reaching its exit-only dump would be a bug.
+__attribute__((weak)) void dump_wx_stats(void) { assert(0); }
+#endif
+
+static _Atomic unsigned pins[MAX_PID + 1];
 extern void (*exit_hook)(struct task *task, int code);
 static int notifications;
 
@@ -109,10 +115,41 @@ int main(int argc, char **argv) {
     assert(pthread_create(&thread, NULL, normal_exit, child) == 0);
     assert(pthread_join(thread, NULL) == 0);
     assert(notifications == 1);
-    struct siginfo_ info = {0};
-    assert(do_wait(1 /* P_PID_ */, pid, &info, NULL, 5 /* WEXITED_ | WNOHANG_ */) == 0);
-    assert(info.child.pid == pid && info.child.status == (17 << 8));
+    atomic_store(&pins[pid], 1);
+    assert(ISHReapInitChildren(init, pins) == 0);
+    lock(&pids_lock);
+    assert(pid_get_task(pid) == NULL); // zombie is invisible to the normal lookup
+    assert(ISHShellLeaderMatches(pid, pid, child));
+    assert(!ISHShellLeaderMatches(pid, pid, init));
+    struct tgroup group = {.pgid = pid, .sid = pid};
+    struct task orphan = {.parent = init, .group = &group};
+    assert(ISHShellGroupContains(child, pid, &orphan));
+    group.pgid++;
+    assert(ISHShellGroupContains(child, pid, &orphan)); // separate job
+    group.sid++;
+    assert(!ISHShellGroupContains(child, pid, &orphan));
+    unlock(&pids_lock);
+    atomic_store(&pins[pid], 0);
+    current = NULL;
+    assert(ISHReapInitChildren(init, pins) == 1);
+    assert(current == NULL);
+    current = init;
+    assert(ISHReapInitChildren(init, pins) == 0);
+    lock(&pids_lock);
+    assert(pid_get_task_zombie(pid) == NULL);
+    unlock(&pids_lock);
     assert(atomic_load(&ish_live_guest_procs) == baseline);
+    // More than one reaper batch, with no live PID accumulation.
+    for (int i = 0; i < 80; i++) {
+        assert(become_new_init_child() == 0);
+        child = current;
+        current = init;
+        assert(pthread_create(&thread, NULL, normal_exit, child) == 0);
+        assert(pthread_join(thread, NULL) == 0);
+    }
+    assert(ISHReapInitChildren(init, pins) == 80);
+    assert(atomic_load(&ish_live_guest_procs) == baseline);
+    assert(notifications == 81);
     puts("iSH child lifecycle passed");
     return 0;
 }

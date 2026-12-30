@@ -25,6 +25,23 @@ extension AIChatViewModel {
             return CommandResult(output: "Error: no session", exitCode: -1)
         }
 
+        // The dispatcher's generic rootfs snapshot excludes the hook-routed
+        // buckets. Scan those with this command's workspace, never the last
+        // session mounted by another concurrent command.
+        let scanning = commandActivity.begin()
+        let snapshot = await ISHShellFiles.shared.snapshot(sessionId: sid)
+        commandActivity.finish(scanning)
+        if commandCancelledByUser { throw CancellationError() }
+        try Task.checkCancellation()
+        let result = try await executeInWorkspace(command, sid: sid, effectiveTimeout: effectiveTimeout,
+                                                  lineCallback: lineCallback)
+        guard let snapshot, !Task.isCancelled else { return result }
+        let report = await ISHShellFiles.shared.report(since: snapshot)
+        return CommandResult(output: result.output + report, exitCode: result.exitCode)
+    }
+
+    private func executeInWorkspace(_ command: String, sid: String, effectiveTimeout: TimeInterval,
+                                    lineCallback: @escaping @MainActor (String) -> Void) async throws -> CommandResult {
         // [T-bash-on-demand] Detect busybox-ash-incompatible bash syntax and, if
         // found, transparently install + switch to bash. Install time is NOT
         // charged against `effectiveTimeout` (it has its own budget inside
@@ -57,9 +74,9 @@ extension AIChatViewModel {
 
     /// Executor adapter handing OnDemandBash a way to run guest commands.
     private func ishExecutor(sessionId sid: String) -> OnDemandBash.Executor {
-        OnDemandBash.Executor(run: { command, timeout in
+        OnDemandBash.Executor(run: { [ownerId = sessionId] command, timeout in
             let r = try? await ISHExecutionCoordinator.shared.execute(
-                sessionId: sid, command: command, timeout: timeout,
+                sessionId: sid, command: command, timeout: timeout, ownerId: ownerId,
                 lineCallback: { _ in }, pidCallback: { _ in })
             return r?.exitCode ?? -1
         })
@@ -129,6 +146,10 @@ extension AIChatViewModel {
                         lineCallback: @escaping @MainActor (String) -> Void) async throws -> CommandResult {
         let effectiveTimeout = timeout
 
+        if commandCancelledByUser { throw CancellationError() }
+        let reservation = ISHExecutionCoordinator.reserve(sessionId: sid, ownerId: sessionId)
+        let activityId = commandActivity.begin()
+        defer { commandActivity.finish(activityId) }
         let cmdIdx = await ShellCommandRingBuffer.shared.didStart(command: command, sessionId: sid)
 
         // Balance didStart on EVERY exit path.
@@ -145,8 +166,6 @@ extension AIChatViewModel {
         // stays nil so the entry records an abort, not a fake exit status.
         let result: ISHCommandResult
         do {
-            let activityId = commandActivity.begin()
-            defer { commandActivity.finish(activityId) }
             result = try await ISHExecutionCoordinator.shared.execute(
                 sessionId: sid,
                 command: command,
@@ -154,6 +173,7 @@ extension AIChatViewModel {
                 // [T-shell-stop-owner] Filed under the shared workspace (`sid`)
                 // but owned by THIS session, so its Stop kills only its own.
                 ownerId: sessionId,
+                reservation: reservation,
                 // ISHShellExecutor dispatches every line on the main queue
                 // already (ISHShellExecutor.m:780/812), so we're guaranteed to
                 // run on the main thread here. Calling the MainActor-isolated
@@ -186,6 +206,7 @@ extension AIChatViewModel {
         // every update is captured verbatim, ballooning the output with hundreds of redundant lines.
         // We replay each \r as a real terminal would: later text on the same line overwrites earlier text,
         // so only the final state of each line is kept — matching what you would actually see on screen.
+        let pipeTruncated = result.output.contains("…[OUTPUT TRUNCATED] Pipe output omitted…")
         var output = Self.sanitizeTerminalOutput(result.output)
 
         // Apply truncation — keep head + tail so the model sees both the beginning and end
@@ -207,6 +228,9 @@ extension AIChatViewModel {
                 + "\nUse file_read tool to read specific sections."
         }
 
+        if pipeTruncated && !output.contains("…[OUTPUT TRUNCATED] Pipe output omitted…") {
+            output += "\n[OUTPUT TRUNCATED] Pipe output omitted before formatting."
+        }
         return CommandResult(output: output, exitCode: result.exitCode)
     }
 

@@ -186,7 +186,7 @@ ck("the timeout resumes with the assembled output",
 // The mirror must be fed from the line callback, or it is always empty.
 ck("the line callback feeds the mirror", coord.contains("recordPartial(line)"))
 ck("and still forwards the line to the caller",
-   coord.range(of: "recordPartial(line)\n                lineCallback(line)") != nil)
+   coord.range(of: #"recordPartial\(line\)\s+lineCallback\(line\)"#, options: .regularExpression) != nil)
 
 // Locked, because main queue and killQueue race.
 ck("the accumulator is lock-guarded", coord.contains("let partialLock = NSLock()"))
@@ -201,8 +201,9 @@ ck("the pid<0 branch is untouched", coord.contains("errorMsg = \"Command timed o
 
 // The kill must still happen before finalize, or the pipes close before the
 // last writes are readable — the comment this fix depends on.
-let killIdx = coord.range(of: "ISHShellExecutor.killProcessGroup(pid)")?.lowerBound
-let finalIdx = coord.range(of: "ISHShellExecutor.finalizeTimedOutPid(pid)")?.lowerBound
+let executor = read("../../iSH/ISHShellExecutor.m") ?? ""
+let killIdx = executor.range(of: "ISHSignalShell(process, SIGTERM_)")?.lowerBound
+let finalIdx = executor.range(of: "if (finalize) [self finalizeTimedOutPid:process.pid]")?.lowerBound
 if let killIdx, let finalIdx {
     ck("kill still precedes finalize", killIdx < finalIdx)
 } else {

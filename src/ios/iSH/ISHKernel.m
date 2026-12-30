@@ -968,6 +968,7 @@ static void install_jit_crash_handler(void) {
 // Forward declaration of private methods for C callbacks
 @interface ISHKernel()
 - (void)handleCommandOutputInternal:(NSData *)data;
+- (void)deliverTerminalData:(NSData *)data generation:(uint64_t)generation dropped:(BOOL)dropped;
 @end
 
 #pragma mark - TTY Driver
@@ -978,25 +979,20 @@ static ISHTerminalOutput terminalOutput = ISH_TERMINAL_OUTPUT_INIT;
 
 static void deliverTerminalOutput(void *unused) {
     uint8_t bytes[ISHTerminalDeliverySize];
-    bool more;
-    size_t length = ISHTerminalTake(&terminalOutput, bytes, sizeof(bytes), &more);
+    bool more, dropped;
+    uint64_t generation;
+    size_t length = ISHTerminalTake(&terminalOutput, bytes, sizeof(bytes), &more, &generation, &dropped);
     if (!length) return;
 
     @autoreleasepool {
         NSData *data = [NSData dataWithBytes:bytes length:length];
-        [g_sharedKernel handleCommandOutputInternal:data];
-        ISHOutputCallback callback = g_sharedKernel.outputCallback;
-        if (callback) callback(data);
-        [[NSNotificationCenter defaultCenter]
-            postNotificationName:ISHTerminalOutputNotification
-            object:nil
-            userInfo:@{@"data": data}];
+        [g_sharedKernel deliverTerminalData:data generation:generation dropped:dropped];
     }
     if (more) dispatch_async_f(dispatch_get_main_queue(), NULL, deliverTerminalOutput);
 }
 
 static int ish_tty_write(struct tty *tty, const void *buf, size_t len, bool blocking) {
-    if (ISHTerminalAppend(&terminalOutput, buf, len)) {
+    if (ISHTerminalAppend(&terminalOutput, tty, buf, len)) {
         dispatch_async_f(dispatch_get_main_queue(), NULL, deliverTerminalOutput);
     }
     return (int)len;
@@ -1024,20 +1020,38 @@ static struct tty_driver ish_pty_driver = {.ops = &ish_console_ops};
 
 #pragma mark - Process Exit Handler
 
-static void handle_process_exit(struct task *task, int code) {
-    // Only notify for init (parent == NULL) and direct children of init
-    // (parent->parent == NULL). Grandchildren and deeper descendants are
-    // ignored to avoid pids_lock contention with sys_wait4/wait_for.
-    if (task->parent != NULL && task->parent->parent != NULL)
-        return;
+static struct task *hostInit;
+static dispatch_source_t initReaper;
+static _Atomic unsigned childPins[MAX_PID + 1];
 
-    pid_t pid = task->pid;
+void ISHPinInitChild(pid_t_ pid) {
+    if (pid <= 1 || pid > MAX_PID) return;
+    atomic_fetch_add(&childPins[pid], 1);
+}
+
+void ISHUnpinInitChild(pid_t_ pid) {
+    if (pid <= 1 || pid > MAX_PID) return;
+    if (atomic_fetch_sub(&childPins[pid], 1) == 1 && initReaper != nil) {
+        dispatch_source_merge_data(initReaper, 1);
+    }
+}
+
+// iSH holds pids_lock here and the last exiting thread may not be the
+// leader. Copy only scalar data. Never wait or dereference task asynchronously.
+static void handle_process_exit(struct task *task, int code) {
+    struct task *leader = task->group->leader;
+    if (leader != hostInit && leader->parent != hostInit) return;
+    pid_t_ pid = leader->pid;
+    if (pid > 1) ISHPinInitChild(pid);
     dispatch_async(dispatch_get_main_queue(), ^{
         [[NSNotificationCenter defaultCenter]
             postNotificationName:ISHProcessExitedNotification
             object:nil
             userInfo:@{@"pid": @(pid), @"code": @(code)}];
+        if (pid > 1) ISHUnpinInitChild(pid);
     });
+    // Also collect already-dead orphans adopted by init during this exit.
+    dispatch_source_merge_data(initReaper, 1);
 }
 
 #pragma mark - ISHKernel Implementation
@@ -1045,6 +1059,8 @@ static void handle_process_exit(struct task *task, int code) {
 @implementation ISHKernel {
     BOOL _isBooted;
     struct tty *_consoleTTY;
+    uint64_t _consoleGeneration;
+    void (^_terminalOutput)(NSData *, BOOL);
     NSString *_rootPath;    // Host filesystem path to fakefs root (contains data/ + meta.db)
     NSString *_dataPath;    // Host filesystem path to fakefs data/ directory
     NSString *_dnsHostPath; // Host path to resolv.conf (Library/PsycheChat/dns/resolv.conf)
@@ -1228,7 +1244,14 @@ static void handle_process_exit(struct task *task, int code) {
     // 5. Bind-mount and configure DNS
     [self mountDnsConfig];
 
-    // 6. Set exit hook
+    // 6. A serial, coalescing reaper is the only host waiter for PID 1.
+    hostInit = current;
+    initReaper = dispatch_source_create(DISPATCH_SOURCE_TYPE_DATA_ADD, 0, 0,
+        dispatch_queue_create("com.psyche.ish.init-reaper", DISPATCH_QUEUE_SERIAL));
+    dispatch_source_set_event_handler(initReaper, ^{
+        ISHReapInitChildren(hostInit, childPins);
+    });
+    dispatch_activate(initReaper);
     exit_hook = handle_process_exit;
 
     // 6.1. [T-ish-netlink-stub-app-gate] Enable the AF_NETLINK stub.
@@ -1611,179 +1634,243 @@ static void handle_process_exit(struct task *task, int code) {
     [self configureDns];
 }
 
-- (int)executeCommand:(NSArray<NSString *> *)command {
-    if (command.count == 0) {
-        NSLog(@"ISHKernel: Empty command");
-        return -1;
-    }
-
-    if (!_isBooted) {
-        NSLog(@"ISHKernel: Kernel not booted");
-        return -1;
-    }
-
-    // Spawn shell as a child of init process
-    // This must be done in a background thread
-    NSArray<NSString *> *commandCopy = [command copy];
+- (uint64_t)beginTerminalWithOutput:(void (^)(NSData *, BOOL))output {
+    NSAssert(NSThread.isMainThread, @"Terminal ownership belongs to the main queue");
+    uint64_t generation = ISHTerminalBegin(&terminalOutput);
+    _terminalOutput = [output copy];
+    // Do not wait for a blocked tty_input or tty_set_winsize on the UI thread.
     dispatch_async(_commandQueue, ^{
-        // Serialize launch and PTY replacement. iSH chooses any Node flags
-        // itself. A truncated argument array must never reach do_execve.
-        char argv[16384];
-        size_t pos = 0;
-        for (NSString *arg in commandCopy) {
-            if (!ISHAppendArgument(argv, sizeof(argv), &pos, arg.UTF8String)) {
-                NSLog(@"ISHKernel: Invalid or oversized argv");
-                return;
-            }
+        struct tty *previous;
+        @synchronized(self) {
+            previous = self->_consoleTTY;
+            self->_consoleTTY = NULL;
+            self->_consoleGeneration = 0;
         }
-        const char *exec_path = argv;
-        if (!*exec_path) return;
-        const char *base = strrchr(exec_path, '/');
-        bool is_node = strcmp(base ? base + 1 : exec_path, "node") == 0;
+        ISHReleaseConsoleTTY(previous);
+    });
+    if (_commandCompletionCallback) {
+        [self completeCommandWithOutput:nil error:[NSError errorWithDomain:@"ISHKernel" code:-4
+            userInfo:@{NSLocalizedDescriptionKey: @"Terminal replaced"}]];
+    }
+    return generation;
+}
 
-        // current is thread-local. GCD may reuse this worker for a later launch.
-        struct task *saved_current = current;
-        int err = become_new_init_child();
-        if (err < 0) {
-            current = saved_current;
-            NSLog(@"ISHKernel: become_new_init_child failed: %d", err);
-            return;
+- (BOOL)isCurrentTerminal:(uint64_t)generation {
+    return generation && ISHTerminalCurrent(&terminalOutput, generation);
+}
+
+- (void)deliverTerminalData:(NSData *)data generation:(uint64_t)generation dropped:(BOOL)dropped {
+    if (![self isCurrentTerminal:generation]) return;
+    void (^output)(NSData *, BOOL) = _terminalOutput;
+    [self handleCommandOutputInternal:data];
+    if (![self isCurrentTerminal:generation]) return;
+    if (output) output(data, dropped);
+    if (![self isCurrentTerminal:generation]) return;
+    [[NSNotificationCenter defaultCenter] postNotificationName:ISHTerminalOutputNotification
+        object:nil userInfo:@{@"data": data, @"generation": @(generation), @"dropped": @(dropped)}];
+}
+
+- (int)executeCommand:(NSArray<NSString *> *)command {
+    if (!command.count || !_isBooted) return -1;
+    void (^start)(void) = ^{
+        uint64_t generation = [self beginTerminalWithOutput:^(NSData *data, BOOL dropped) {
+            ISHOutputCallback callback = g_sharedKernel.outputCallback;
+            if (callback) callback(data);
+        }];
+        [self startTerminal:generation command:command fsContext:0 ready:^(int status) {}];
+    };
+    if (NSThread.isMainThread) start();
+    else dispatch_async(dispatch_get_main_queue(), start);
+    return 0;
+}
+
+- (void)startTerminal:(uint64_t)generation command:(NSArray<NSString *> *)command
+            fsContext:(uint64_t)fsContext ready:(void (^)(int))ready {
+    NSArray<NSString *> *commandCopy = [command copy];
+    NSDictionary *customEnv = [self.customEnvironment copy];
+    dispatch_async(_commandQueue, ^{
+        if (![self isCurrentTerminal:generation]) return;
+        int status = [self launchTerminal:generation command:commandCopy fsContext:fsContext environment:customEnv];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if ([self isCurrentTerminal:generation]) ready(status);
+        });
+    });
+}
+
+- (int)launchTerminal:(uint64_t)generation command:(NSArray<NSString *> *)commandCopy
+            fsContext:(uint64_t)fsContext environment:(NSDictionary<NSString *, NSString *> *)customEnv {
+    if (!_isBooted || !commandCopy.count) return -1;
+    // Serialize launch and PTY replacement. iSH chooses any Node flags
+    // itself. A truncated argument array must never reach do_execve.
+    char argv[16384];
+    size_t pos = 0;
+    for (NSString *arg in commandCopy) {
+        if (!ISHAppendArgument(argv, sizeof(argv), &pos, arg.UTF8String)) {
+            NSLog(@"ISHKernel: Invalid or oversized argv");
+            return -1;
         }
+    }
+    const char *exec_path = argv;
+    if (!*exec_path) return -1;
+    const char *base = strrchr(exec_path, '/');
+    bool is_node = strcmp(base ? base + 1 : exec_path, "node") == 0;
 
-        // Create a pseudo-terminal (PTY) for the shell session.
-        // This gives the shell a proper controlling terminal with job control,
-        // unlike a console TTY which is shared with init and can't be acquired
-        // as a controlling terminal by the child process.
-        struct tty *tty = pty_open_fake(&ish_pty_driver);
-        if (IS_ERR(tty)) {
-            ISHRollbackChild(saved_current);
-            NSLog(@"ISHKernel: pty_open_fake failed: %ld", PTR_ERR(tty));
-            return;
-        }
+    // current is thread-local. GCD may reuse this worker for a later launch.
+    struct task *saved_current = current;
+    int err = become_new_init_child();
+    if (err < 0) {
+        current = saved_current;
+        NSLog(@"ISHKernel: become_new_init_child failed: %d", err);
+        return -1;
+    }
 
-        // Set terminal window size
-        struct winsize_ winsize = {.row = 24, .col = 200, .xpixel = 0, .ypixel = 0};
-        tty_set_winsize(tty, winsize);
-        NSLog(@"ISHKernel: PTY created (pts/%d), terminal size %dx%d", tty->num, winsize.col, winsize.row);
+    if (current->group) current->group->fs_context = fsContext;
 
-        // Connect stdio to the PTY slave device
-        NSString *stdioFile = [NSString stringWithFormat:@"/dev/pts/%d", tty->num];
-        err = create_stdio(stdioFile.fileSystemRepresentation, TTY_PSEUDO_SLAVE_MAJOR, tty->num);
-        if (err < 0) {
-            ISHRollbackChild(saved_current);
-            ISHReleaseConsoleTTY(tty);
-            NSLog(@"ISHKernel: create_stdio failed: %d", err);
-            return;
-        }
+    // Create a pseudo-terminal (PTY) for the shell session.
+    // This gives the shell a proper controlling terminal with job control,
+    // unlike a console TTY which is shared with init and can't be acquired
+    // as a controlling terminal by the child process.
+    struct tty *tty = pty_open_fake(&ish_pty_driver);
+    if (IS_ERR(tty)) {
+        ISHRollbackChild(saved_current);
+        NSLog(@"ISHKernel: pty_open_fake failed: %ld", PTR_ERR(tty));
+        return -1;
+    }
 
-        // Build environment variables
-        char envp_buf[8192];
-        size_t envp_pos = 0;
+    // Set terminal window size
+    struct winsize_ winsize = {.row = 24, .col = 200, .xpixel = 0, .ypixel = 0};
+    tty_set_winsize(tty, winsize);
+    NSLog(@"ISHKernel: PTY created (pts/%d), terminal size %dx%d", tty->num, winsize.col, winsize.row);
+
+    // Connect stdio to the PTY slave device
+    NSString *stdioFile = [NSString stringWithFormat:@"/dev/pts/%d", tty->num];
+    err = create_stdio(stdioFile.fileSystemRepresentation, TTY_PSEUDO_SLAVE_MAJOR, tty->num);
+    if (err < 0) {
+        ISHRollbackChild(saved_current);
+        ISHReleaseConsoleTTY(tty);
+        NSLog(@"ISHKernel: create_stdio failed: %d", err);
+        return -1;
+    }
+
+    // Build environment variables
+    char envp_buf[8192];
+    size_t envp_pos = 0;
 
 #define KERNEL_ENVP_APPEND(s) do { \
     const char *_s = (s); \
     size_t _len = strlen(_s) + 1; \
     if (envp_pos + _len < sizeof(envp_buf) - 256) { \
-        memcpy(envp_buf + envp_pos, _s, _len); \
-        envp_pos += _len; \
+    memcpy(envp_buf + envp_pos, _s, _len); \
+    envp_pos += _len; \
     } \
 } while(0)
 
-        KERNEL_ENVP_APPEND("TERM=xterm-256color");
-        KERNEL_ENVP_APPEND("HOME=/root");
-        KERNEL_ENVP_APPEND("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/bin");
-        KERNEL_ENVP_APPEND("LANG=C.UTF-8");
-        KERNEL_ENVP_APPEND("CHARSET=UTF-8");
-        KERNEL_ENVP_APPEND("ENV=/etc/profile");
-        // Mirrors ISHShellExecutor: route browser-open calls to the in-app
-        // preview shim. Needed for interactive terminal sessions too, where
-        // Python's webbrowser module picks $BROWSER before $DISPLAY probing.
-        KERNEL_ENVP_APPEND("BROWSER=/usr/local/bin/psyche-open");
+    KERNEL_ENVP_APPEND("TERM=xterm-256color");
+    KERNEL_ENVP_APPEND("HOME=/root");
+    KERNEL_ENVP_APPEND("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/bin");
+    KERNEL_ENVP_APPEND("LANG=C.UTF-8");
+    KERNEL_ENVP_APPEND("CHARSET=UTF-8");
+    KERNEL_ENVP_APPEND("ENV=/etc/profile");
+    // Mirrors ISHShellExecutor: route browser-open calls to the in-app
+    // preview shim. Needed for interactive terminal sessions too, where
+    // Python's webbrowser module picks $BROWSER before $DISPLAY probing.
+    KERNEL_ENVP_APPEND("BROWSER=/usr/local/bin/psyche-open");
 
-        // Inject device timezone so iSH userspace sees local time.
-        // Use POSIX TZ format with a fixed name to avoid abbreviations like "GMT+8"
-        // which contain +/- and confuse musl's TZ parser.
-        {
-            NSTimeZone *tz = [NSTimeZone systemTimeZone];
-            NSInteger secs = tz.secondsFromGMT;
-            NSInteger hrs  = secs / 3600;
-            NSInteger mins = labs(secs % 3600) / 60;
-            NSString *posixTZ;
-            if (mins != 0) {
-                posixTZ = [NSString stringWithFormat:@"LCL%+ld:%02ld",
-                           (long)-hrs, (long)mins];
-            } else {
-                posixTZ = [NSString stringWithFormat:@"LCL%+ld",
-                           (long)-hrs];
-            }
-            NSString *tzEnv = [NSString stringWithFormat:@"TZ=%@", posixTZ];
-            KERNEL_ENVP_APPEND(tzEnv.UTF8String);
+    // Inject device timezone so iSH userspace sees local time.
+    // Use POSIX TZ format with a fixed name to avoid abbreviations like "GMT+8"
+    // which contain +/- and confuse musl's TZ parser.
+    {
+        NSTimeZone *tz = [NSTimeZone systemTimeZone];
+        NSInteger secs = tz.secondsFromGMT;
+        NSInteger hrs  = secs / 3600;
+        NSInteger mins = labs(secs % 3600) / 60;
+        NSString *posixTZ;
+        if (mins != 0) {
+            posixTZ = [NSString stringWithFormat:@"LCL%+ld:%02ld",
+                       (long)-hrs, (long)mins];
+        } else {
+            posixTZ = [NSString stringWithFormat:@"LCL%+ld",
+                       (long)-hrs];
         }
+        NSString *tzEnv = [NSString stringWithFormat:@"TZ=%@", posixTZ];
+        KERNEL_ENVP_APPEND(tzEnv.UTF8String);
+    }
 
-        // Inject runtime compatibility env vars (matches xX_main_Xx.h / kernel/exec.c)
-        KERNEL_ENVP_APPEND("GODEBUG=asyncpreemptoff=1");
-        KERNEL_ENVP_APPEND("GOMAXPROCS=2");
-        KERNEL_ENVP_APPEND("NO_COLOR=1");
-        KERNEL_ENVP_APPEND("PYTHONMALLOC=malloc");
-        KERNEL_ENVP_APPEND("PYTHONDONTWRITEBYTECODE=1");
+    // Inject runtime compatibility env vars (matches xX_main_Xx.h / kernel/exec.c)
+    KERNEL_ENVP_APPEND("GODEBUG=asyncpreemptoff=1");
+    KERNEL_ENVP_APPEND("GOMAXPROCS=2");
+    KERNEL_ENVP_APPEND("NO_COLOR=1");
+    KERNEL_ENVP_APPEND("PYTHONMALLOC=malloc");
+    KERNEL_ENVP_APPEND("PYTHONDONTWRITEBYTECODE=1");
 
-        // Node-specific: LD_PRELOAD for zero_free.so
-        if (is_node) {
-            KERNEL_ENVP_APPEND("LD_PRELOAD=/lib/zero_free.so");
+    // Node-specific: LD_PRELOAD for zero_free.so
+    if (is_node) {
+        KERNEL_ENVP_APPEND("LD_PRELOAD=/lib/zero_free.so");
+    }
+
+    // Append custom environment variables
+    if (customEnv) {
+        for (NSString *key in customEnv) {
+            NSString *entry = [NSString stringWithFormat:@"%@=%@", key, customEnv[key]];
+            KERNEL_ENVP_APPEND(entry.UTF8String);
         }
-
-        // Append custom environment variables
-        NSDictionary<NSString *, NSString *> *customEnv = self->_customEnvironment;
-        if (customEnv) {
-            for (NSString *key in customEnv) {
-                NSString *entry = [NSString stringWithFormat:@"%@=%@", key, customEnv[key]];
-                KERNEL_ENVP_APPEND(entry.UTF8String);
-            }
-        }
-        envp_buf[envp_pos] = '\0'; // double-NUL terminate
+    }
+    envp_buf[envp_pos] = '\0'; // double-NUL terminate
 
 #undef KERNEL_ENVP_APPEND
 
-        const char *envp = envp_buf;
+    const char *envp = envp_buf;
 
-        // Execute command
-        err = do_execve(exec_path, commandCopy.count, argv, envp);
-        if (err < 0) {
-            ISHRollbackChild(saved_current);
-            ISHReleaseConsoleTTY(tty);
-            NSLog(@"ISHKernel: do_execve failed: %d", err);
-            return;
-        }
+    // Execute command
+    err = do_execve(exec_path, commandCopy.count, argv, envp);
+    if (err < 0) {
+        ISHRollbackChild(saved_current);
+        ISHReleaseConsoleTTY(tty);
+        NSLog(@"ISHKernel: do_execve failed: %d", err);
+        return -1;
+    }
 
-        NSLog(@"ISHKernel: Starting shell process (PID %d)", current->pid);
+    NSLog(@"ISHKernel: Starting shell process (PID %d)", current->pid);
 
-        err = task_start(current);
-        if (err < 0) {
-            ISHRollbackChild(saved_current);
-            ISHReleaseConsoleTTY(tty);
-            NSLog(@"ISHKernel: task_start failed: %d", err);
-            return;
-        }
-        current = saved_current;
+    // Bind before task_start: the guest can write before it returns.
+    if (!ISHTerminalBind(&terminalOutput, generation, tty)) {
+        ISHRollbackChild(saved_current);
+        ISHReleaseConsoleTTY(tty);
+        return -1;
+    }
+    err = task_start(current);
+    if (err < 0) {
+        ISHTerminalBind(&terminalOutput, generation, NULL);
+        ISHRollbackChild(saved_current);
+        ISHReleaseConsoleTTY(tty);
+        NSLog(@"ISHKernel: task_start failed: %d", err);
+        return -1;
+    }
+    current = saved_current;
 
-        // Only publish a live PTY. A concurrent input/resize must finish
-        // before we drop the host's reference to the previous terminal.
-        struct tty *previous;
-        @synchronized(self) {
-            previous = self->_consoleTTY;
-            self->_consoleTTY = tty;
-        }
-        ISHReleaseConsoleTTY(previous);
-    });
-
-    NSLog(@"ISHKernel: Shell launch initiated: %@", command[0]);
+    @synchronized(self) {
+        self->_consoleTTY = tty;
+        self->_consoleGeneration = generation;
+    }
     return 0;
 }
 
 - (void)sendInput:(NSData *)data {
+    [self sendInput:data generation:[self terminalGeneration]];
+}
+
+- (uint64_t)terminalGeneration {
+    pthread_mutex_lock(&terminalOutput.lock);
+    uint64_t generation = terminalOutput.generation;
+    pthread_mutex_unlock(&terminalOutput.lock);
+    return generation;
+}
+
+- (void)sendInput:(NSData *)data generation:(uint64_t)generation {
     if (data.length == 0) return;
     @synchronized(self) {
-        if (_consoleTTY) tty_input(_consoleTTY, data.bytes, data.length, false);
+        if (_consoleTTY && generation == _consoleGeneration && [self isCurrentTerminal:generation])
+            tty_input(_consoleTTY, data.bytes, data.length, false);
     }
 }
 
@@ -1794,8 +1881,12 @@ static void handle_process_exit(struct task *task, int code) {
 }
 
 - (void)setTerminalSize:(int)columns rows:(int)rows {
+    [self setTerminalSize:columns rows:rows generation:[self terminalGeneration]];
+}
+
+- (void)setTerminalSize:(int)columns rows:(int)rows generation:(uint64_t)generation {
     @synchronized(self) {
-        if (!_consoleTTY) return;
+        if (!_consoleTTY || generation != _consoleGeneration || ![self isCurrentTerminal:generation]) return;
         struct winsize_ winsize = {.row = rows, .col = columns};
         tty_set_winsize(_consoleTTY, winsize);
     }
@@ -1842,9 +1933,15 @@ static void handle_process_exit(struct task *task, int code) {
         return;
     }
 
+    uint64_t generation = [self terminalGeneration];
     // Serialize the busy check, callback and timer with output delivery.
     // The actual write can block on tty->lock and stays on the command queue.
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (![self isCurrentTerminal:generation]) {
+            completion(nil, [NSError errorWithDomain:@"ISHKernel" code:-4
+                userInfo:@{NSLocalizedDescriptionKey: @"Terminal replaced"}]);
+            return;
+        }
         if (self->_commandCompletionCallback) {
             completion(nil, [NSError errorWithDomain:@"ISHKernel"
                                                  code:-2
@@ -1864,7 +1961,8 @@ static void handle_process_exit(struct task *task, int code) {
             }];
         }
         dispatch_async(self->_commandQueue, ^{
-            [self sendInputString:[commandString stringByAppendingString:@"\n"]];
+            NSData *input = [[commandString stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+            [self sendInput:input generation:generation];
         });
     });
 }

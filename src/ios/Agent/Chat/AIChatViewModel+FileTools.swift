@@ -8,11 +8,24 @@ private let logger = AppLogger(category: "AIChatVM")
 actor ISHShellFiles {
     static let shared = ISHShellFiles()
 
-    func snapshot() -> ISHShellFileSnapshot? {
+    func snapshot(sessionId: String? = nil) -> ISHShellFileSnapshot? {
         let prefix = AIChatViewModel.psycheLinuxBaseDir
         let base = RootfsManager.shared.dataPath.appendingPathComponent(String(prefix.dropFirst()), isDirectory: true)
         do {
-            return try ISHShellFileSnapshot(at: base, linuxPrefix: prefix)
+            let router = PsycheFsRouter.shared
+            if let sessionId {
+                var roots = router.snapshotRoots(for: sessionId)
+                // These fall through to static mounts unless overridden by
+                // the binding. A private Bot must never scan a global bucket.
+                if roots[AIChatViewModel.psycheMemoryLinuxDir] == nil {
+                    roots[AIChatViewModel.psycheMemoryLinuxDir] = AIChatViewModel.psycheMemoryPersistentDir
+                }
+                if roots[AIChatViewModel.psycheSharedLinuxDir] == nil {
+                    roots[AIChatViewModel.psycheSharedLinuxDir] = AIChatViewModel.psycheSharedPersistentDir
+                }
+                return try ISHShellFileSnapshot(roots: roots)
+            }
+            return try ISHShellFileSnapshot(at: base, linuxPrefix: prefix, excluding: router.snapshotPrefixes)
         } catch {
             if !Task.isCancelled { logger.warning("[ShellFiles] Snapshot failed: \(error)") }
             return nil
@@ -30,7 +43,9 @@ actor ISHShellFiles {
                 batch.add(path, isDirectory: false, includingParents: true)
                 if let link = AIChatViewModel.linuxPathToPsycheURL(path) { links.append(link) }
             }
-            RootfsManager.shared.registerFakefsBatch(batch)
+            guard RootfsManager.shared.registerFakefsBatch(batch) else {
+                return "\n\n[psyche] Files changed, but iSH metadata registration failed."
+            }
             guard !links.isEmpty else { return "" }
             return "\n\n[psyche] New/modified files:\n  " + links.joined(separator: "\n  ")
         } catch {
@@ -422,7 +437,9 @@ extension AIChatViewModel {
             let beforeSnap = await ISHExecutionCoordinator.shared.debugMountSnapshot()
             print("[FileWrite] ensureMounted BEFORE sid=\(sid) mountedSid=\(beforeSnap.sessionId ?? "<nil>") mountedPaths.count=\(beforeSnap.paths.count) keys=\(Array(beforeSnap.paths.keys))")
             #endif
-            await ISHExecutionCoordinator.shared.ensureMounted(for: sid)
+            guard await ISHExecutionCoordinator.shared.ensureMounted(for: sid) else {
+                return FileToolResult(output: "Error: iSH filesystem mount incomplete. Nothing was written.", success: false)
+            }
             #if DEBUG
             let afterSnap = await ISHExecutionCoordinator.shared.debugMountSnapshot()
             print("[FileWrite] ensureMounted AFTER sid=\(sid) mountedSid=\(afterSnap.sessionId ?? "<nil>") mountedPaths.count=\(afterSnap.paths.count) keys=\(Array(afterSnap.paths.keys))")
@@ -557,7 +574,9 @@ extension AIChatViewModel {
         }
 
         // Start at the file, so the immediate parent is included too.
-        RootfsManager.shared.ensureFakefsMetadata(for: path, isDirectory: false, includingParents: createDirs)
+        guard RootfsManager.shared.ensureFakefsMetadata(for: path, isDirectory: false, includingParents: createDirs) else {
+            return FileToolResult(output: "Error: host file \(path) was modified, but iSH metadata registration failed. Check the file before retrying.", success: false)
+        }
 
         let bytesWritten = contentData.count
         let action = appendMode ? "Appended" : "Wrote"
@@ -643,7 +662,9 @@ extension AIChatViewModel {
             return FileToolResult(output: "Error editing \(path)", success: false)
         }
 
-        RootfsManager.shared.ensureFakefsMetadata(for: path, isDirectory: false, includingParents: false)
+        guard RootfsManager.shared.ensureFakefsMetadata(for: path, isDirectory: false, includingParents: false) else {
+            return FileToolResult(output: "Error: host file \(path) was modified, but iSH metadata registration failed. Check the file before retrying.", success: false)
+        }
 
         let replacements = replacementCount == 1 ? "1 replacement" : "\(replacementCount) replacements"
         var result = "Edited \(path) (\(replacements), \(bytes) bytes)"

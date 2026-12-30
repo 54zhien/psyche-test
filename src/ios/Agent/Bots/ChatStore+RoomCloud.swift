@@ -113,6 +113,8 @@ extension ChatStore {
             }
             var updated = incoming.room
             let local = getRoom(id)
+            // A failed second read must not erase local-only room settings.
+            guard prior == nil || local != nil else { return false }
             updated.activities = local?.activities ?? []
             updated.workingDirectory = local?.workingDirectory
             updated.folder = local?.folder

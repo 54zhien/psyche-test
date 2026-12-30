@@ -38,17 +38,17 @@ let fake = (try? String(contentsOf: iosRoot.appendingPathComponent("../../deps/i
 
 print("▶️  1. Stop abandons a command that does not exit")
 check("stop and timeout share the registration that every exit claims",
-      coord.contains("launch.arm(pid: pid, timeout: effectiveTimeout, abandon: abandon)")
-      && coord.components(separatedBy: "guard launch.claim() else { return }").count - 1 == 4
-      && lifecycle.contains("guard !finished, timer == nil, pid > 0")
+      coord.contains("launch.arm(timeout: effectiveTimeout, abandon: abandon, stop:")
+      && coord.contains("switch launch.publish(pid: pid)")
+      && lifecycle.contains("guard !finished, timer == nil, pid >= 0")
       && lifecycle.contains("registry.active.removeValue(forKey: ObjectIdentifier(self))")
       && lifecycle.contains("source?.cancel()"))
 check("abandon resumes exactly once, with the partial output and why it stopped",
-      coord.contains("func abandon() {\n                guard launch.claim() else { return }")
+      coord.contains("func abandon() {\n                guard launch.claim(cancelled: true) else { return }")
       && coord.contains("[Stopped by user. The command did not exit within")
       && coord.contains("let output = outputEndingWith(notice, emptyNotice: notice)"))
 check("abandon releases the reader context instead of leaking it",
-      coord.contains("ISHShellExecutor.killProcessGroup(pid)\n                    ISHShellExecutor.finalizeTimedOutPid(pid)"))
+      coord.contains("ISHShellExecutor.stopProcess(process, finalize: true)"))
 check("Stop arms the abandon after the grace period, off killQueue, scoped like the kill",
       coord.contains("static let stopAbandonGrace: TimeInterval = 3")
       && coord.contains("let pending = commands.targets(sessionId: sessionId, ownerId: ownerId)")
@@ -63,10 +63,10 @@ check("timeout is scheduled off killQueue",
       && !coord.contains("Self.killQueue.asyncAfter"))
 let timeoutBody = coord.components(separatedBy: "// Timeout safety net").last ?? ""
 if let resume = timeoutBody.range(of: "continuation.resume(returning: ISHCommandResult(output: timedOutput, exitCode: -1))"),
-   let kill = timeoutBody.range(of: "ISHShellExecutor.killProcessGroup(pid)") {
+   let kill = timeoutBody.range(of: "ISHShellExecutor.stopProcess(process, finalize: true)") {
     check("timeout hands back its result BEFORE the (possibly blocking) kill", resume.lowerBound < kill.lowerBound)
     check("…and the kill + finalize run on killQueue afterwards",
-          flat(timeoutBody).contains("Self.killQueue.async { // [T-ish-thread-leak]"))
+          flat(timeoutBody).contains("Self.killQueue.async { ISHShellExecutor.stopProcess(process, finalize: true)"))
 } else {
     check("timeout body found", false)
 }

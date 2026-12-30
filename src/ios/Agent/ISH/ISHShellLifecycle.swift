@@ -11,6 +11,7 @@ final class ISHShellRegistry: @unchecked Sendable {
         let command: Command
         let pid: Int32
 
+        func stop() { command.requestStop() }
         func abandon() { command.abandonIfRunning() }
     }
 
@@ -20,6 +21,9 @@ final class ISHShellRegistry: @unchecked Sendable {
         private let registry: ISHShellRegistry
         // All mutable fields are protected by registry.lock.
         private var finished = false
+        private var stopRequested = false
+        private var publishedPid: Int32 = 0
+        private var onStop: (() -> Void)?
         private var timer: DispatchSourceTimer?
         private var onAbandon: (() -> Void)?
 
@@ -41,33 +45,75 @@ final class ISHShellRegistry: @unchecked Sendable {
             return timer != nil
         }
 
-        /// Immediate exit can win before executeExecutable returns the pid.
-        /// Publish either all of the stop/timeout state or none of it.
-        func arm(pid: Int32, timeout: TimeInterval, abandon: @escaping () -> Void,
-                 onTimeout: @escaping () -> Void) -> Bool {
+        var pid: Int32 {
             registry.lock.lock()
             defer { registry.lock.unlock() }
-            guard !finished, timer == nil, pid > 0 else { return false }
+            return publishedPid
+        }
+
+        /// PID zero is a real Stop target while mounting or inside fork/exec.
+        /// A UI reservation can already have been stopped before arm runs.
+        @discardableResult
+        func arm(pid: Int32 = 0, timeout: TimeInterval, abandon: @escaping () -> Void,
+                 stop: @escaping () -> Void = {}, onTimeout: @escaping () -> Void) -> Bool {
+            registry.lock.lock()
+            guard !finished, timer == nil, pid >= 0 else {
+                registry.lock.unlock()
+                return false
+            }
             let source = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
             source.setEventHandler(handler: onTimeout)
             source.schedule(deadline: .now() + timeout)
             timer = source
+            publishedPid = pid
+            onStop = stop
             onAbandon = abandon
             registry.active[ObjectIdentifier(self)] = Target(command: self, pid: pid)
+            let cancelled = stopRequested
             source.activate()
-            return true
+            registry.lock.unlock()
+            if cancelled { abandon() }
+            return !cancelled
+        }
+
+        enum Publication { case running, cancelled, finished }
+
+        /// A timed-out launch still owns its eventual guest. A normal early
+        /// exit, in contrast, needs no signal and must never revive UI state.
+        func publish(pid: Int32) -> Publication {
+            registry.lock.lock()
+            defer { registry.lock.unlock() }
+            if stopRequested { return .cancelled }
+            guard !finished, timer != nil, pid > 0, publishedPid == 0 else { return .finished }
+            publishedPid = pid
+            if registry.active[ObjectIdentifier(self)] != nil {
+                registry.active[ObjectIdentifier(self)] = Target(command: self, pid: pid)
+            }
+            return .running
+        }
+
+        fileprivate func requestStop() {
+            registry.lock.lock()
+            guard !finished else { registry.lock.unlock(); return }
+            stopRequested = true
+            let handler = publishedPid > 0 ? onStop : onAbandon
+            registry.lock.unlock()
+            handler?()
         }
 
         /// Exactly one of normal exit, launch failure, timeout and Stop may
         /// resume the continuation. Release captures outside the critical
         /// section, without retaining the transcript until the old deadline.
-        func claim() -> Bool {
+        func claim(cancelled: Bool = false) -> Bool {
             registry.lock.lock()
             guard !finished else {
                 registry.lock.unlock()
                 return false
             }
             finished = true
+            stopRequested = stopRequested || cancelled
+            let stop = onStop
+            onStop = nil
             let source = timer
             let handler = onAbandon
             timer = nil
@@ -75,7 +121,7 @@ final class ISHShellRegistry: @unchecked Sendable {
             registry.active.removeValue(forKey: ObjectIdentifier(self))
             registry.lock.unlock()
             source?.cancel()
-            withExtendedLifetime(handler) {}
+            withExtendedLifetime((handler, stop)) {}
             return true
         }
 
@@ -89,6 +135,15 @@ final class ISHShellRegistry: @unchecked Sendable {
 
     func command(sessionId: String, ownerId: String?) -> Command {
         Command(registry: self, sessionId: sessionId, ownerId: ownerId)
+    }
+
+    /// Register on the caller before it suspends to enter the coordinator.
+    func reserve(sessionId: String, ownerId: String?) -> Command {
+        let command = command(sessionId: sessionId, ownerId: ownerId)
+        lock.lock()
+        active[ObjectIdentifier(command)] = Target(command: command, pid: 0)
+        lock.unlock()
+        return command
     }
 
     func targets(sessionId: String?, ownerId: String?) -> [Target] {
@@ -122,6 +177,7 @@ struct ISHShellActivity {
     }
     private var entries: [UUID: Entry] = [:]
 
+    var hasPendingLaunch: Bool { entries.values.contains { $0.pid == nil } }
     var pids: Set<Int32> { Set(entries.values.compactMap(\.pid)) }
     var startTime: Date? { entries.values.compactMap(\.started).min() }
 

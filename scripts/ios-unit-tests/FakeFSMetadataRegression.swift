@@ -118,10 +118,21 @@ enum FakeFSMetadataRegression {
         failed.add("/new/fail", isDirectory: false, includingParents: true)
         precondition((try? meta.register(failed)) == nil)
         precondition(scalar("SELECT count(*) FROM stats") == 5 && scalar("SELECT count(*) FROM paths") == 5)
+        do {
+            try meta.registerCopiedFiles { batch in
+                batch.add("/new/fail", isDirectory: false, includingParents: true)
+            }
+            fatalError("ZIP metadata rejection was swallowed")
+        } catch FakeFSMetadata.Failure.sqlite {}
         execute("DROP TRIGGER fail_insert; BEGIN IMMEDIATE")
         precondition((try? meta.register(failed)) == nil)
         execute("ROLLBACK")
-        let retry = try meta.register(failed)
+        // A short writer burst beyond the old 50 ms deadline must recover.
+        execute("BEGIN IMMEDIATE")
+        let retryTask = Task.detached { [failed] in try meta.register(failed) }
+        try await Task.sleep(nanoseconds: 120_000_000)
+        execute("ROLLBACK")
+        let retry = try await retryTask.value
         precondition(retry.inserted == 2)
         print("PASS rejected path, writer contention, transaction rollback and retry")
 
@@ -158,6 +169,16 @@ enum FakeFSMetadataRegression {
         precondition(scalar("SELECT count(*) FROM stats WHERE inode=31000 AND length(stat)=16") == 1)
         precondition(scalar("SELECT count(*) FROM pragma_foreign_key_check") == 0)
         print("PASS surviving legacy inode repaired and byte-distinct parent paths retained")
+
+        do {
+            try meta.registerCopiedFiles { batch in
+                batch.add("/partial", isDirectory: false)
+                throw CocoaError(.fileWriteUnknown)
+            }
+            fatalError("copy failure was swallowed")
+        } catch is CocoaError {}
+        precondition(scalar("SELECT count(*) FROM paths WHERE path=CAST('/partial' AS BLOB)") == 1)
+        print("PASS partial copy registration and ZIP metadata rejection")
 
         let tree = root.appendingPathComponent("tree")
         let sub = tree.appendingPathComponent("sub")
@@ -197,6 +218,30 @@ enum FakeFSMetadataRegression {
         try fm.removeItem(at: regular)
         let remaining = try after.changedPaths()
         precondition(remaining == ["/var/psyche/workspace/a.txt"])
+        let privateRoot = root.appendingPathComponent("bots/private/private_shared")
+        let attachments = root.appendingPathComponent("sessions/A/attachments")
+        let shadow = root.appendingPathComponent("guest/workspace")
+        try fm.createDirectory(at: shadow, withIntermediateDirectories: true)
+        let generic = try ISHShellFileSnapshot(at: root.appendingPathComponent("guest"),
+                                              linuxPrefix: "/var/psyche", excluding: ["/var/psyche/workspace"])
+        let routed = try ISHShellFileSnapshot(roots: [
+            "/var/psyche/workspace": workspace, "/var/psyche/shared": privateRoot,
+            "/var/psyche/attachments": attachments,
+        ])
+        try fm.createDirectory(at: privateRoot, withIntermediateDirectories: true)
+        try fm.createDirectory(at: attachments, withIntermediateDirectories: true)
+        try Data().write(to: privateRoot.appendingPathComponent("private.txt"))
+        try Data().write(to: attachments.appendingPathComponent("a.txt"))
+        try Data().write(to: shadow.appendingPathComponent("stale.txt"))
+        let oldDate = try other.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate!
+        try Data([4]).write(to: other, options: .atomic)
+        try fm.setAttributes([.modificationDate: oldDate], ofItemAtPath: other.path)
+        let genericChanges = try generic.changedPaths()
+        let routedChanges = try routed.changedPaths()
+        precondition(genericChanges.isEmpty)
+        precondition(routedChanges == ["/var/psyche/attachments/a.txt", "/var/psyche/shared/private.txt", "/var/psyche/workspace/a.txt"])
+        print("PASS routed snapshot roots, shadow exclusion and atomic replacement")
+
         let task = Task {
             withUnsafeCurrentTask { $0?.cancel() }
             return try after.changedPaths()

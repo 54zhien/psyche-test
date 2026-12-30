@@ -158,7 +158,7 @@ extension ChatStore {
     }
 
     func checkedRoomArchive(roomId: String) throws -> (room: BotRoom, messages: [BotRoomMessage])? {
-        guard var room = getRoom(roomId) else { return nil }
+        guard var room = try checkedRoomWithMembers(roomId) else { return nil }
         guard let messages = readRoomMessages(roomId: roomId) else {
             throw RoomSyncDocument.Conflict.inconsistentHistory
         }
@@ -183,7 +183,10 @@ extension ChatStore {
               Set(room.memberBotIds).count == room.memberBotIds.count else { return false }
         var failure: Error?
         let restored = roomTransaction {
-            if let existing = getRoom(room.id) {
+            let existing: BotRoom?
+            do { existing = try checkedRoomWithMembers(room.id) }
+            catch { failure = error; return false }
+            if let existing {
                 guard !createOnly, Set(existing.memberBotIds) == Set(room.memberBotIds) else { return false }
             } else {
                 var restored = room

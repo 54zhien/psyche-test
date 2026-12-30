@@ -44,6 +44,21 @@ final class ISHShellOutputDecodingTests: XCTestCase {
         XCTAssertEqual(pending as String, "partial")
     }
 
+    func testFloodWithoutNewlinesKeepsOneMarkerAndAValidHeadAndTail() {
+        let pending = NSMutableString(string: "START")
+        let chunk = String(repeating: "🐰x", count: 16_384)
+        for _ in 0..<128 {
+            XCTAssertNil(ISHShellExecutor.appendShellOutput(chunk, pending: pending, lines: nil))
+            XCTAssertLessThanOrEqual(pending.length, 512 << 10)
+        }
+        let complete = ISHShellExecutor.appendShellOutput("END\n", pending: pending, lines: nil) ?? ""
+        XCTAssertTrue(complete.hasPrefix("START"))
+        XCTAssertTrue(complete.hasSuffix("END\n"))
+        XCTAssertEqual(complete.components(separatedBy: "[OUTPUT TRUNCATED]").count, 2)
+        XCTAssertFalse(complete.contains("\u{fffd}"))
+        XCTAssertEqual(pending.length, 0)
+    }
+
     // MARK: - Helpers
 
     private func utf8(_ s: String) -> [UInt8] { Array(s.utf8) }

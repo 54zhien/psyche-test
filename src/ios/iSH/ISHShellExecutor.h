@@ -23,10 +23,10 @@ typedef NS_ENUM(NSInteger, ISHShellExecutorError) {
 /// Error code if execution failed
 @property (nonatomic, readonly) ISHShellExecutorError error;
 
-/// Complete stdout output (all lines joined)
+/// Bounded stdout, including a truncation notice when the middle was dropped.
 @property (nonatomic, readonly, copy) NSString *output;
 
-/// Complete stderr output (all lines joined)
+/// Bounded stderr, using the same window as stdout.
 @property (nonatomic, readonly, copy) NSString *errorOutput;
 
 /// Execution duration in seconds
@@ -43,7 +43,25 @@ typedef void (^ISHShellLineCallback)(NSString *line, BOOL isStdErr);
 /// @param result Execution result containing exit code and outputs
 typedef void (^ISHShellCompletionCallback)(ISHShellExecutionResult *result);
 
+/// Single-launch identity. Retaining it reserves the guest PID through
+/// deferred signals even when its leader has already become a zombie.
+NS_SWIFT_SENDABLE @interface ISHShellProcess : NSObject
+@end
+
 @interface ISHShellExecutor : NSObject
+
++ (int)executeExecutable:(NSString *)executable
+               arguments:(nullable NSArray<NSString *> *)arguments
+             environment:(nullable NSDictionary<NSString *, NSString *> *)environment
+               stdinData:(nullable NSData *)stdinData
+               fsContext:(uint64_t)fsContext
+                 process:(ISHShellProcess *)process
+            lineCallback:(nullable ISHShellLineCallback)lineCallback
+              completion:(nullable ISHShellCompletionCallback)completion;
+
+/// Pass the launch identity across asynchronous Stop and timeout boundaries.
++ (void)stopProcess:(ISHShellProcess *)process finalize:(BOOL)finalize
+    NS_SWIFT_NAME(stopProcess(_:finalize:));
 
 /// Execute a shell command with line-by-line output callback
 /// @param command Shell command to execute (will be passed to /bin/sh -c)

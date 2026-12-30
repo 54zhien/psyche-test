@@ -41,8 +41,14 @@ func between(_ s: String, _ a: String, _ b: String) -> String? {
 }
 
 let executor = file("src/ios/iSH/ISHShellExecutor.m")
-let exitC = file("deps/ish/kernel/exit.c")
-let signalC = file("deps/ish/kernel/signal.c")
+func kernelSource(_ name: String) -> String {
+    if let path = ProcessInfo.processInfo.environment["ISH_SOURCE_ROOT"] {
+        return try! String(contentsOfFile: path + "/kernel/" + name, encoding: .utf8)
+    }
+    return file("deps/ish/kernel/" + name)
+}
+let exitC = kernelSource("exit.c")
+let signalC = kernelSource("signal.c")
 let ishCommand = file("src/ios/Agent/Chat/AIChatViewModel+ISHCommand.swift")
 
 // MARK: - A. The shipping decoder, compiled
@@ -113,7 +119,8 @@ if let decoder {
             p.waitUntilExit()
             return (p.terminationStatus, String(decoding: data, as: UTF8.self))
         }
-        let (cc, ccOut) = run("/usr/bin/xcrun", ["clang", "-Wall", "-Werror", src.path, "-o", bin.path])
+        let compiler = FileManager.default.isExecutableFile(atPath: "/usr/bin/xcrun") ? "/usr/bin/xcrun" : "/usr/bin/env"
+        let (cc, ccOut) = run(compiler, ["clang", "-Wall", "-Werror", src.path, "-o", bin.path])
         check("decoder compiles cleanly (-Wall -Werror)", cc == 0)
         if cc != 0 { print(ccOut) }
         let (rc, out) = run(bin.path, [])

@@ -282,21 +282,24 @@ class RootfsManager {
 
     /// Overlay default configuration files from the bundle onto the rootfs.
     /// Runs on every boot so app updates with new defaults take effect.
-    func applyDefaultMountOverlay() {
+    @discardableResult
+    func applyDefaultMountOverlay() -> Bool {
         let totalStart = CFAbsoluteTimeGetCurrent()
         logger.info("[DefaultMount] applyDefaultMountOverlay() called")
 
         guard let overlayURL = Bundle.main.url(forResource: "default_mount", withExtension: nil) else {
             logger.info("[DefaultMount] No default_mount found in bundle")
-            return
+            return true
         }
 
         let fm = FileManager.default
         guard let enumerator = fm.enumerator(at: overlayURL, includingPropertiesForKeys: [.isRegularFileKey]) else {
-            return
+            logger.error("[DefaultMount] Overlay enumeration failed")
+            return false
         }
 
         var fileCount = 0
+        var copyFailed = false
         var copyTotalMs: Double = 0
         var metadata = FakeFSMetadata.Batch()
         while let fileURL = enumerator.nextObject() as? URL {
@@ -347,6 +350,7 @@ class RootfsManager {
 
                 metadata.add(relativePath, isDirectory: false, mode: fakefsMode, includingParents: true)
             } catch {
+                copyFailed = true
                 logger.error("[DefaultMount] ERROR \(relativePath): \(error)")
             }
         }
@@ -357,7 +361,10 @@ class RootfsManager {
             metadata.add(dir, isDirectory: true, mode: 0o040555, includingParents: true)
         }
         let metaStart = CFAbsoluteTimeGetCurrent()
-        registerFakefsBatch(metadata, updatingModes: true)
+        guard registerFakefsBatch(metadata, updatingModes: true), !copyFailed else {
+            logger.error("[DefaultMount] Incomplete overlay, retry on next application")
+            return false
+        }
         let metaDbTotalMs = (CFAbsoluteTimeGetCurrent() - metaStart) * 1000
 
         // Remove PEP 668 EXTERNALLY-MANAGED marker so pip install works without
@@ -370,6 +377,7 @@ class RootfsManager {
         let avgCopyMs = fileCount > 0 ? copyTotalMs / Double(fileCount) : 0
         let avgMetaMs = fileCount > 0 ? metaDbTotalMs / Double(fileCount) : 0
         logger.info("[DefaultMount] Done. \(fileCount) file(s) overlaid in \(String(format: "%.1f", totalMs))ms — copy: \(String(format: "%.1f", copyTotalMs))ms (avg \(String(format: "%.2f", avgCopyMs))ms/file), metaDB: \(String(format: "%.1f", metaDbTotalMs))ms (avg \(String(format: "%.2f", avgMetaMs))ms/file), marker: \(String(format: "%.1f", markerMs))ms")
+        return true
     }
 
     /// [T-aojit-restore] Copy the regular files of a bundle directory into the
@@ -388,7 +396,9 @@ class RootfsManager {
             try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
             if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
             try fm.copyItem(at: src, to: dest)
-            ensureFakefsMetadata(for: relativePath, isDirectory: false, mode: 0o100644)
+            var batch = FakeFSMetadata.Batch()
+            batch.add(relativePath, isDirectory: false, mode: 0o100644, includingParents: true)
+            try fakeFSMetadata.register(batch, updatingModes: true)
         }
     }
 

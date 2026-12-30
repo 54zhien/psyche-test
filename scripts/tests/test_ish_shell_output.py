@@ -19,6 +19,41 @@ class ShellOutputTests(unittest.TestCase):
                             "-o", binary], check=True, timeout=60)
             subprocess.run([binary], check=True, timeout=45)
 
+    def test_shell_snapshots_resolve_the_calling_workspace(self):
+        router = src("Agent/ISH/PsycheFsRouter.swift")
+        fixture = src("Agent/Chat/PsycheURLScope.swift") + adapters()
+        fixture += """
+enum ISHKernel {
+    static let shared = ISHKernelProxy()
+    struct ISHKernelProxy {
+        func installPathTranslateHandler(_ handler: @escaping (String, UInt64) -> String?) {}
+        func installPathReverseHandler(_ handler: @escaping (String) -> String?) {}
+    }
+}
+""" + router + """
+let router = PsycheFsRouter.shared
+let session = router.snapshotRoots(for: "chatA")
+precondition(session.count == 4)
+precondition(session["/var/psyche/workspace"]!.path.hasSuffix("/chatA/workspace"))
+router.registerBotBinding(sessionId: "chatA", botId: "private1", isPrivate: true)
+let roots = router.snapshotRoots(for: "chatA")
+precondition(roots.count == 6)
+for (guest, host) in roots {
+    precondition(router.hostURL(forGuest: guest, sid: "chatA")?.path == host.path)
+}
+precondition(roots["/var/psyche/shared"]!.path.hasSuffix("/private1/private_shared"))
+precondition(roots["/var/psyche/attachments"]!.path.hasSuffix("/chatA/attachments"))
+precondition(router.snapshotRoots(for: "chatB")["/var/psyche/workspace"]!.path.hasSuffix("/chatB/workspace"))
+router.registerBotBinding(sessionId: "chatA", botId: "public1", isPrivate: false)
+precondition(router.snapshotRoots(for: "chatA")["/var/psyche/shared"] == nil)
+precondition(roots["/var/psyche/workspace"]!.path.hasSuffix("/private1/workspace"))
+"""
+        subprocess.run(["swift", "-"], input=fixture, text=True, check=True, timeout=60)
+
+    def test_prelaunch_registry_and_late_pid(self):
+        subprocess.run(["swift", ROOT / "src/ios/PsycheTests/Standalone/ShellStopOwnerTests.swift"],
+                       check=True, timeout=60)
+
     def test_folding_and_truncation(self):
         checks = r'''
 func check(_ raw: String, _ expected: String, exitCode: Int = 0, line: Int = #line) {

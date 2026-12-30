@@ -16,10 +16,13 @@ static uint8_t expected[ISHTerminalOutputCapacity];
 static uint8_t input[ISHTerminalOutputCapacity + 721];
 static uint8_t chunk[ISHTerminalDeliverySize];
 static size_t count;
+static uint64_t generation;
+static bool dropped, expectDrop;
 static unsigned wakes;
 
 static void append(size_t len) {
-    bool wake = ISHTerminalAppend(&output, input, len);
+    expectDrop |= len > sizeof(expected) - count;
+    bool wake = ISHTerminalAppend(&output, &output, input, len);
     assert(wake == (len != 0 && count == 0));
     if (wake) wakes++;
     if (len >= sizeof(expected)) {
@@ -37,7 +40,9 @@ static void append(size_t len) {
 
 static void drain(size_t limit) {
     bool more = false;
-    size_t n = ISHTerminalTake(&output, chunk, limit, &more);
+    size_t n = ISHTerminalTake(&output, chunk, limit, &more, &generation, &dropped);
+    assert(dropped == expectDrop);
+    expectDrop = false;
     assert(n == (count < limit ? count : limit));
     assert(memcmp(chunk, expected, n) == 0);
     count -= n;
@@ -51,7 +56,7 @@ static void *writer(void *context) {
     memset(record, byte, sizeof(record));
     size_t notified = 0;
     for (int i = 0; i < 30000; i++)
-        notified += ISHTerminalAppend(&output, record, sizeof(record));
+        notified += ISHTerminalAppend(&output, &output, record, sizeof(record));
     return (void *)(uintptr_t)notified;
 }
 
@@ -77,7 +82,7 @@ static void *stream_writer(void *context) {
     uint32_t id = (uint32_t)(uintptr_t)context;
     for (uint32_t n = 0; n < BatchCount * BatchSize; n++) {
         Record record = { id, n };
-        if (ISHTerminalAppend(&output, &record, sizeof(record))) enqueue();
+        if (ISHTerminalAppend(&output, &output, &record, sizeof(record))) enqueue();
         // Bound progress per writer so that every run overlaps reads and
         // writes, even on hosts that schedule one producer for a long time.
         if ((n + 1) % BatchSize == 0) {
@@ -105,7 +110,7 @@ static void live_handoff(void) {
 
         Record records[37];
         bool more = false;
-        size_t len = ISHTerminalTake(&output, (uint8_t *)records, sizeof(records), &more);
+        size_t len = ISHTerminalTake(&output, (uint8_t *)records, sizeof(records), &more, &generation, &dropped);
         assert(len && len % sizeof(Record) == 0 && len / sizeof(Record) <= remaining);
         if (more) enqueue();
         remaining -= len / sizeof(Record);
@@ -129,6 +134,16 @@ static void live_handoff(void) {
 int main(void) {
     for (size_t i = 0; i < sizeof(input); i++)
         input[i] = (uint8_t)((i * 197 + i / 101) % 256);
+    uint64_t old = ISHTerminalBegin(&output);
+    assert(ISHTerminalBind(&output, old, &input));
+    assert(ISHTerminalAppend(&output, &input, input, sizeof(input)));
+    uint64_t next = ISHTerminalBegin(&output);
+    assert(!ISHTerminalCurrent(&output, old));
+    assert(!ISHTerminalBind(&output, old, &input));
+    assert(ISHTerminalBind(&output, next, &output));
+    assert(!ISHTerminalAppend(&output, &input, input, 12));
+    drain(9);
+    assert(generation == next && !dropped);
     append(0);
     drain(9);
     append(11);
@@ -158,7 +173,7 @@ int main(void) {
     unsigned seen[4] = {0};
     bool more = true;
     while (more) {
-        size_t len = ISHTerminalTake(&output, chunk, sizeof(chunk), &more);
+        size_t len = ISHTerminalTake(&output, chunk, sizeof(chunk), &more, &generation, &dropped);
         assert(len && len % 8 == 0);
         for (size_t i = 0; i < len; i += 8) {
             assert(chunk[i] < 4);

@@ -87,6 +87,10 @@ extension SkillStore {
         try? String(contentsOf: skillDir.appendingPathComponent("SKILL.md"), encoding: .utf8)
     }
 
+    // A cold mount registers the complete skills tree. Until then repair
+    // failed ZIP registrations on echo, without scanning every healthy skill.
+    private static var pendingArchiveMetadata: Set<String> = []
+
     /// Import a skill from iCloud sync, unpacking bundled files from a ZIP asset.
     /// Preserves the remote `updatedAt` to avoid sync ping-pong.
     func importSkillFromSyncWithAsset(
@@ -138,6 +142,20 @@ extension SkillStore {
         if let local = skills.first(where: { $0.id == skillId }),
            abs(local.updatedAt.timeIntervalSince(updatedAt)) <= 1,
            readSkillContent(skillId) == content {
+            // A previous ZIP write may have reached disk before meta.db
+            // committed. An echo can repair it without touching file mtimes.
+            if Self.pendingArchiveMetadata.contains(skillId) {
+                do {
+                    try RootfsManager.shared.fakeFSMetadata.registerTree(
+                        at: rootfsSkillsDir.appendingPathComponent(skillId),
+                        linuxPrefix: "/var/psyche/skills/\(skillId)", skippingHidden: true,
+                        updatingModes: false, includingParents: true)
+                    Self.pendingArchiveMetadata.remove(skillId)
+                } catch {
+                    syncLogger.error("[IMPORT] '\(skillId)' FakeFS registration still incomplete: \(error)")
+                    return
+                }
+            }
             syncLogger.info("[IMPORT] '\(skillId)' SKIP — echo of the local version (same updatedAt + same body)")
             return
         }
@@ -201,37 +219,39 @@ extension SkillStore {
                 syncLogger.info("[IMPORT] '\(skillId)' pruned \(prunedCount) local bundled file(s) missing from incoming ZIP")
             }
 
-            var metadata = FakeFSMetadata.Batch()
-            defer { RootfsManager.shared.registerFakefsBatch(metadata) }
             var extractedCount = 0
-            for entry in entries {
-                guard !entry.isDirectory else { continue }
-                let rel = entry.name
-                if rel == "SKILL.md" { continue }   // already written by importSkillFromSync
-                if rel.hasPrefix(".") { continue }
+            try RootfsManager.shared.fakeFSMetadata.registerCopiedFiles { metadata in
+                for entry in entries {
+                    guard !entry.isDirectory else { continue }
+                    let rel = entry.name
+                    if rel == "SKILL.md" { continue }   // already written by importSkillFromSync
+                    if rel.hasPrefix(".") { continue }
 
-                // Write to Library skill dir
-                guard let destFile = Self.skillArchiveDestination(rel, under: skillDir),
-                      let rootfsFile = Self.skillArchiveDestination(rel, under: rootfsDir) else {
-                    throw SkillError.invalidArchive
+                    // Write to Library skill dir
+                    guard let destFile = Self.skillArchiveDestination(rel, under: skillDir),
+                          let rootfsFile = Self.skillArchiveDestination(rel, under: rootfsDir) else {
+                        throw SkillError.invalidArchive
+                    }
+                    try fm.createDirectory(at: destFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try entry.data.write(to: destFile, options: .atomic)
+
+                    // Write to rootfs
+                    try fm.createDirectory(at: rootfsFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try entry.data.write(to: rootfsFile, options: .atomic)
+
+                    let linuxPath = "/var/psyche/skills/\(skillId)/\(rel)"
+                    metadata.add(linuxPath, isDirectory: false, includingParents: true)
+
+                    extractedCount += 1
+                    syncLogger.info("[IMPORT] '\(skillId)' extracted: \(rel) (\(entry.data.count) bytes)")
                 }
-                try? fm.createDirectory(at: destFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try entry.data.write(to: destFile, options: .atomic)
-
-                // Write to rootfs
-                try? fm.createDirectory(at: rootfsFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try entry.data.write(to: rootfsFile, options: .atomic)
-
-                let linuxPath = "/var/psyche/skills/\(skillId)/\(rel)"
-                metadata.add(linuxPath, isDirectory: false, includingParents: true)
-
-                extractedCount += 1
-                syncLogger.info("[IMPORT] '\(skillId)' extracted: \(rel) (\(entry.data.count) bytes)")
             }
 
+            Self.pendingArchiveMetadata.remove(skillId)
             syncLogger.info("[IMPORT] '\(skillId)' complete — \(extractedCount) bundled files extracted, \(prunedCount) pruned")
         } catch {
-            syncLogger.error("[IMPORT] '\(skillId)' failed to unpack ZIP: \(error)")
+            if error is FakeFSMetadata.Failure { Self.pendingArchiveMetadata.insert(skillId) }
+            syncLogger.error("[IMPORT] '\(skillId)' incomplete ZIP import or FakeFS registration: \(error)")
         }
     }
 

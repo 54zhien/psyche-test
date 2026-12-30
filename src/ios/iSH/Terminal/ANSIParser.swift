@@ -120,6 +120,10 @@ final class ANSIParser {
         }
     }
 
+    // CAN aborts an incomplete sequence without changing screen contents.
+    // The terminal feeds it before the first retained byte after a queue gap.
+    static let cancelSequence = Data([0x18])
+
     /// Reset parser state
     func reset() {
         state = .ground
@@ -130,6 +134,8 @@ final class ANSIParser {
         csiOverflow = false
         resetOSCAccumulation()
         escIntermediate = nil
+        utf8Value = 0
+        utf8Minimum = 0
         utf8Remaining = 0
     }
 
@@ -230,6 +236,7 @@ final class ANSIParser {
     // MARK: - Private
 
     private func processByte(_ byte: UInt8, action: (ParsedAction) -> Void) {
+        if byte == 0x18 { reset(); return } // CAN in any parser state
         // Handle UTF-8 continuation bytes in ground state
         if utf8Remaining > 0 {
             if byte & 0xC0 == 0x80 {
