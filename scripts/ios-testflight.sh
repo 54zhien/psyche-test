@@ -7,17 +7,19 @@ umask 077
 [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REF_TYPE" == tag && "$RUNNER_OS" == macOS ]]
 [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
 archive_args=(-configuration Release)
-PSYCHE_EXPERIMENTAL_MUSIC="${PSYCHE_EXPERIMENTAL_MUSIC:-false}"
-case "$PSYCHE_EXPERIMENTAL_MUSIC" in
-  true)
-    echo "::warning::This candidate uses undocumented Apple Music APIs. Apple may reject it. Do not promote to production."
+PSYCHE_DISTRIBUTION="${PSYCHE_DISTRIBUTION:-testflight}"
+case "$PSYCHE_DISTRIBUTION" in
+  testflight)
+    echo "Distribution channel: TestFlight (enhanced Apple Music enabled for internal and external testing)"
     archive_args+=(-xcconfig "$PWD/src/ios/Configs/TestFlightMusic.xcconfig")
     ;;
-  false) echo "Using documented Apple Music APIs only" ;;
-  *) echo "Invalid music configuration"; exit 1 ;;
+  appstore)
+    echo "Distribution channel: App Store (public Apple Music APIs only)"
+    ;;
+  *) echo "Invalid distribution channel: $PSYCHE_DISTRIBUTION"; exit 1 ;;
 esac
 # Numeric WebKit navigation policies leave no private symbol in the binary.
-# Check the Swift sources before signing, in both Music configurations.
+# Check the Swift sources before signing for both distribution channels.
 python3 -I - <<'WEBKIT'
 from pathlib import Path
 import re
@@ -85,11 +87,14 @@ SWIFT
 unset PSYCHE_SIGNING_BUNDLE
 password="$PSYCHE_SIGNING_PASSWORD"
 unset PSYCHE_SIGNING_PASSWORD
-python3 -I - "$tmp" "$PSYCHE_EXPERIMENTAL_MUSIC" <<'PY'
+python3 -I - "$tmp" "$PSYCHE_DISTRIBUTION" <<'PY'
 from pathlib import Path
 import json, os, plistlib, re, subprocess, sys, zipfile
 
 tmp = Path(sys.argv[1])
+distribution = sys.argv[2]
+if distribution not in ("testflight", "appstore"):
+    sys.exit("Invalid distribution channel")
 app = "com.imzhien.psyche"
 targets = [app, app + ".FileProvider", app + ".ShareExtension", app + ".AgentWidget"]
 profiles = {}
@@ -159,9 +164,10 @@ info_path.write_bytes(plistlib.dumps(info))
 options = dict(method="app-store-connect", destination="export", teamID=team, signingStyle="manual",
                signingCertificate="Apple Distribution", provisioningProfiles=profiles,
                manageAppVersionAndBuildNumber=False, stripSwiftSymbols=True, uploadSymbols=True)
-if sys.argv[2] == "true":
-    options["testFlightInternalTestingOnly"] = True
-    print("Export scope: TestFlight internal testing only")
+if distribution == "testflight":
+    print("Export scope: TestFlight (internal and external testing)")
+else:
+    print("Export scope: App Store")
 (tmp / "ExportOptions.plist").write_bytes(plistlib.dumps(options))
 PY
 
@@ -203,12 +209,15 @@ test -s "$ipa"
 ditto -x -k "$ipa" "$tmp/inspect"
 app="$tmp/inspect/Payload/Psyche.app"
 codesign --verify --deep --strict "$app"
-python3 -I - "$tmp" "$app" "$PSYCHE_EXPERIMENTAL_MUSIC" <<'PY'
+python3 -I - "$tmp" "$app" "$PSYCHE_DISTRIBUTION" <<'PY'
 from pathlib import Path
 import plistlib, subprocess, sys
 
 tmp, app = map(Path, sys.argv[1:3])
-experimental = sys.argv[3] == "true"
+distribution = sys.argv[3]
+if distribution not in ("testflight", "appstore"):
+    sys.exit("Invalid distribution channel")
+enhanced_music = distribution == "testflight"
 options = plistlib.loads((tmp / "ExportOptions.plist").read_bytes())
 version = subprocess.check_output(["python3", "scripts/ios-calver.py"], text=True).strip()
 build = subprocess.check_output(["python3", "scripts/ios-calver.py", "--build"], text=True).strip()
@@ -233,18 +242,22 @@ for path in [app, *sorted((app / "PlugIns").glob("*.appex"))]:
         assert info["NSAppleMusicUsageDescription"] and info["NSPhotoLibraryUsageDescription"]
         binary = (app / info["CFBundleExecutable"]).read_bytes()
         for marker in (b"remove_rebuild_playlists", b"Psyche.Music.LocalChanges"):
-            assert (marker in binary) == experimental, "Apple Music configuration mismatch"
+            assert (marker in binary) == enhanced_music, "Apple Music configuration mismatch"
         sys.dont_write_bytecode = True
         sys.path.insert(0, str(Path.cwd() / "scripts"))
         import gen_ps_music_secrets as music_secrets
         leaks = music_secrets.binary_leaks(binary)
         assert not leaks, "Private Music identifiers found in binary: " + ", ".join(leaks)
-        print("Verified Apple Music mode:", "experimental (encrypted runtime lookup)" if experimental else "public")
+        print("Verified Apple Music mode:", "enhanced (encrypted runtime lookup)" if enhanced_music else "public")
     found.append(bid)
     print(f"Signed {bid} {version}({build})")
 assert sorted(found) == sorted(options["provisioningProfiles"])
 PY
-mkdir -p build/TestFlight
+out_dir="build/TestFlight"
+if [[ "$PSYCHE_DISTRIBUTION" == "appstore" ]]; then
+  out_dir="build/AppStore"
+fi
+mkdir -p "$out_dir"
 /usr/bin/openssl smime -encrypt -binary -aes256 -outform DER -in "$ipa" \
-  -out build/TestFlight/Psyche.p7m "$tmp/recipient.pem"
+  -out "$out_dir/Psyche.p7m" "$tmp/recipient.pem"
 echo "IPA SHA-256 $(shasum -a 256 "$ipa" | awk '{print $1}')"

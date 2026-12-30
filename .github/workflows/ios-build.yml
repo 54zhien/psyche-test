@@ -16,16 +16,15 @@ on:
         required: false
         default: true
         type: boolean
-      testflight:
-        description: "Export an encrypted App Store IPA from the matching release tag (requires package_only)"
+      distribution:
+        description: "Distribution channel: unsigned IPA, TestFlight (internal and external testing), or App Store"
         required: false
-        default: false
-        type: boolean
-      experimental_music:
-        description: "Internal TestFlight candidate with undocumented Music APIs (review risk, no automatic upload)"
-        required: false
-        default: false
-        type: boolean
+        default: "unsigned"
+        type: choice
+        options:
+          - unsigned
+          - testflight
+          - appstore
       verify_home:
         description: "Check the home controls with an iPhone simulator"
         required: false
@@ -114,14 +113,8 @@ jobs:
       - name: Checkout Psyche
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Check experimental music selection
-        if: inputs.experimental_music && !inputs.testflight
-        run: |
-          echo "::error::Experimental music requires the TestFlight candidate export."
-          exit 1
-
-      - name: Verify the TestFlight release tag
-        if: inputs.testflight
+      - name: Verify the signed distribution release tag
+        if: inputs.distribution == 'testflight' || inputs.distribution == 'appstore'
         env:
           PACKAGE_ONLY: ${{ inputs.package_only }}
           CONFIG: ${{ inputs.configuration }}
@@ -651,7 +644,7 @@ jobs:
           fi
 
       - name: Restore SwiftPM cache
-        if: inputs.testflight != true
+        if: inputs.distribution == 'unsigned'
         id: spm-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -675,14 +668,14 @@ jobs:
           echo "Building Psyche $DISPLAY ($CONFIG)"
 
       - name: Stage native dependencies for a clean signing runner
-        if: inputs.testflight
+        if: inputs.distribution == 'testflight' || inputs.distribution == 'appstore'
         run: |
           set -euo pipefail
           tar -czf "$RUNNER_TEMP/psyche-native.tgz" deps/libs deps/include deps/resources deps/frameworks
 
       - name: Transfer native dependencies
         id: native-bundle
-        if: inputs.testflight
+        if: inputs.distribution == 'testflight' || inputs.distribution == 'appstore'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: psyche-native-${{ github.run_id }}-${{ github.run_attempt }}
@@ -692,7 +685,7 @@ jobs:
           if-no-files-found: error
 
       - name: Build Psyche iOS with Xcode 26
-        if: inputs.testflight != true
+        if: inputs.distribution == 'unsigned'
         run: |
           set -euo pipefail
           mkdir -p build
@@ -717,7 +710,7 @@ jobs:
         shell: bash
 
       - name: Save SwiftPM cache
-        if: (success() || failure()) && inputs.testflight != true && steps.spm-cache.outputs.cache-hit != 'true' && hashFiles('build/SourcePackages/**') != ''
+        if: (success() || failure()) && inputs.distribution == 'unsigned' && steps.spm-cache.outputs.cache-hit != 'true' && hashFiles('build/SourcePackages/**') != ''
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: build/SourcePackages
@@ -725,7 +718,7 @@ jobs:
 
       - name: Package unsigned IPA
         id: package
-        if: inputs.testflight != true
+        if: inputs.distribution == 'unsigned'
         run: |
           set -euo pipefail
           APP_PATH="build/DerivedData/Build/Products/${{ steps.version.outputs.config }}-iphoneos/Psyche.app"
@@ -752,16 +745,16 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload unsigned IPA artifact
-        if: inputs.testflight != true
+        if: inputs.distribution == 'unsigned'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Psyche-${{ steps.version.outputs.display }}-${{ steps.version.outputs.config }}-unsigned-ipa
           path: ${{ steps.package.outputs.ipa_path }}
 
   export-testflight:
-    name: Archive and export for TestFlight
+    name: Archive and export for ${{ inputs.distribution == 'appstore' && 'App Store' || 'TestFlight' }}
     needs: build-ios
-    if: inputs.testflight && inputs.package_only && startsWith(github.ref, 'refs/tags/ios-')
+    if: (inputs.distribution == 'testflight' || inputs.distribution == 'appstore') && inputs.package_only && startsWith(github.ref, 'refs/tags/ios-')
     environment: psyche-testflight
     runs-on: ${{ inputs.intel_runner && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 150
@@ -791,15 +784,15 @@ jobs:
             -clonedSourcePackagesDirPath build/SourcePackages -onlyUsePackageVersionsFromResolvedFile
       - name: Sign and seal the IPA for the release owner
         env:
-          PSYCHE_EXPERIMENTAL_MUSIC: ${{ inputs.experimental_music }}
+          PSYCHE_DISTRIBUTION: ${{ inputs.distribution }}
           PSYCHE_SIGNING_BUNDLE: ${{ secrets.PSYCHE_SIGNING_BUNDLE }}
           PSYCHE_SIGNING_PASSWORD: ${{ secrets.PSYCHE_SIGNING_PASSWORD }}
         run: bash scripts/ios-testflight.sh
       - name: Return encrypted IPA
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Psyche-TestFlight-${{ github.run_id }}-${{ github.run_attempt }}
-          path: build/TestFlight/*.p7m
+          name: Psyche-${{ inputs.distribution == 'appstore' && 'AppStore' || 'TestFlight' }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/${{ inputs.distribution == 'appstore' && 'AppStore' || 'TestFlight' }}/*.p7m
           retention-days: 1
           compression-level: 0
           if-no-files-found: error
