@@ -34,7 +34,9 @@
 //   IOSE_UPDATE_GOLDEN=1   rewrite ImageCtxIosE/golden/ImageCtxIosE-Cxx.json
 //   IOSE_JSON=<path>       copy of the full results
 import Foundation
+#if !IMAGE_WIRE_ONLY
 import CryptoKit
+#endif
 
 setvbuf(stdout, nil, _IOLBF, 0)
 var failures = 0
@@ -73,6 +75,7 @@ func source(_ rel: String) -> String {
     }
     return s
 }
+#if !IMAGE_WIRE_ONLY
 func sh(_ args: [String], cwd: URL? = nil, env: [String: String]? = nil) -> (Int32, String) {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
@@ -92,6 +95,7 @@ func gitShow(_ rel: String) -> String {
     if s != 0 { drift.append("git show \(equivBase):\(rel) failed") }
     return o
 }
+#endif
 func blockText(_ src: String, _ name: String, _ label: String) -> String {
     guard let b = src.range(of: "// BEGIN \(name)"), let e = src.range(of: "// END \(name)") else {
         drift.append("\(label): BEGIN/END \(name)"); return ""
@@ -139,7 +143,7 @@ func declText(_ src: String, _ signature: String, _ label: String) -> String {
     drift.append("\(label): unterminated \(signature)")
     return ""
 }
-func decl(_ rel: String, _ sig: String) -> String { declText(source(rel), sig, rel) }
+func decl(_ rel: String, _ sig: String) -> String { declText(source(rel).replacingOccurrences(of: "\r\n", with: "\n"), sig, rel) }
 func block(_ rel: String, _ name: String) -> String { blockText(source(rel), name, rel) }
 
 let C = "Agent/Chat/"
@@ -154,6 +158,41 @@ let OAI = "Providers/OpenAI/OpenAIAgentProvider.swift", GEM = "Providers/Gemini/
 let AG = "Providers/Antigravity/AntigravityAgentProvider.swift", ANT = "Providers/Anthropic/AnthropicAgentProvider.swift"
 let ANTP = "Providers/Anthropic/AnthropicProvider.swift", OAUTH = "Providers/Anthropic/OAuthHTTPClient.swift", VGR = "Providers/VisionModelResolver.swift"
 
+// The offline wire test and the Catalyst harness compile these same
+// declarations. Keep the cache with the converters that call it.
+let imageWireSource: String = {
+    var out = ""
+    func emit(_ s: String) { out += s + "\n" }
+    emit(decl(CPC, "final class ImageBase64Cache:"))
+    emit("""
+    final class GeminiAgentProvider {
+        let model: LLMModel
+        var toolCallMetadataMap: [String: ToolCallMetadata] = [:]
+        init(model: LLMModel) { self.model = model }
+    """)
+    emit(decl(GEM, "    func convertMessages(_ messages: [AgentMessage]) -> [[String: Any]] {"))
+    emit(decl(GEM, "    static func narratedToolCall("))
+    emit(decl(GEM, "    static func narratedToolResult("))
+    emit(decl(GEM, "    static let narratedResultLimit"))
+    emit("}")
+    emit(decl(GEMP, "enum GeminiConversation"))
+    emit("""
+    final class AntigravityAgentProvider {
+        let model: LLMModel
+        var toolCallMetadataMap: [String: ToolCallMetadata] = [:]
+        init(model: LLMModel) { self.model = model }
+    """)
+    emit(decl(AG, "    private var isClaude: Bool"))
+    emit(decl(AG, "    func convertMessages(_ messages: [AgentMessage]) -> [[String: Any]] {"))
+    emit("}")
+    return out
+}()
+
+#if IMAGE_WIRE_ONLY
+// scripts/tests/test_ios_background_performance.py compiles and runs this on Linux.
+precondition(drift.isEmpty, drift.joined(separator: "\n"))
+print(imageWireSource)
+#else
 // MARK: - Wiring: production goes through what the tests run
 
 print("Wiring (production calls the code under test)")
@@ -374,27 +413,7 @@ func providers() -> String {
         emit(decl(OAI, a))
     }
     emit("}")
-    emit("""
-    final class GeminiAgentProvider {
-        let model: LLMModel
-        var toolCallMetadataMap: [String: ToolCallMetadata] = [:]
-        init(model: LLMModel) { self.model = model }
-    """)
-    emit(decl(GEM, "    func convertMessages(_ messages: [AgentMessage]) -> [[String: Any]] {"))
-    emit(decl(GEM, "    static func narratedToolCall("))
-    emit(decl(GEM, "    static func narratedToolResult("))
-    emit(decl(GEM, "    static let narratedResultLimit"))
-    emit("}")
-    emit(decl(GEMP, "enum GeminiConversation"))
-    emit("""
-    final class AntigravityAgentProvider {
-        let model: LLMModel
-        var toolCallMetadataMap: [String: ToolCallMetadata] = [:]
-        init(model: LLMModel) { self.model = model }
-    """)
-    emit(decl(AG, "    private var isClaude: Bool"))
-    emit(decl(AG, "    func convertMessages(_ messages: [AgentMessage]) -> [[String: Any]] {"))
-    emit("}")
+    emit(imageWireSource)
     emit("""
     final class AnthropicProvider {
         let model: LLMModel
@@ -651,3 +670,4 @@ print(String(format: "\nBuild %.1fs, scenarios %.1fs, total %.1fs; current check
              buildSeconds, runSeconds, Date().timeIntervalSince(started), currentCount, desiredCount, gaps))
 print(failures == 0 ? "ALL PASSED (characterization)" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)
+#endif

@@ -211,17 +211,25 @@ actor ChatStore {
         createTables()
     }
 
-    deinit {
+    // Only fixed SQL from the synchronous sync-dirty paths is cached.
+    var dirtyStatements: [String: OpaquePointer] = [:]
+    var reuploadBatch: ReuploadBatch?
+
+    private static func close(_ db: OpaquePointer?, statements: inout [String: OpaquePointer]) {
+        for stmt in statements.values { sqlite3_finalize(stmt) }
+        statements.removeAll()
         if let db { sqlite3_close(db) }
+    }
+
+    deinit {
+        Self.close(db, statements: &dirtyStatements)
     }
 
     // MARK: - Reload / Close (for backup & restore)
 
     func closeDatabase() {
-        if let db {
-            sqlite3_close(db)
-            self.db = nil
-        }
+        Self.close(db, statements: &dirtyStatements)
+        db = nil
     }
 
     func reloadDatabase() {

@@ -1394,7 +1394,7 @@ final class OpenAIProvider: LLMProvider {
         }
         var parts: [[String: Any]] = []
         for img in msg.images {
-            let dataURL = "data:\(img.mimeType);base64,\(img.data.base64EncodedString())"
+            let dataURL = "data:\(img.mimeType);base64,\(ImageBase64Cache.shared.encode(img.data))"
             parts.append([
                 "type": "image_url",
                 "image_url": ["url": dataURL]
@@ -1426,7 +1426,7 @@ final class OpenAIProvider: LLMProvider {
         }
         var parts: [[String: Any]] = []
         for img in msg.images {
-            let dataURL = "data:\(img.mimeType);base64,\(img.data.base64EncodedString())"
+            let dataURL = "data:\(img.mimeType);base64,\(ImageBase64Cache.shared.encode(img.data))"
             parts.append([
                 "type": "input_image",
                 "image_url": dataURL,
@@ -2088,7 +2088,7 @@ final class OpenAIProvider: LLMProvider {
             for img in inputImages {
                 parts.append([
                     "type": "input_image",
-                    "image_url": "data:\(img.mimeType);base64,\(img.data.base64EncodedString())",
+                    "image_url": "data:\(img.mimeType);base64,\(ImageBase64Cache.shared.encode(img.data))",
                     "detail": "auto",
                 ])
             }

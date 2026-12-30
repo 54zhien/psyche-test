@@ -5,8 +5,7 @@ import UIKit
 struct HomeStarStrip: View {
     let items: [HomeChatItem]
     let motion: Namespace.ID
-    let memberBots: (BotRoom) -> [BotProfile]
-    let statusForBot: (BotProfile) -> HomeFilterKind
+    let model: HomeRosterModel
     let onOpenBot: (BotProfile) -> Void
     let onEditBot: (BotProfile) -> Void
     let onToggleBotPin: (BotProfile) -> Void
@@ -88,8 +87,12 @@ struct HomeStarStrip: View {
     private func botTile(_ bot: BotProfile, width: CGFloat) -> some View {
         let main = bot.isMain || bot.id == BotProfile.defaultMainId
         return HomeStarTile(title: bot.name, width: width, action: { onOpenBot(bot) }) {
-            HomeBotPortrait(bot: bot, status: statusForBot(bot), size: HomeDockMetrics.starAvatarSize)
-                .matchedGeometryEffect(id: HomeChatItem.bot(bot).id, in: motion)
+            if let state = model.bots[bot.id] {
+                HomeRowContent(state: state) { row in
+                    HomeBotPortrait(bot: bot, row: row, size: HomeDockMetrics.starAvatarSize)
+                        .matchedGeometryEffect(id: HomeChatItem.bot(bot).id, in: motion)
+                }
+            }
         }
         .accessibilityIdentifier("home.star." + bot.id)
         .contextMenu {
@@ -108,14 +111,12 @@ struct HomeStarStrip: View {
             width: width,
             action: { onOpenRoom(room.id) }
         ) {
-            HomeRoomAvatarView(
-                room: room,
-                members: memberBots(room),
-                statusForBot: statusForBot,
-                size: HomeDockMetrics.starAvatarSize,
-                isStarred: true
-            )
-            .matchedGeometryEffect(id: HomeChatItem.room(room).id, in: motion)
+            if let state = model.rooms[room.id] {
+                HomeRowContent(state: state) { row in
+                    HomeRoomAvatarView(room: room, row: row, size: HomeDockMetrics.starAvatarSize, isStarred: true)
+                        .matchedGeometryEffect(id: HomeChatItem.room(room).id, in: motion)
+                }
+            }
         }
         .contextMenu {
             HomeRoomContextMenu(
@@ -165,11 +166,11 @@ private struct HomeMotionAvatar: View {
     let roomID: String?
     @ObservedObject var work: BotWorkMotion
     var cutoutWidth: CGFloat = 0
-    @ObservedObject private var rooms = BotRoomOrchestrator.shared
+    let roomPhase: BloubActivity?
 
     private var activity: BloubActivity {
         if status == .needsReply { return .notify }
-        if let room = rooms.portraitMotion(botID: bot.id, roomID: roomID) { return room }
+        if let roomPhase { return roomPhase }
         if work.phase != .idle && work.phase != .egg { return work.phase }
         return status.portraitActivity
     }
@@ -186,16 +187,14 @@ private struct HomeMotionAvatar: View {
 
 struct HomeBotPortrait: View {
     let bot: BotProfile
-    let status: HomeFilterKind
+    let row: HomeBotRowSnapshot
     let size: CGFloat
-    @ObservedObject private var badges = SessionBadgeStore.shared
-
-    private var unread: Bool {
-        bot.activeSessionId.map { badges.hasUnread(for: $0) } ?? false
-    }
 
     var body: some View {
-        HomeMotionAvatar(bot: bot, status: status, size: size, roomID: nil, work: BotWorkMotion.home(for: bot))
+        let status = row.presence.status
+        let unread = row.unread
+        HomeMotionAvatar(bot: bot, status: status, size: size, roomID: nil, work: row.presence.work,
+                         roomPhase: row.roomPhase)
             .overlay(alignment: .topLeading) {
                 if unread {
                     Circle().fill(.white)
@@ -229,15 +228,14 @@ struct HomeBotPortrait: View {
 
 struct HomeRoomAvatarView: View {
     let room: BotRoom
-    let members: [BotProfile]
-    let statusForBot: (BotProfile) -> HomeFilterKind
+    let row: HomeRoomRowSnapshot
     let size: CGFloat
     var isStarred = false
 
-    private var shown: [BotProfile] { Array(members.prefix(3)) }
+    private var shown: [BotProfile] { Array(row.members.prefix(3)) }
 
     var body: some View {
-        let count = members.count
+        let count = row.members.count
         let side = size * (count == 1 ? 1 : count == 2 ? 0.66 : 0.55)
         ZStack {
             if count == 0 {
@@ -248,18 +246,20 @@ struct HomeRoomAvatarView: View {
                 }
             }
             ForEach(Array(shown.enumerated()), id: \.element.id) { i, bot in
-                let status = statusForBot(bot)
-                let work = BotWorkMotion.home(for: bot)
+                let presence = row.portraits[bot.id]
+                let status = presence?.status ?? .idle
+                let work = presence?.work ?? .resting
+                let phase = row.speakerID == bot.id ? row.speakerPhase ?? .thinking : nil
                 let position = offset(i, count: count)
                 // Stroke the same pose in points. Only its alpha cuts into the
                 // preceding portraits, so the live backdrop shows through.
                 if i > 0 {
                     HomeMotionAvatar(bot: bot, status: status, size: side, roomID: room.id, work: work,
-                                     cutoutWidth: HomeDockMetrics.avatarRingWidth(for: side))
+                                     cutoutWidth: HomeDockMetrics.avatarRingWidth(for: side), roomPhase: phase)
                         .offset(position)
                         .blendMode(.destinationOut)
                 }
-                HomeMotionAvatar(bot: bot, status: status, size: side, roomID: room.id, work: work)
+                HomeMotionAvatar(bot: bot, status: status, size: side, roomID: room.id, work: work, roomPhase: phase)
                     .offset(position)
             }
             if count > 3 {

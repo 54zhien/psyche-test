@@ -117,7 +117,7 @@ extension OpenAIAgentProvider {
                         contentParts.append(["type": "text", "text": text])
                     case .imageData(let data, let mimeType, let linuxPath):
                         if supportsImages {
-                            let base64 = data.base64EncodedString()
+                            let base64 = ImageBase64Cache.shared.encode(data)
                             contentParts.append([
                                 "type": "image_url",
                                 "image_url": ["url": "data:\(mimeType);base64,\(base64)"],
@@ -234,7 +234,7 @@ extension OpenAIAgentProvider {
                     // models so we don't 400 on text-only endpoints.
                     if let data = tr.imageData, supportsImages {
                         let mime = tr.imageMime ?? "image/jpeg"
-                        let base64 = data.base64EncodedString()
+                        let base64 = ImageBase64Cache.shared.encode(data)
                         result.append([
                             "role": "user",
                             "content": [[
@@ -549,7 +549,7 @@ extension OpenAIAgentProvider {
                     contentParts.append(["type": "text", "text": text])
                 case .imageData(let data, let mimeType, let linuxPath):
                     if supportsImages {
-                        let base64 = data.base64EncodedString()
+                        let base64 = ImageBase64Cache.shared.encode(data)
                         contentParts.append([
                             "type": "image_url",
                             "image_url": ["url": "data:\(mimeType);base64,\(base64)"],

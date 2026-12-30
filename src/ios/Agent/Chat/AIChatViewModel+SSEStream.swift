@@ -260,100 +260,112 @@ extension AIChatViewModel {
     }
 
     nonisolated private static func extractSentencesStatic(from text: String, spokenOffset: Int) -> (sentences: [String], newOffset: Int) {
-        guard let startIndex = text.index(text.startIndex, offsetBy: spokenOffset, limitedBy: text.endIndex),
-              startIndex < text.endIndex else { return ([], spokenOffset) }
-        let remaining = Array(text[startIndex...])
-        let enders = Self.speechEnders
-        let pauses = Self.speechPauses
-        let softLimit = Self.speechSoftLimit
+        // One-shot replay callers use Character offsets. Streaming keeps a
+        // cursor across events instead and never counts the whole prefix.
+        let input = spokenOffset == 0 ? text : String(text.dropFirst(spokenOffset))
+        var stream = SpeechSegmenter()
+        let sentences = stream.read(input, final: true)
+        return (sentences, spokenOffset + input[..<stream.start(in: input)].count)
+    }
 
-        var units: [String] = []
-        var consumed = 0           // chars consumed from `remaining`
-        var unitStart = 0
-        var lastPause = -1         // index of last pause mark in the current run
-
-        func isFence(at idx: Int) -> Bool {
-            idx + 2 < remaining.count && remaining[idx] == "`"
-                && remaining[idx+1] == "`" && remaining[idx+2] == "`"
+    /// The stream already owns the growing String. Keep byte offsets, never
+    /// indices or slices that would retain its storage across appends.
+    private struct SpeechSegmenter {
+        private struct Cursor {
+            var offset = 0
+            var unitStart = 0
+            var runLength = 0
+            var lastPauseEnd: Int?
+            var fenceStart: Int?
+            var previousWasNumber = false
         }
 
-        // A `.` or `,` flanked by digits on BOTH sides is an intra-number
-        // separator (decimal point "28.98" / "3.14" / "$1.5" / "2.0", European
-        // decimal comma "€28,98", or thousands grouping "1,000,000"), NOT a
-        // sentence boundary or clause pause. Splitting there mangles the number
-        // into "28." + "98" and the TTS reads it wrong / mid-word. Both neighbors
-        // must be digits so a real sentence end after a number ("He scored 5. Then…")
-        // still cuts. Uses Character.isNumber so ASCII and full-width digits both count.
-        func isIntraNumberSeparator(at idx: Int) -> Bool {
-            let ch = remaining[idx]
-            guard ch == "." || ch == "," else { return false }
-            guard idx > 0, idx + 1 < remaining.count else { return false }
-            return remaining[idx - 1].isNumber && remaining[idx + 1].isNumber
+        private var resume = Cursor()
+        private var spoken = 0
+
+        func start(in text: String) -> String.Index {
+            var index = text.utf8.index(text.startIndex, offsetBy: spoken)
+            // An appended combining mark can extend the last spoken Character.
+            while index.samePosition(in: text) == nil { text.utf8.formIndex(after: &index) }
+            return index
         }
 
-        var i = 0
-        while i < remaining.count {
-            if isFence(at: i) {
-                // Only SKIP a fenced block once we can see its CLOSING fence in the
-                // current buffer. An unclosed fence is left for a later delta — we
-                // stop here WITHOUT advancing `consumed` past the open fence, but we
-                // also stop scanning, so the offset is whatever we consumed BEFORE
-                // the fence (never stalls on already-consumed text). When the close
-                // arrives we skip the whole block in one go.
-                var j = i + 3
-                var foundClose = false
-                while j < remaining.count {
-                    if isFence(at: j) { foundClose = true; break }
-                    j += 1
+        func remainder(in text: String) -> String {
+            String(text[start(in: text)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        mutating func read(_ text: String, final: Bool = false) -> [String] {
+            let bytes = text.utf8
+            func index(_ offset: Int) -> String.Index {
+                bytes.index(bytes.startIndex, offsetBy: offset)
+            }
+            var cursor = resume
+            if cursor.offset == spoken {
+                let boundary = bytes.distance(from: bytes.startIndex, to: start(in: text))
+                spoken = boundary
+                cursor = Cursor(offset: boundary, unitStart: boundary)
+            }
+            var i = index(cursor.offset)
+            // Replay only the unstable suffix: a grapheme can extend on append,
+            // and a triple backtick or decimal separator can span deltas.
+            let replay = text.index(text.endIndex, offsetBy: -3, limitedBy: text.startIndex) ?? text.startIndex
+            var checkpoint: Cursor?
+            var units: [String] = []
+            while i < text.endIndex {
+                if checkpoint == nil, i >= replay { checkpoint = cursor }
+                let ch = text[i]
+                let next = text.index(after: i)
+                if ch == "`", next < text.endIndex, text[next] == "`" {
+                    let third = text.index(after: next)
+                    if third < text.endIndex, text[third] == "`" {
+                        if let opening = cursor.fenceStart {
+                            // Only consume the lead-in and code once the fence closes.
+                            AIChatViewModel.appendUnit(text[index(cursor.unitStart)..<index(opening)], into: &units)
+                            cursor = Cursor(offset: cursor.offset + 3, unitStart: cursor.offset + 3)
+                        } else {
+                            cursor.fenceStart = cursor.offset
+                            cursor.offset += 3
+                        }
+                        i = text.index(after: third)
+                        continue
+                    }
                 }
-                guard foundClose else { break }   // incomplete fence → wait
-                // Flush any pending text before the fence as a unit.
-                if i > unitStart { appendUnit(remaining[unitStart..<i], into: &units) }
-                let afterClose = j + 3
-                unitStart = afterClose; consumed = afterClose; i = afterClose; lastPause = -1
-                continue
+                let end = bytes.distance(from: bytes.startIndex, to: next)
+                if cursor.fenceStart == nil {
+                    let numericSeparator = (ch == "." || ch == ",") && cursor.previousWasNumber
+                    // Wait for the next delta to disambiguate "28." vs "28.98".
+                    if numericSeparator && next == text.endIndex { break }
+                    cursor.runLength += 1
+                    if !numericSeparator || !text[next].isNumber {
+                        if AIChatViewModel.speechPauses.contains(ch) { cursor.lastPauseEnd = end }
+                        let cut = AIChatViewModel.speechEnders.contains(ch) ? end :
+                            (cursor.runLength >= AIChatViewModel.speechSoftLimit ? cursor.lastPauseEnd : nil)
+                        if let cut {
+                            AIChatViewModel.appendUnit(text[index(cursor.unitStart)..<index(cut)], into: &units)
+                            cursor.unitStart = cut
+                            cursor.lastPauseEnd = nil
+                            cursor.runLength = cut == end ? 0 : text[index(cut)..<next].count
+                        }
+                    }
+                    cursor.previousWasNumber = ch.isNumber
+                }
+                cursor.offset = end
+                i = next
             }
-
-            let ch = remaining[i]
-            // Skip intra-number separators entirely: they must never register as a
-            // pause (else a long clause force-cuts inside "€28,98") nor as an ender.
-            if isIntraNumberSeparator(at: i) {
-                i += 1
-                continue
+            // The old stream committed filtered units (URLs, punctuation,
+            // fences) only alongside speech, or unconditionally at EOF. Tool
+            // announcements use the raw tail from that committed boundary.
+            if final || !units.isEmpty { spoken = cursor.unitStart }
+            resume = checkpoint ?? cursor
+            if resume.unitStart < spoken {
+                resume = Cursor(offset: spoken, unitStart: spoken)
             }
-            // Streaming look-ahead: a `.`/`,` that trails a digit at the CURRENT END
-            // of the buffer might be a decimal point whose fractional part hasn't
-            // streamed yet ("price 28." with "98" still in flight). Committing it now
-            // as a sentence ender would speak "28." early and split the number. Stop
-            // scanning WITHOUT consuming it — the next delta reveals whether a digit
-            // (→ intra-number, skip) or non-digit (→ real boundary) follows. Mirrors
-            // the unclosed-fence wait above. Only applies at the very last char so
-            // fully-arrived text is never delayed.
-            if i == remaining.count - 1, (ch == "." || ch == ","), i > 0, remaining[i - 1].isNumber {
-                break
-            }
-            if pauses.contains(ch) { lastPause = i }
-
-            let runLen = i - unitStart + 1
-            let isEnder = enders.contains(ch)
-            // Force a cut at a pause mark if the run got too long without an ender.
-            let forceCut = !isEnder && runLen >= softLimit && lastPause >= unitStart
-
-            if isEnder {
-                appendUnit(remaining[unitStart...i], into: &units)
-                i += 1; unitStart = i; consumed = i; lastPause = -1
-            } else if forceCut {
-                appendUnit(remaining[unitStart...lastPause], into: &units)
-                unitStart = lastPause + 1; consumed = unitStart; i += 1; lastPause = -1
-            } else {
-                i += 1
-            }
+            return units
         }
-        return (units, spokenOffset + consumed)
     }
 
     /// Trim, strip Markdown lead-in markers, and append if non-empty/speakable.
-    nonisolated private static func appendUnit(_ slice: ArraySlice<Character>, into units: inout [String]) {
+    nonisolated private static func appendUnit(_ slice: Substring, into units: inout [String]) {
         var s = String(slice).trimmingCharacters(in: .whitespacesAndNewlines)
         // Strip leading markdown markers: #, >, -, *, 1. etc.
         while let first = s.first, "#>-*".contains(first) {
@@ -427,7 +439,7 @@ extension AIChatViewModel {
         var currentTextBlockIdx: Int? = nil
         // The stream is the sole owner of playback offsets. It drains
         // them at tool boundaries and once before returning to the loop.
-        var spokenTextOffset = 0
+        var speech = SpeechSegmenter()
         var hasStoppedPreviousTTS = false
         var pendingSpeakBuffer = ""
         await MainActor.run { VoiceLog.log("stream start: speakEnabled snapshot=\(self.speakEnabled)") }
@@ -656,13 +668,8 @@ extension AIChatViewModel {
                     }
 
                     // Flush any unspoken text before announcing the tool
-                    let remainingTextForTool: String
-                    if VoiceOutputState.isEnabledFast, spokenTextOffset < result.assistantText.count {
-                        let startIdx = result.assistantText.index(result.assistantText.startIndex, offsetBy: spokenTextOffset)
-                        remainingTextForTool = String(result.assistantText[startIdx...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    } else {
-                        remainingTextForTool = ""
-                    }
+                    let remainingTextForTool = VoiceOutputState.isEnabledFast
+                        ? speech.remainder(in: result.assistantText) : ""
                     if !remainingTextForTool.isEmpty {
                         await MainActor.run { self.speakQueued(remainingTextForTool) }
                     }
@@ -673,7 +680,7 @@ extension AIChatViewModel {
                     lastTextDeltaFlush = .distantPast
                     lastTextDeltaFlushedLength = 0
                     minimumFlushInterval = 0.20
-                    spokenTextOffset = 0
+                    speech = SpeechSegmenter()
 
                     // Step 2: Append the tool block in a separate transaction.
                     await MainActor.run {
@@ -750,9 +757,8 @@ extension AIChatViewModel {
                                 self.stopSpeechForThisSession()
                             }
                         }
-                        let (sentences, newOffset) = extractNewSentences(from: result.assistantText, spokenOffset: spokenTextOffset)
+                        let sentences = speech.read(result.assistantText)
                         if !sentences.isEmpty {
-                            spokenTextOffset = newOffset
                             // Append to the pending buffer, keeping a newline between
                             // sentence units so the dynamic window can cut on a whole-
                             // sentence/paragraph boundary (no mid-sentence splits →
@@ -1052,31 +1058,15 @@ extension AIChatViewModel {
             throw CancellationError()
         }
         if let interruption = stallWatchdog.interruption { throw interruption }
-        // Stream ended cleanly. First drain any un-extracted tail past
-        // spokenTextOffset: the streaming look-ahead in extractSentencesStatic
-        // intentionally STOPS on a digit-trailing `.`/`,` at the buffer end
-        // (a possible in-flight decimal), so a reply that genuinely ends on a
-        // number+period ("Total: 100.") leaves that final unit un-extracted.
-        // Now that no more deltas are coming, extract with the complete text so
-        // it isn't dropped, then merge into the pending buffer for the flush.
-        if VoiceOutputState.isEnabledFast, spokenTextOffset < result.assistantText.count {
-            let (tail, newOffset) = extractNewSentences(from: result.assistantText, spokenOffset: spokenTextOffset)
-            spokenTextOffset = newOffset
-            let leftover = tail.joined(separator: "\n")
-            if !leftover.isEmpty {
+        // EOF also drains text accumulated while voice output was disabled.
+        // Keep a trailing number + period (or any unfinished clause) verbatim.
+        if VoiceOutputState.isEnabledFast {
+            var tail = speech.read(result.assistantText, final: true)
+            let rawTail = speech.remainder(in: result.assistantText)
+            if !rawTail.isEmpty { tail.append(rawTail) }
+            if !tail.isEmpty {
                 if !pendingSpeakBuffer.isEmpty { pendingSpeakBuffer += "\n" }
-                pendingSpeakBuffer += leftover
-            }
-            // Even after re-extraction a lone trailing "100." can remain unemitted
-            // (still the last char, digit before it) — sweep the raw remainder so
-            // the tail is never silently lost.
-            if spokenTextOffset < result.assistantText.count {
-                let startIdx = result.assistantText.index(result.assistantText.startIndex, offsetBy: spokenTextOffset)
-                let rawTail = String(result.assistantText[startIdx...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !rawTail.isEmpty {
-                    if !pendingSpeakBuffer.isEmpty { pendingSpeakBuffer += "\n" }
-                    pendingSpeakBuffer += rawTail
-                }
+                pendingSpeakBuffer += tail.joined(separator: "\n")
             }
         }
         // Force-flush any dynamically-buffered TTS text that didn't reach the

@@ -341,7 +341,7 @@ final class GeminiProvider: LLMProvider {
                 parts.append([
                     "inlineData": [
                         "mimeType": img.mimeType,
-                        "data": img.data.base64EncodedString()
+                        "data": ImageBase64Cache.shared.encode(img.data)
                     ]
                 ])
             }

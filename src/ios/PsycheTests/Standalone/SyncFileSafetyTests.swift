@@ -65,6 +65,8 @@ actor MockSyncChatStore {
     var pendingSyncSessionIds = Set<String>()
     var db: OpaquePointer?
     let syncZoneName = "test", syncSendDeferred = true
+    var dirtyStatements: [String: OpaquePointer] = [:]
+    var reuploadBatch: ReuploadBatch?
     func recordDeletedRecordTombstone(type: String, id: String) {}
     var marked: [String] {
         var stmt: OpaquePointer?
@@ -91,7 +93,11 @@ actor MockSyncChatStore {
             """)
     }
     func deferScan(_ pending: Bool) { pendingSyncSessionIds = pending ? ["sid"] : [] }
-    func close() { sqlite3_close(db) }
+    func close() {
+        for stmt in dirtyStatements.values { sqlite3_finalize(stmt) }
+        dirtyStatements.removeAll()
+        precondition(sqlite3_close(db) == SQLITE_OK)
+    }
     nonisolated static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     \#(section(dirty, "enum OrdinaryUploadScope", "/// Force-mark everything locally").replacingOccurrences(of: "UserDefaults.", with: "TestDefaults."))
     \#(dirty[dirty.range(of: "// MARK: - Session file conflicts")!.lowerBound...])
@@ -384,6 +390,8 @@ typealias ChatStoreSyncHydrators = Tests
 try await Tests.run()
 """#
 
+// Foundation.Process is available only on the test host.
+#if os(macOS) || os(Linux)
 let process = Process()
 process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
 process.arguments = ["swift"] + CommandLine.arguments.dropFirst() + ["-"]
@@ -394,3 +402,4 @@ pipe.fileHandleForWriting.write(Data(script.utf8))
 pipe.fileHandleForWriting.closeFile()
 process.waitUntilExit()
 exit(process.terminationStatus)
+#endif

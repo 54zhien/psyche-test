@@ -1080,6 +1080,7 @@ enum MigrationDrain {
 // MARK: - Errors
 
 enum MigrationError: Error, LocalizedError {
+    case initialBacklogNotCommitted
     case pushDidNotDrain(remaining: Int)
     case v1FetchFailed(reason: String)
     case zoneDeleteFailed(zone: String, reason: String)
@@ -1097,6 +1098,8 @@ enum MigrationError: Error, LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .initialBacklogNotCommitted:
+            return "Could not commit the initial local upload queue."
         case .pushDidNotDrain(let n):
             return "Initial push did not drain (still \(n) dirty)"
         case .v1FetchFailed(let r):
@@ -1464,7 +1467,11 @@ enum V2InitialPusher {
         // 89k file stats per pass. The "Delete iCloud Data" recovery
         // flow in CloudSyncEngine is the only caller that uses
         // force=true.
-        await ChatStore.shared.markAllLocalForReupload()
+        // A failed first window has neither dirty rows nor a history cursor.
+        // Retry this phase before sendNow or MigrationDrain can see that zero.
+        guard await ChatStore.shared.markAllLocalForReupload() else {
+            throw MigrationError.initialBacklogNotCommitted
+        }
         let after = await ChatStore.shared.countDirtyRecords()
         return after.byType
     }

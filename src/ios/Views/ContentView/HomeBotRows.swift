@@ -169,11 +169,8 @@ private extension HomeFilterKind {
 struct HomeBotListRow: View {
     let bot: BotProfile
     let motion: Namespace.ID
-    let status: HomeFilterKind
+    let row: HomeBotRowSnapshot
     @ObservedObject var work: BotWorkMotion
-    let roomPhase: BloubActivity?
-    let previewText: String?
-    let timestamp: Date
     var highlightQuery: String? = nil
     let onOpen: () -> Void
     let onEdit: () -> Void
@@ -181,15 +178,17 @@ struct HomeBotListRow: View {
     let onDelete: () -> Void
 
     private var subtitleText: String {
+        let status = row.presence.status
         if status == .needsReply { return BloubActivity.notify.replyStatus }
         // The cached chat can publish a phase before the global active set
         // changes (e.g. compaction). Ignore portrait-only completion poses.
-        let phase = roomPhase ?? work.phase
+        let phase = row.roomPhase ?? work.phase
         switch phase {
         case .thinking, .wide, .notify, .hexagon, .play, .orbit, .comet, .swirl:
             return phase.replyStatus
         default:
-            return status == .working ? AppLocalized("Working…") : status.restingSubtitle(previewText)
+            let preview = row.message.hidden ? AppLocalized("Locked") : row.message.text
+            return status == .working ? AppLocalized("Working…") : status.restingSubtitle(preview)
         }
     }
 
@@ -201,7 +200,7 @@ struct HomeBotListRow: View {
         HomeFlatRow(
             title: bot.name,
             subtitle: subtitleText,
-            timestamp: timestamp,
+            timestamp: row.message.timestamp,
             highlightQuery: highlightQuery,
             avatar: { avatar },
             menu: {
@@ -218,7 +217,7 @@ struct HomeBotListRow: View {
     }
 
     private var avatar: some View {
-        HomeBotPortrait(bot: bot, status: status, size: HomeDockMetrics.rowAvatarSize)
+        HomeBotPortrait(bot: bot, row: row, size: HomeDockMetrics.rowAvatarSize)
             .frame(width: HomeDockMetrics.rowAvatarSize, height: HomeDockMetrics.rowAvatarSize)
             .matchedGeometryEffect(id: HomeChatItem.bot(bot).id, in: motion)
     }
@@ -229,12 +228,7 @@ struct HomeBotListRow: View {
 struct HomeRoomListRow: View {
     let room: BotRoom
     let motion: Namespace.ID
-    let status: HomeFilterKind
-    let speakerID: String?
-    let speakerPhase: BloubActivity?
-    let memberBots: [BotProfile]
-    let statusForBot: (BotProfile) -> HomeFilterKind
-    let lastPreview: String?
+    let row: HomeRoomRowSnapshot
     var highlightQuery: String? = nil
     let onOpen: () -> Void
     let onTogglePin: () -> Void
@@ -242,11 +236,11 @@ struct HomeRoomListRow: View {
     let onDelete: () -> Void
 
     private var subtitleText: String {
-        if status == .needsReply { return BloubActivity.notify.replyStatus }
-        if let speakerID, let speaker = memberBots.first(where: { $0.id == speakerID }) {
-            return "\(speaker.name) · \((speakerPhase ?? .thinking).replyStatus)"
+        if row.status == .needsReply { return BloubActivity.notify.replyStatus }
+        if let speakerID = row.speakerID, let speaker = row.members.first(where: { $0.id == speakerID }) {
+            return "\(speaker.name) · \((row.speakerPhase ?? .thinking).replyStatus)"
         }
-        return status == .working ? AppLocalized("Working…") : status.restingSubtitle(lastPreview)
+        return row.status == .working ? AppLocalized("Working…") : row.status.restingSubtitle(row.lastPreview)
     }
 
     var body: some View {
@@ -258,8 +252,7 @@ struct HomeRoomListRow: View {
             avatar: {
                 HomeRoomAvatarView(
                     room: room,
-                    members: memberBots,
-                    statusForBot: statusForBot,
+                    row: row,
                     size: HomeDockMetrics.rowAvatarSize
                 )
                 .matchedGeometryEffect(id: HomeChatItem.room(room).id, in: motion)

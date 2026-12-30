@@ -179,7 +179,7 @@ enum RequestBodyPatcher {
                       let imageInfo = images[toolUseId] else { continue }
 
                 let textContent = content[ci]["content"] as? String ?? ""
-                let base64 = imageInfo.data.base64EncodedString()
+                let base64 = ImageBase64Cache.shared.encode(imageInfo.data)
 
                 // Build multi-part content array
                 var contentArray: [[String: Any]] = [

@@ -19,10 +19,14 @@ final class MemoryDefaults {
     func set(_ value: Any, forKey key: String) { values[key] = value }
     func removeObject(forKey key: String) { values[key] = nil }
     func dictionary(forKey key: String) -> [String: Any]? { values[key] as? [String: Any] }
+    func integer(forKey key: String) -> Int { values[key] as? Int ?? 0 }
     func double(forKey key: String) -> Double { values[key] as? Double ?? 0 }
     func bool(forKey key: String) -> Bool { values[key] as? Bool ?? false }
 }
-struct Log { func info(_ text: String) {} }
+struct Log {
+    func info(_ text: String) {}
+    func error(_ text: String) { fatalError(text) }
+}
 actor Store {
     let iCloudLogger = Log()
     let syncZoneName = "test"
@@ -30,9 +34,19 @@ actor Store {
     var historicalScanTask: Task<Void, Never>?
     var staged: [String] = []
     func countDirtyRecords() -> (total: Int, byType: [String: Int]) { (0, [:]) }
-    func stageSessionAndChildrenForReupload(sessionId: String, priority: Int) {
+    \(section("    struct ReuploadBatch", "    // Actor-isolated."))
+    var reuploadBatch: ReuploadBatch?
+    var sends = 0
+    func scheduleDirtySend() {
+        precondition(sqlite3_get_autocommit(db) != 0)
+        sends += 1
+    }
+    func stageSessionAndChildrenForReupload(sessionId: String, priority: Int) -> Bool {
         precondition(priority == 1)
+        precondition(sqlite3_get_autocommit(db) == 0)
         staged.append(sessionId)
+        reuploadBatch?.wrote = true
+        return true
     }
     func bindText(_ stmt: OpaquePointer?, index: Int32, value: String) {
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -58,15 +72,15 @@ actor Store {
             INSERT INTO sessions VALUES ('empty', 1700000001.5);
             """
         precondition(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
-        markAllLocalForReupload()
-        precondition(staged.count == 100)
+        precondition(markAllLocalForReupload())
+        precondition(staged.count == 100 && sends == 1)
         let first = historicalScanTask!
-        markAllLocalForReupload()
+        precondition(markAllLocalForReupload())
         precondition(first == historicalScanTask)
         _ = clearMigrationBacklog()
         precondition(historicalScanTask == nil && first.isCancelled)
         await first.value
-        precondition(staged.count == 100)
+        precondition(staged.count == 100 && sends == 1)
 
         // Resume after cancellation. A forced restart supersedes the queued
         // scan, and simultaneous normal kicks must all share its replacement.
@@ -77,11 +91,11 @@ actor Store {
         precondition(replaced.isCancelled && active != replaced)
         await withTaskGroup(of: Void.self) { group in
             for _ in 0..<12 {
-                group.addTask { await self.markAllLocalForReupload() }
+                group.addTask { _ = await self.markAllLocalForReupload() }
             }
         }
         await active.value
-        precondition(staged.count == 301 && Set(staged).count == 301 && !staged.contains("empty"))
+        precondition(sends == 4 && staged.count == 301 && Set(staged).count == 301 && !staged.contains("empty"))
         precondition(MemoryDefaults.standard.double(forKey: Self.backlogTimestampKey) == 0)
 
         // Timestamp-only checkpoints from earlier versions should replay
@@ -89,16 +103,18 @@ actor Store {
         saveBacklogCursor((id: "9999", updatedAt: 1700000001.5))
         precondition(backlogWindow(before: 1700000000.5)?.first?.id == "0000")
         precondition(sqlite3_exec(db, "DROP TABLE messages", nil, nil, nil) == SQLITE_OK)
-        precondition(backlogWindow() == nil)
+        precondition(backlogWindow() == nil && !markAllLocalForReupload(force: true))
         print("Backlog pagination, cancellation and concurrent restarts passed")
     }
 }
 await Store().verify()
 """#
 
+// Foundation.Process is available only on the test host.
+#if os(macOS) || os(Linux)
 let process = Process()
 process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-process.arguments = ["swift", "-"]
+process.arguments = ["swift"] + CommandLine.arguments.dropFirst() + ["-"]
 let pipe = Pipe()
 process.standardInput = pipe
 try process.run()
@@ -106,3 +122,4 @@ pipe.fileHandleForWriting.write(Data(script.utf8))
 pipe.fileHandleForWriting.closeFile()
 process.waitUntilExit()
 exit(process.terminationStatus)
+#endif

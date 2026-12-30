@@ -117,7 +117,7 @@ final class AntigravityAgentProvider: AgentProvider {
                         parts.append(["text": GeminiAgentProvider.narratedToolResult(name: resolvedName, content: content)])
                         if let data = imageData {
                             let mime = imageMimeType ?? "image/jpeg"
-                            parts.append(["inlineData": ["mimeType": mime, "data": data.base64EncodedString()]])
+                            parts.append(["inlineData": ["mimeType": mime, "data": ImageBase64Cache.shared.encode(data)]])
                         }
                     } else {
                         var frPart = GeminiConversation.functionResponsePart(
@@ -131,12 +131,12 @@ final class AntigravityAgentProvider: AgentProvider {
                         parts.append(frPart)
                         if let data = imageData {
                             let mime = imageMimeType ?? "image/jpeg"
-                            parts.append(["inlineData": ["mimeType": mime, "data": data.base64EncodedString()]])
+                            parts.append(["inlineData": ["mimeType": mime, "data": ImageBase64Cache.shared.encode(data)]])
                         }
                     }
 
                 case .imageData(let data, let mimeType, _):
-                    let base64 = data.base64EncodedString()
+                    let base64 = ImageBase64Cache.shared.encode(data)
                     parts.append(["inlineData": ["mimeType": mimeType, "data": base64]])
                 }
             }

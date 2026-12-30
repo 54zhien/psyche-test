@@ -29,7 +29,9 @@
 // Run: swift src/ios/PsycheTests/Standalone/ImageRealIosDTests.swift
 // IOSD_JSON=<path> exports every measured value.
 import Foundation
+#if !IMAGE_WIRE_ONLY
 import CryptoKit
+#endif
 
 setvbuf(stdout, nil, _IOLBF, 0)
 var failures = 0
@@ -67,6 +69,7 @@ func source(_ rel: String) -> String {
     }
     return s
 }
+#if !IMAGE_WIRE_ONLY
 func sh(_ args: [String]) -> (Int32, String) {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
@@ -79,6 +82,7 @@ func sh(_ args: [String]) -> (Int32, String) {
     p.waitUntilExit()
     return (p.terminationStatus, String(decoding: data, as: UTF8.self))
 }
+#endif
 func block(_ rel: String, _ name: String) -> String {
     let src = source(rel)
     guard let b = src.range(of: "// BEGIN \(name)"), let e = src.range(of: "// END \(name)") else {
@@ -88,7 +92,7 @@ func block(_ rel: String, _ name: String) -> String {
 }
 /// One line for a `let` / `var`, through the matching brace otherwise.
 func decl(_ rel: String, _ signature: String) -> String {
-    let src = source(rel)
+    let src = source(rel).replacingOccurrences(of: "\r\n", with: "\n")
     guard let hit = src.range(of: signature) else { drift.append("\(rel): \(signature.trimmingCharacters(in: .whitespaces))"); return "" }
     let lineStart = src[..<hit.lowerBound].lastIndex(of: "\n").map { src.index(after: $0) } ?? src.startIndex
     let chars = Array(src[lineStart...])
@@ -140,6 +144,41 @@ let CPC = "Agent/Chat/ContentPart+ProviderConversion.swift"
 let MISC = "Agent/Chat/AIChatViewModel+Misc.swift"
 let RB = "Agent/Chat/AIChatViewModel+RequestBudget.swift"
 
+// The offline wire test and the Catalyst harness compile these same
+// declarations. Keep the cache with the converters that call it.
+let imageWireSource: String = {
+    var out = ""
+    func emit(_ s: String) { out += s + "\n" }
+    emit(decl(CPC, "final class ImageBase64Cache:"))
+    emit("""
+    final class GeminiAgentProvider {
+        let model: LLMModel
+        var toolCallMetadataMap: [String: ToolCallMetadata] = [:]
+        init(model: LLMModel) { self.model = model }
+    """)
+    emit(decl(GEM, "    func convertMessages(_ messages: [AgentMessage]) -> [[String: Any]] {"))
+    emit(decl(GEM, "    static func narratedToolCall("))
+    emit(decl(GEM, "    static func narratedToolResult("))
+    emit(decl(GEM, "    static let narratedResultLimit"))
+    emit("}")
+    emit(decl(GEMP, "enum GeminiConversation"))
+    emit("""
+    final class AntigravityAgentProvider {
+        let model: LLMModel
+        var toolCallMetadataMap: [String: ToolCallMetadata] = [:]
+        init(model: LLMModel) { self.model = model }
+    """)
+    emit(decl(AG, "    private var isClaude: Bool"))
+    emit(decl(AG, "    func convertMessages(_ messages: [AgentMessage]) -> [[String: Any]] {"))
+    emit("}")
+    return out
+}()
+
+#if IMAGE_WIRE_ONLY
+// scripts/tests/test_ios_background_performance.py compiles and runs this on Linux.
+precondition(drift.isEmpty, drift.joined(separator: "\n"))
+print(imageWireSource)
+#else
 // MARK: - Wiring (the production paths call what the tests call)
 
 print("Real entry points and wiring")
@@ -222,27 +261,7 @@ for a in ["static let encryptedReasoningMarker", "static let responsesAPIProvide
           "static let maxChatCompletionsIdLength", "static let maxResponsesAPIIdLength"] { emit(decl(OAI, a)) }
 emit("}")
 
-emit("""
-final class GeminiAgentProvider {
-    let model: LLMModel
-    var toolCallMetadataMap: [String: ToolCallMetadata] = [:]
-    init(model: LLMModel) { self.model = model }
-""")
-emit(decl(GEM, "    func convertMessages(_ messages: [AgentMessage]) -> [[String: Any]] {"))
-emit(decl(GEM, "    static func narratedToolCall("))
-emit(decl(GEM, "    static func narratedToolResult("))
-emit(decl(GEM, "    static let narratedResultLimit"))
-emit("}")
-emit(decl(GEMP, "enum GeminiConversation"))
-emit("""
-final class AntigravityAgentProvider {
-    let model: LLMModel
-    var toolCallMetadataMap: [String: ToolCallMetadata] = [:]
-    init(model: LLMModel) { self.model = model }
-""")
-emit(decl(AG, "    private var isClaude: Bool"))
-emit(decl(AG, "    func convertMessages(_ messages: [AgentMessage]) -> [[String: Any]] {"))
-emit("}")
+emit(imageWireSource)
 
 // Anthropic: provider shim with the two methods the parameter uses (real code).
 emit("""
@@ -407,3 +426,4 @@ for phase in ["live", "rebuilt"] {
 print(String(format: "\nSuite time %.1fs; known gaps: %d", Date().timeIntervalSince(started), gaps))
 print(failures == 0 ? "ALL PASSED (characterization)" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)
+#endif

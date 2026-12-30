@@ -730,7 +730,7 @@ private extension LLMMessage {
             let source = ImageSource(
                 type: .base64,
                 mediaType: mediaType,
-                data: img.data.base64EncodedString()
+                data: ImageBase64Cache.shared.encode(img.data)
             )
             parts.append(.image(source))
         }

@@ -151,7 +151,7 @@ func matchBrace(_ s: [Character], from open: Int) -> Int? {
 var drift: [String] = []
 /// Whole declaration starting on the line that contains `anchor`.
 func decl(_ file: String, _ anchor: String) -> String {
-    let text = src(file)
+    let text = src(file).replacingOccurrences(of: "\r\n", with: "\n")
     guard let r = text.range(of: anchor) else { drift.append("\(file): `\(anchor)`"); return "" }
     let lineStart = text[..<r.lowerBound].lastIndex(of: "\n").map { text.index(after: $0) } ?? text.startIndex
     let chars = Array(text[lineStart...])
@@ -219,6 +219,41 @@ let OAUTH = "Providers/Anthropic/OAuthHTTPClient.swift"
 let VGR = "Providers/VisionModelResolver.swift"
 let BUM = "Agent/BrowserUse/BrowserUseManager+Navigation.swift"
 
+// The offline wire test and the Catalyst harness compile these same
+// declarations. Keep the cache with the converters that call it.
+let imageWireSource: String = {
+    var out = ""
+    func emit(_ s: String) { out += s + "\n" }
+    emit(decl(CPC, "final class ImageBase64Cache:"))
+    emit("""
+    final class GeminiAgentProvider {
+        let model: LLMModel
+        var toolCallMetadataMap: [String: ToolCallMetadata] = [:]
+        init(model: LLMModel) { self.model = model }
+    """)
+    emit(decl(GEM, "    func convertMessages(_ messages: [AgentMessage]) -> [[String: Any]] {"))
+    emit(decl(GEM, "    static func narratedToolCall("))
+    emit(decl(GEM, "    static func narratedToolResult("))
+    emit(decl(GEM, "    static let narratedResultLimit"))
+    emit("}")
+    emit(decl(GEMP, "enum GeminiConversation"))
+    emit("""
+    final class AntigravityAgentProvider {
+        let model: LLMModel
+        var toolCallMetadataMap: [String: ToolCallMetadata] = [:]
+        init(model: LLMModel) { self.model = model }
+    """)
+    emit(decl(AG, "    private var isClaude: Bool"))
+    emit(decl(AG, "    func convertMessages(_ messages: [AgentMessage]) -> [[String: Any]] {"))
+    emit("}")
+    return out
+}()
+
+#if IMAGE_WIRE_ONLY
+// scripts/tests/test_ios_background_performance.py compiles and runs this on Linux.
+precondition(drift.isEmpty, drift.joined(separator: "\n"))
+print(imageWireSource)
+#else
 // MARK: - Generate Extracted.swift
 
 var out = """
@@ -401,27 +436,7 @@ for a in ["static let encryptedReasoningMarker", "static let responsesAPIProvide
 emit("}")
 
 // --- Gemini + Antigravity
-emit("""
-final class GeminiAgentProvider {
-    let model: LLMModel
-    var toolCallMetadataMap: [String: ToolCallMetadata] = [:]
-    init(model: LLMModel) { self.model = model }
-""")
-emit(decl(GEM, "    func convertMessages(_ messages: [AgentMessage]) -> [[String: Any]] {"))
-emit(decl(GEM, "    static func narratedToolCall("))
-emit(decl(GEM, "    static func narratedToolResult("))
-emit(decl(GEM, "    static let narratedResultLimit"))
-emit("}")
-emit(decl(GEMP, "enum GeminiConversation"))
-emit("""
-final class AntigravityAgentProvider {
-    let model: LLMModel
-    var toolCallMetadataMap: [String: ToolCallMetadata] = [:]
-    init(model: LLMModel) { self.model = model }
-""")
-emit(decl(AG, "    private var isClaude: Bool"))
-emit(decl(AG, "    func convertMessages(_ messages: [AgentMessage]) -> [[String: Any]] {"))
-emit("}")
+emit(imageWireSource)
 
 // --- Anthropic (SwiftAnthropic request model + RequestBodyPatcher)
 emit("""
@@ -708,3 +723,4 @@ let total = Date().timeIntervalSince(suiteStart)
 print("\nSuite time \(String(format: "%.1f", total))s; known gaps: \(gaps.count)")
 print(failures == 0 ? "✅ ALL PASSED (characterization)" : "❌ \(failures) FAILED")
 exit(failures == 0 ? 0 : 1)
+#endif

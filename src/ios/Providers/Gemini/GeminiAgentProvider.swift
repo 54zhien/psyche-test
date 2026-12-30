@@ -218,7 +218,7 @@ final class GeminiAgentProvider: AgentProvider {
                         // Still include image data if present
                         if let data = imageData {
                             let mime = imageMimeType ?? "image/jpeg"
-                            parts.append(["inlineData": ["mimeType": mime, "data": data.base64EncodedString()]])
+                            parts.append(["inlineData": ["mimeType": mime, "data": ImageBase64Cache.shared.encode(data)]])
                         }
                     } else {
                         // [T-gemini-empty-part-oneof-400] Never ship an empty
@@ -229,12 +229,12 @@ final class GeminiAgentProvider: AgentProvider {
                         ))
                         if let data = imageData {
                             let mime = imageMimeType ?? "image/jpeg"
-                            parts.append(["inlineData": ["mimeType": mime, "data": data.base64EncodedString()]])
+                            parts.append(["inlineData": ["mimeType": mime, "data": ImageBase64Cache.shared.encode(data)]])
                         }
                     }
 
                 case .imageData(let data, let mimeType, _):
-                    let base64 = data.base64EncodedString()
+                    let base64 = ImageBase64Cache.shared.encode(data)
                     parts.append(["inlineData": ["mimeType": mimeType, "data": base64]])
                 }
             }

@@ -1,7 +1,6 @@
 //  Resolves which Home status capsule (Working / Needs Reply / Idle /
-//  Failed / Scheduled) each Bot and room belongs to. The snapshot stores only
-//  value-type inputs so it is cheap to build once per Home body pass and can
-//  be unit-tested without touching the shared activity singletons.
+//  Failed / Scheduled) each Bot and room belongs to. Keep transient tool
+//  captions, iteration counts and speaker animations out of this calculation.
 
 import Foundation
 
@@ -26,6 +25,7 @@ struct HomeStatusSnapshot {
     private let latestRoomActivityByBotId: [String: BotRoomActivityEntry]
     private let activityFreshness: TimeInterval
     private let now: TimeInterval
+    let nextActivityChange: TimeInterval
 
     init(
         activeSessionIds: Set<String> = [],
@@ -69,64 +69,36 @@ struct HomeStatusSnapshot {
         }
         self.botSessionIds = sessionMap
 
+        // Only the latest activity for a room or bot participates in status.
+        // Superseded history and idle entries need no timer wakeups.
+        let instant = now.timeIntervalSince1970
+        var nextChange = TimeInterval.infinity
+        func consider(_ entry: BotRoomActivityEntry) {
+            guard entry.at > 0, entry.activity != .idle else { return }
+            let start = entry.at - 5
+            let end = entry.at + activityFreshness
+            if start > instant {
+                nextChange = min(nextChange, start)
+            } else if end >= instant {
+                // The freshness window includes the exact end timestamp.
+                nextChange = min(nextChange, end.nextUp)
+            }
+        }
+
         var latestByBot: [String: BotRoomActivityEntry] = [:]
         for room in rooms {
-            for entry in room.activities where !entry.botId.isEmpty {
+            var latest: BotRoomActivityEntry?
+            for entry in room.activities {
+                if entry.at > (latest?.at ?? -.infinity) { latest = entry }
+                guard !entry.botId.isEmpty else { continue }
                 if let existing = latestByBot[entry.botId], existing.at >= entry.at { continue }
                 latestByBot[entry.botId] = entry
             }
+            if let latest { consider(latest) }
         }
+        for entry in latestByBot.values { consider(entry) }
+        self.nextActivityChange = nextChange
         self.latestRoomActivityByBotId = latestByBot
-    }
-
-    /// Builds a snapshot from the app's live activity sources. Call on the
-    /// main actor; the resulting value can be read from anywhere.
-    @MainActor
-    static func live(
-        bots: [BotProfile],
-        sessionIndex: HomeSessionIndex,
-        rooms: [BotRoom],
-        tracker: SessionActivityTracker,
-        approvals: BotApprovalCenter,
-        orchestrator: BotRoomOrchestrator,
-        routineBotIDs: Set<String> = [],
-        routineRoomIDs: Set<String> = [],
-        failedSessionIDs: Set<String> = [],
-        pendingAsks: Set<String> = [],
-        now: Date = Date()
-    ) -> HomeStatusSnapshot {
-        let activeIds = tracker.activeSessions
-        // The live turn can start before the first message is saved, or
-        // while the roster still points at the preceding segment.
-        var sessionsByBot = sessionIndex.sessionIDsByBot
-        for sessionID in activeIds {
-            if let botID = tracker.liveBotID(sessionID), !botID.isEmpty,
-               sessionsByBot[botID]?.contains(sessionID) != true {
-                sessionsByBot[botID, default: []].insert(sessionID)
-            }
-        }
-        let userAskSessionIds = Set(tracker.sessionToolInfo.compactMap { entry -> String? in
-            guard activeIds.contains(entry.key),
-                  Self.leafToolName(entry.value.toolName) == "user_ask" else { return nil }
-            return entry.key
-        })
-        let pendingApprovalBotIds = Set(approvals.pending.map(\.botId).filter { !$0.isEmpty })
-        return HomeStatusSnapshot(
-            activeSessionIds: activeIds,
-            delegatingSessionIds: tracker.delegatingSessions,
-            scheduledSessionIds: tracker.scheduledSessions,
-            failedSessionIds: tracker.failedSessions.union(failedSessionIDs),
-            routineBotIDs: routineBotIDs,
-            routineRoomIDs: routineRoomIDs,
-            userAskSessionIds: userAskSessionIds.union(pendingAsks),
-            pendingApprovalBotIds: pendingApprovalBotIds,
-            activeRoundRoomIds: orchestrator.activeRoundRoomIds,
-            activeSpeakerByRoom: orchestrator.activeSpeakerByRoom,
-            rooms: rooms,
-            sessionIDsByBot: sessionsByBot,
-            bots: bots,
-            now: now
-        )
     }
 
     // MARK: - Classification
@@ -209,9 +181,82 @@ struct HomeStatusSnapshot {
         let age = now - entry.at
         return age >= -5 && age <= activityFreshness
     }
+}
 
-    private static func leafToolName(_ raw: String) -> String {
+/// The tracker also publishes progress text and loop counters. Only a change
+/// to these signals can affect a status or the active filter.
+struct HomeTrackerSignals: Equatable {
+    var active: Set<String> = []
+    var delegating: Set<String> = []
+    var scheduled: Set<String> = []
+    var failed: Set<String> = []
+    var liveBots: [String: String] = [:]
+    var asking: Set<String> = []
+
+    static func capture(active: Set<String>, delegating: Set<String>, scheduled: Set<String>, failed: Set<String>,
+                        owner: (String) -> String?, toolName: (String) -> String?) -> Self {
+        var signals = Self(active: active, delegating: delegating, scheduled: scheduled, failed: failed)
+        for id in active {
+            if let botID = owner(id), !botID.isEmpty { signals.liveBots[id] = botID }
+            if let name = toolName(id), isAskTool(name) { signals.asking.insert(id) }
+        }
+        return signals
+    }
+
+    private static func isAskTool(_ raw: String) -> Bool {
         let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return normalized.split(separator: "__").last.map(String.init) ?? normalized
+        return (normalized.split(separator: "__").last.map(String.init) ?? normalized) == "user_ask"
+    }
+
+    func snapshot(bots: [BotProfile], rooms: [BotRoom], sessionIDsByBot: [String: Set<String>],
+                  routineBotIDs: Set<String>, routineRoomIDs: Set<String>, persistedFailures: Set<String>,
+                  pendingAsks: Set<String>, pendingApprovals: Set<String>, activeRounds: Set<String>,
+                  speakers: [String: String], now: Date = Date()) -> HomeStatusSnapshot {
+        // A live turn may precede its first saved message or point at a new segment.
+        var sessions = sessionIDsByBot
+        for (sessionID, botID) in liveBots where sessions[botID]?.contains(sessionID) != true {
+            sessions[botID, default: []].insert(sessionID)
+        }
+        return HomeStatusSnapshot(
+            activeSessionIds: active, delegatingSessionIds: delegating, scheduledSessionIds: scheduled,
+            failedSessionIds: failed.union(persistedFailures),
+            routineBotIDs: routineBotIDs, routineRoomIDs: routineRoomIDs,
+            userAskSessionIds: asking.union(pendingAsks), pendingApprovalBotIds: pendingApprovals,
+            activeRoundRoomIds: activeRounds, activeSpeakerByRoom: speakers, rooms: rooms,
+            sessionIDsByBot: sessions, bots: bots, now: now
+        )
+    }
+}
+
+/// Owned only while Home is visible. The app can suspend with a pending
+/// deadline, so foregrounding also requests a fresh wall-clock snapshot.
+@MainActor
+final class HomeActivityRefresh {
+    private var expiration: Task<Void, Never>?
+    private var observer: NSObjectProtocol?
+    private let refresh: () -> Void
+
+    init(foreground: Notification.Name, refresh: @escaping () -> Void) {
+        self.refresh = refresh
+        observer = NotificationCenter.default.addObserver(forName: foreground, object: nil, queue: nil) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.refresh() }
+        }
+    }
+
+    func schedule(at deadline: TimeInterval) {
+        expiration?.cancel()
+        expiration = nil
+        guard deadline.isFinite else { return }
+        expiration = Task { [weak self] in
+            let delay = max(0, deadline - Date().timeIntervalSince1970)
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.refresh()
+        }
+    }
+
+    deinit {
+        expiration?.cancel()
+        if let observer { NotificationCenter.default.removeObserver(observer) }
     }
 }

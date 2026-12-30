@@ -54,11 +54,7 @@ extension ContentView {
         let restingInset = concentricEdgeInset
         let topHeight = topSafeArea + HomeDockMetrics.topBarInsetHeight
 
-        return HomeBotListScrollBody(
-            controls: homeControls,
-            homeSessions: homeSessions,
-            topInset: topHeight,
-            bottomInset: 34,
+        let actions = HomeListActions(
             onOpenBot: { bot in
                 PsycheHaptics.play(.navigate)
                 openBot(bot)
@@ -114,6 +110,8 @@ extension ContentView {
                 }
             }
         )
+        return HomeBotListScrollBody(controls: homeControls, homeSessions: homeSessions,
+                                     topInset: topHeight, bottomInset: 34, actions: actions)
         .overlay(alignment: .top) {
             HomeTopFade(height: topHeight)
         }
@@ -289,20 +287,7 @@ extension ContentView {
 
 // MARK: - ScrollView Body
 
-private struct HomeBotListScrollBody: View {
-    @ObservedObject private var botStore = BotStore.shared
-    @ObservedObject private var botRoomStore = BotRoomStore.shared
-    @ObservedObject private var activityTracker = SessionActivityTracker.shared
-    @ObservedObject private var asks = UserAskCenter.shared
-    @ObservedObject private var approvalCenter = BotApprovalCenter.shared
-    @ObservedObject private var roomOrchestrator = BotRoomOrchestrator.shared
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    @ObservedObject var controls: HomeListControls
-    let homeSessions: HomeSessionIndex
-    let topInset: CGFloat
-    let bottomInset: CGFloat
-
+private struct HomeListActions {
     let onOpenBot: (BotProfile) -> Void
     let onEditBot: (BotProfile) -> Void
     let onNewBot: (Bool) -> Void
@@ -314,63 +299,56 @@ private struct HomeBotListScrollBody: View {
     let onRoomSettings: (BotRoom) -> Void
     let onOpenSession: (String) -> Void
     var onOpenHistory: (ChatStore.HomeHit) -> Void = { _ in }
+}
 
+private struct HomeBotListScrollBody: View {
+    @StateObject private var model: HomeRosterModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var avatarMotion
-    @ObservedObject private var locks = SessionLockStore.shared
     @State private var routineRevision = 0
-    @State private var routineBotIDs = Set<String>()
-    @State private var routineRoomIDs = Set<String>()
-    @State private var persistedFailures = Set<String>()
 
-    @ObservedObject private var directPreviews = BotStore.shared.homePreviews
+    let homeSessions: HomeSessionIndex
+    let topInset: CGFloat
+    let bottomInset: CGFloat
+    let actions: HomeListActions
 
-    private var statusSnapshot: HomeStatusSnapshot {
-        HomeStatusSnapshot.live(
-            bots: botStore.bots,
-            sessionIndex: homeSessions,
-            rooms: botRoomStore.rooms,
-            tracker: activityTracker,
-            approvals: approvalCenter,
-            orchestrator: roomOrchestrator,
-            routineBotIDs: routineBotIDs,
-            routineRoomIDs: routineRoomIDs,
-            failedSessionIDs: persistedFailures,
-            pendingAsks: Set(asks.asks.values.filter { $0.state == .pending }.map(\.sessionId))
-        )
+    init(controls: HomeListControls, homeSessions: HomeSessionIndex, topInset: CGFloat,
+         bottomInset: CGFloat, actions: HomeListActions) {
+        _model = StateObject(wrappedValue: HomeRosterModel(controls: controls, sessions: homeSessions))
+        self.homeSessions = homeSessions
+        self.topInset = topInset
+        self.bottomInset = bottomInset
+        self.actions = actions
     }
 
     var body: some View {
         GeometryReader { viewport in
             roster(emptyHeight: max(0, viewport.size.height - viewport.safeAreaInsets.bottom - topInset - bottomInset))
         }
+        .onAppear { model.start(sessions: homeSessions) }
+        .onDisappear { model.stop() }
+        .onChange(of: ObjectIdentifier(homeSessions)) { _ in model.updateSessions(homeSessions) }
     }
 
     private func roster(emptyHeight: CGFloat) -> some View {
-        let searchQuery = controls.query
+        let searchQuery = model.query
         let isSearching = !searchQuery.isEmpty
-        let activeHomeFilter = controls.filter
-        let snapshot = statusSnapshot
-        let previews = directPreviews.entries
-        let result = HomeRoster(
-            bots: botStore.bots, rooms: botRoomStore.rooms,
-            snapshot: snapshot, filter: activeHomeFilter,
-            search: isSearching ? searchQuery : nil,
-            timestamp: { botTimestamp($0, preview: previews[$0.id]) }
-        )
+        let activeHomeFilter = model.filter
+        let result = model.roster
         // Keep UIScrollView (and the keyboard it interacts with) mounted
         // across the first character. Replacing the scroll view here
         // resigns the dock's first responder in the middle of input.
         return ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if let persistenceError = botStore.lastPersistenceError {
+                    if let persistenceError = model.persistenceError {
                         persistenceWarningBanner(persistenceError)
                             .zIndex(2)
                     }
                     if !isSearching && result.isEmpty && activeHomeFilter == nil {
-                        if botStore.lastPersistenceError == nil {
-                            HomeFirstBotGuide(ready: botStore.hasBootstrapped && botRoomStore.hasBootstrapped) {
-                                onNewBot(false)
+                        if model.persistenceError == nil {
+                            HomeFirstBotGuide(ready: model.ready) {
+                                actions.onNewBot(false)
                             }
                             .frame(maxWidth: .infinity, minHeight: emptyHeight)
                         }
@@ -379,12 +357,11 @@ private struct HomeBotListScrollBody: View {
                             HomeStarStrip(
                                 items: result.stars,
                                 motion: avatarMotion,
-                                memberBots: memberBots,
-                                statusForBot: { snapshot.status(for: $0) },
-                                onOpenBot: onOpenBot, onEditBot: onEditBot,
-                                onToggleBotPin: onTogglePin, onDeleteBot: onDeleteBot,
-                                onOpenRoom: onOpenRoom, onRoomSettings: onRoomSettings,
-                                onDeleteRoom: onDeleteRoom, onToggleRoomPin: onToggleRoomPin
+                                model: model,
+                                onOpenBot: actions.onOpenBot, onEditBot: actions.onEditBot,
+                                onToggleBotPin: actions.onTogglePin, onDeleteBot: actions.onDeleteBot,
+                                onOpenRoom: actions.onOpenRoom, onRoomSettings: actions.onRoomSettings,
+                                onDeleteRoom: actions.onDeleteRoom, onToggleRoomPin: actions.onToggleRoomPin
                             )
                             .anchorPreference(key: HomeTempleStarBounds.self, value: .bounds) { $0 }
                             .padding(.bottom, result.rows.isEmpty ? 0 : 8)
@@ -394,10 +371,9 @@ private struct HomeBotListScrollBody: View {
                             Group {
                                 switch item {
                                 case .bot(let bot):
-                                    botRow(bot, preview: previews[bot.id], status: snapshot.status(for: bot),
-                                           highlightQuery: isSearching ? searchQuery : nil)
+                                    botRow(bot, highlightQuery: isSearching ? searchQuery : nil)
                                 case .room(let room):
-                                    roomRow(room, snapshot: snapshot, highlightQuery: isSearching ? searchQuery : nil)
+                                    roomRow(room, highlightQuery: isSearching ? searchQuery : nil)
                                 }
                             }
                             .overlay(alignment: .bottom) {
@@ -409,7 +385,7 @@ private struct HomeBotListScrollBody: View {
                     }
                     if isSearching {
                         HomeHistoryResults(query: searchQuery, hasNameMatches: !result.rows.isEmpty,
-                                           onOpenHit: onOpenHistory)
+                                           onOpenHit: actions.onOpenHistory)
                     }
                 }
                 .padding(.top, topInset)
@@ -453,70 +429,55 @@ private struct HomeBotListScrollBody: View {
             let routines = await BotAppServices.shared.routineEngine.listRoutines()
             guard !Task.isCancelled else { return }
             let enabled = routines.filter { $0.enabled && $0.pause == nil }
-            routineBotIDs = Set(enabled.map(\.botId))
-            routineRoomIDs = Set(enabled.compactMap(\.target.roomId) + enabled.compactMap(\.deliverToRoomId))
+            model.updateRoutines(bots: Set(enabled.map(\.botId)),
+                                 rooms: Set(enabled.compactMap(\.target.roomId) + enabled.compactMap(\.deliverToRoomId)))
         }
         .onReceive(NotificationCenter.default.publisher(for: .sessionDidUpdate)
             .throttle(for: .milliseconds(350), scheduler: RunLoop.main, latest: true)) { _ in
-                directPreviews.refresh()
+                BotStore.shared.homePreviews.refresh()
             }
         .task(id: ObjectIdentifier(homeSessions)) {
-            directPreviews.refresh()
+            BotStore.shared.homePreviews.refresh()
         }
         .task(id: homeSessions.newestUpdate) {
             let failures = await ChatStore.shared.loadLatestSessionErrors()
             guard !Task.isCancelled else { return }
-            persistedFailures = Set(failures.map(\.sessionId))
+            model.updateFailures(Set(failures.map(\.sessionId)))
         }
     }
 
     // MARK: - Rows
 
-    private func botTimestamp(_ bot: BotProfile, preview: HomeSessionIndex.DirectPreview?) -> Date {
-        preview?.updatedAt
-            ?? bot.activeSessionId.flatMap { homeSessions.byID[$0]?.updatedAt }
-            ?? bot.updatedAt
+    @ViewBuilder
+    private func botRow(_ bot: BotProfile, highlightQuery: String?) -> some View {
+        if let state = model.bots[bot.id] {
+            HomeRowContent(state: state) { row in
+                HomeBotListRow(
+                    bot: bot, motion: avatarMotion, row: row, work: row.presence.work,
+                    highlightQuery: highlightQuery,
+                    onOpen: { actions.onOpenBot(bot) },
+                    onEdit: { actions.onEditBot(bot) },
+                    onTogglePin: { actions.onTogglePin(bot) },
+                    onDelete: { actions.onDeleteBot(bot) }
+                )
+            }
+        }
     }
 
-    private func botRow(_ bot: BotProfile, preview: HomeSessionIndex.DirectPreview?,
-                        status: HomeFilterKind, highlightQuery: String?) -> some View {
-        let locked = locks.protectedSessionIds
-        let hidden = bot.activeSessionId.map(locked.contains) == true
-            || preview.map { locked.contains($0.sessionID) } == true
-        return HomeBotListRow(
-            bot: bot, motion: avatarMotion,
-            status: status,
-            work: BotWorkMotion.home(for: bot),
-            roomPhase: roomOrchestrator.portraitMotion(botID: bot.id, roomID: nil),
-            previewText: hidden ? AppLocalized("Locked") : preview?.text,
-            timestamp: botTimestamp(bot, preview: preview),
-            highlightQuery: highlightQuery,
-            onOpen: { onOpenBot(bot) },
-            onEdit: { onEditBot(bot) },
-            onTogglePin: { onTogglePin(bot) },
-            onDelete: { onDeleteBot(bot) }
-        )
-    }
-
-    private func roomRow(_ room: BotRoom, snapshot: HomeStatusSnapshot, highlightQuery: String?) -> some View {
-        HomeRoomListRow(
-            room: room, motion: avatarMotion,
-            status: snapshot.status(for: room),
-            speakerID: roomOrchestrator.activeSpeakerByRoom[room.id],
-            speakerPhase: roomOrchestrator.speakerPhaseByRoom[room.id],
-            memberBots: memberBots(for: room),
-            statusForBot: { snapshot.status(for: $0) },
-            lastPreview: botRoomStore.lastMessagePreviews[room.id],
-            highlightQuery: highlightQuery,
-            onOpen: { onOpenRoom(room.id) },
-            onTogglePin: { onToggleRoomPin(room) },
-            onSettings: { onRoomSettings(room) },
-            onDelete: { onDeleteRoom(room) }
-        )
-    }
-
-    private func memberBots(for room: BotRoom) -> [BotProfile] {
-        room.memberBotIds.compactMap { botStore.bot(id: $0) }
+    @ViewBuilder
+    private func roomRow(_ room: BotRoom, highlightQuery: String?) -> some View {
+        if let state = model.rooms[room.id] {
+            HomeRowContent(state: state) { row in
+                HomeRoomListRow(
+                    room: room, motion: avatarMotion, row: row,
+                    highlightQuery: highlightQuery,
+                    onOpen: { actions.onOpenRoom(room.id) },
+                    onTogglePin: { actions.onToggleRoomPin(room) },
+                    onSettings: { actions.onRoomSettings(room) },
+                    onDelete: { actions.onDeleteRoom(room) }
+                )
+            }
+        }
     }
 
     // MARK: - Persistence Banner
@@ -536,8 +497,8 @@ private struct HomeBotListScrollBody: View {
 
             Button("Retry") {
                 Task { @MainActor in
-                    await botStore.reload()
-                    await botStore.rebootstrapIfEmpty()
+                    await BotStore.shared.reload()
+                    await BotStore.shared.rebootstrapIfEmpty()
                 }
             }
             .font(.system(size: 12, weight: .semibold))
@@ -548,7 +509,7 @@ private struct HomeBotListScrollBody: View {
             .buttonStyle(.plain)
 
             Button {
-                botStore.clearPersistenceError()
+                BotStore.shared.clearPersistenceError()
             } label: {
                 PsycheIconView(systemName: "xmark", size: PsycheIconMetrics.badge)
                     .foregroundStyle(PsycheColors.textTertiary)

@@ -201,7 +201,7 @@ extension OpenAIAgentProvider {
                     if let data = imageData,
                        model.capabilities.supportedModalities.contains(.imageInput) {
                         let mime = imageMime ?? "image/jpeg"
-                        let base64 = data.base64EncodedString()
+                        let base64 = ImageBase64Cache.shared.encode(data)
                         pendingImageCarriers.append([
                             "role": "user",
                             "content": [
@@ -213,7 +213,7 @@ extension OpenAIAgentProvider {
                 case .imageData(let data, let mimeType, let linuxPath):
                     flushImageCarriers()
                     if model.capabilities.supportedModalities.contains(.imageInput) {
-                        let base64 = data.base64EncodedString()
+                        let base64 = ImageBase64Cache.shared.encode(data)
                         // [T-ios-image-path-metadata] Pixels plus the path they
                         // came from, in ONE item so the note cannot be read as a
                         // separate image. Responses uses input_text/input_image

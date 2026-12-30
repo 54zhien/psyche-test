@@ -471,7 +471,7 @@ final class AnthropicAgentProvider: AgentProvider {
                     // (same rule as the toolResult branch above).
                     let downscaled = Self.downscaleForAnthropic(data)
                     let finalData = downscaled ?? data
-                    let base64 = finalData.base64EncodedString()
+                    let base64 = ImageBase64Cache.shared.encode(finalData)
                     let mediaType: MessageParameter.Message.Content.ImageSource.MediaType
                     if downscaled != nil {
                         mediaType = .jpeg

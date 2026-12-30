@@ -24,6 +24,28 @@ extension ChatStore {
         case unrelated, ordinary, roomExecution, missing, unavailable
     }
 
+    struct ReuploadBatch {
+        var failed = false
+        var wrote = false
+        var files = 0
+    }
+
+    // Actor-isolated. No statement is held across an await or reused by a
+    // nested query with the same SQL. closeDatabase also runs before reopen.
+    private func dirtyStatement(_ sql: String) -> OpaquePointer? {
+        if let existing = dirtyStatements[sql] { return existing }
+        var stmt: OpaquePointer?
+        guard let db, sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK,
+              let stmt else { return nil }
+        dirtyStatements[sql] = stmt
+        return stmt
+    }
+
+    private func resetDirtyStatement(_ stmt: OpaquePointer) {
+        sqlite3_reset(stmt)
+        sqlite3_clear_bindings(stmt)
+    }
+
     func ordinaryUploadScope(recordType: String, recordId: String) -> OrdinaryUploadScope {
         let sql: String
         let id: String
@@ -48,10 +70,9 @@ extension ChatStore {
         default:
             return .unrelated
         }
-        var stmt: OpaquePointer?
-        defer { sqlite3_finalize(stmt) }
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return .unavailable }
-        sqlite3_bind_text(stmt, 1, (id as NSString).utf8String, -1, nil)
+        guard let stmt = dirtyStatement(sql) else { return .unavailable }
+        defer { resetDirtyStatement(stmt) }
+        guard sqlite3_bind_text(stmt, 1, id, -1, Self.sqliteTransient) == SQLITE_OK else { return .unavailable }
         let result = sqlite3_step(stmt)
         guard result == SQLITE_ROW else { return result == SQLITE_DONE ? .missing : .unavailable }
         let source = sqlite3_column_text(stmt, 0).map { String(cString: $0) }
@@ -99,7 +120,11 @@ extension ChatStore {
         // upload queue, even when group sync is enabled. Deletions contain
         // only identifiers and may still be needed to remove an old upload.
         if operation != "delete" {
-            switch ordinaryUploadScope(recordType: recordType, recordId: recordId) {
+            let scope = ordinaryUploadScope(recordType: recordType, recordId: recordId)
+            // Policy exclusions and private rooms are normal skips. A failed
+            // lookup must instead abort the window so its cursor can be retried.
+            if scope == .unavailable { reuploadBatch?.failed = true }
+            switch scope {
             case .roomExecution, .missing, .unavailable: return false
             case .ordinary, .unrelated: break
             }
@@ -145,80 +170,57 @@ extension ChatStore {
         let migStatus = UserDefaults.standard.string(forKey: "cloudSync.v2.migrationStatus") ?? "pending"
         let v1Paused = v2Enabled && migStatus != "failed"
         let writeV1Row = !(v1Paused && v2Type != recordType)
-        // v1 dirty row.
-        var stmt: OpaquePointer?
-        // DIAG (T-memory-row-vanish): rows for MemoryGlobalV2/MemoryDailyV2
-        // appear in the markDirty INFO log but never show up in
-        // countDirtyRecords or SyncCore.loadDirtyRecords. Capture
-        // prepare/step errcodes + post-step changes() so we can tell
-        // which layer is dropping the write.
-        var prepareRC: Int32 = 0
-        var stepRC: Int32 = -999
-        var changesAfter: Int32 = -1
-        if writeV1Row {
-            prepareRC = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
-            if prepareRC == SQLITE_OK {
-                sqlite3_bind_text(stmt, 1, (recordType as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(stmt, 2, (recordId as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(stmt, 3, (zoneName as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(stmt, 4, (operation as NSString).utf8String, -1, nil)
-                sqlite3_bind_int(stmt, 5, Int32(priority))
-                sqlite3_bind_double(stmt, 6, now)
-                stepRC = sqlite3_step(stmt)
-                changesAfter = Int32(sqlite3_changes(db))
-            }
-            sqlite3_finalize(stmt)
+        guard let stmt = dirtyStatement(sql) else {
+            reuploadBatch?.failed = true
+            iCloudLogger.error("[iCloud] markDirty prepare failed type=\(recordType) rc=\(sqlite3_errcode(db))")
+            return false
         }
-        if recordType.hasPrefix("Memory") || recordType == "SoulV2" {
-            let errMsg = String(cString: sqlite3_errmsg(db))
-            iCloudLogger.info("[iCloudTrace] markDirty SQL type=\(recordType) id=\(recordId.prefix(20)) prepareRC=\(prepareRC) stepRC=\(stepRC) changes=\(changesAfter) errmsg=\(errMsg) v1RowWritten=\(writeV1Row)")
-        }
-        // v2 dirty row — same record, different recordType name. SyncCore
-        // looks up by V2-suffixed type names, so dual-writing here lets
-        // both engines coexist during the v2 rollout. v1 ignores rows it
-        // doesn't recognize; v2 ignores the un-suffixed names.
-        var v2Written = v2Type == recordType
-        if v2Type != recordType {
-            var v2Stmt: OpaquePointer?
-            if sqlite3_prepare_v2(db, sql, -1, &v2Stmt, nil) == SQLITE_OK {
-                sqlite3_bind_text(v2Stmt, 1, (v2Type as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(v2Stmt, 2, (recordId as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(v2Stmt, 3, (zoneName as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(v2Stmt, 4, (operation as NSString).utf8String, -1, nil)
-                sqlite3_bind_int(v2Stmt, 5, Int32(priority))
-                sqlite3_bind_double(v2Stmt, 6, now)
-                v2Written = sqlite3_step(v2Stmt) == SQLITE_DONE && sqlite3_changes(db) == 1
-            }
-            sqlite3_finalize(v2Stmt)
 
-            // Resurrect cascade was needed under the old soft-tombstone
-            // policy. Now that inbound SessionV2 deletes hard-delete the
-            // row + children, there's no tombstoned state to resurrect
-            // from — if the row is gone, there's no parent for any new
-            // child write to attach to anyway, so the SQL FK / lookups
-            // upstream of markDirty would have already rejected it.
+        func write(_ type: String) -> Bool {
+            defer { resetDirtyStatement(stmt) }
+            guard sqlite3_bind_text(stmt, 1, type, -1, Self.sqliteTransient) == SQLITE_OK,
+                  sqlite3_bind_text(stmt, 2, recordId, -1, Self.sqliteTransient) == SQLITE_OK,
+                  sqlite3_bind_text(stmt, 3, zoneName, -1, Self.sqliteTransient) == SQLITE_OK,
+                  sqlite3_bind_text(stmt, 4, operation, -1, Self.sqliteTransient) == SQLITE_OK,
+                  sqlite3_bind_int(stmt, 5, Int32(priority)) == SQLITE_OK,
+                  sqlite3_bind_double(stmt, 6, now) == SQLITE_OK else { return false }
+            let result = sqlite3_step(stmt)
+            let changes = sqlite3_changes(db)
+            if recordType.hasPrefix("Memory") || recordType == "SoulV2" {
+                let message = String(cString: sqlite3_errmsg(db))
+                iCloudLogger.info("[iCloudTrace] markDirty SQL type=\(type) id=\(recordId.prefix(20)) stepRC=\(result) changes=\(changes) errmsg=\(message)")
+            }
+            return result == SQLITE_DONE && changes == 1
         }
-        guard v2Written, !writeV1Row || (stepRC == SQLITE_DONE && changesAfter == 1) else {
+
+        // Keep both attempts independent during dual-write migration.
+        let v1Written = !writeV1Row || write(recordType)
+        let v2Written = v2Type == recordType || write(v2Type)
+        guard v1Written && v2Written else {
+            reuploadBatch?.failed = true
             iCloudLogger.error("[iCloud] markDirty failed type=\(recordType) id=\(recordId.prefix(8)) op=\(operation)")
             return false
         }
-        // Schedule a debounced send so local changes are uploaded promptly
-        // without triggering a full sync on every individual write.
-        // Skip during agent processing (syncSendDeferred) — flushPendingSyncDirty
-        // will trigger a single send when the agent loop finishes.
-        if !syncSendDeferred {
-            if #available(iOS 17.0, *) {
-                Task { @MainActor in
-                    // Drive whichever engine the user is currently on.
-                    if SyncV2Bootstrap.isEnabled {
-                        SyncCore.shared.scheduleSend()
-                    } else {
-                        CloudSyncEngine.shared.scheduleSend()
-                    }
+        if reuploadBatch != nil {
+            reuploadBatch?.wrote = true
+        } else {
+            scheduleDirtySend()
+        }
+        return true
+    }
+
+    private func scheduleDirtySend() {
+        // A running agent loop owns its deferral until flushPendingSyncDirty.
+        guard !syncSendDeferred else { return }
+        if #available(iOS 17.0, *) {
+            Task { @MainActor in
+                if SyncV2Bootstrap.isEnabled {
+                    SyncCore.shared.scheduleSend()
+                } else {
+                    CloudSyncEngine.shared.scheduleSend()
                 }
             }
         }
-        return true
     }
 
     /// Map a v1 record type name to its v2 counterpart for dual-writing.
@@ -265,8 +267,12 @@ extension ChatStore {
     /// Why this matters: pre-fix, every cold launch re-marked 89k+
     /// session files + 290k SQLite INSERTs unconditionally, sustaining
     /// 90%+ CPU. Logs showed 60 calls per day, all redundant.
-    func markAllLocalForReupload(force: Bool = false) {
-        guard !syncZoneName.isEmpty else { return }
+    ///
+    /// True only when Phase A is committed. An empty queue before that
+    /// point is not evidence that migration has drained.
+    @discardableResult
+    func markAllLocalForReupload(force: Bool = false) -> Bool {
+        guard let db, !syncZoneName.isEmpty else { return false }
         let initialDoneKey = "cloudSync.v2.initialBacklogMarked"
         let alreadyDone = UserDefaults.standard.bool(forKey: initialDoneKey)
         if !force && alreadyDone {
@@ -277,7 +283,7 @@ extension ChatStore {
             // it picks up where it left off (no-op if cursor is past
             // the oldest session).
             kickHistoricalBacklogScan(force: false)
-            return
+            return true
         }
         let backlogPriority = 1
 
@@ -297,14 +303,25 @@ extension ChatStore {
 
         // Most-recent active sessions + children: top-100 by
         // updated_at. The rest goes to Phase B.
-        guard let recent = backlogWindow() else { return }
-        for session in recent {
-            stageSessionAndChildrenForReupload(sessionId: session.id, priority: backlogPriority)
+        guard let recent = backlogWindow(),
+              stageReuploadWindow(recent, priority: backlogPriority, initial: true) else { return false }
+        // A nested RELEASE leaves the caller free to roll the batch back.
+        // finishNestedReupload publishes the checkpoint after the outer commit.
+        return sqlite3_get_autocommit(db) != 0
+    }
+
+    private func finishReupload(_ batch: ReuploadBatch, last: (id: String, updatedAt: Double)?, initial: Bool) {
+        if batch.files > 0 {
+            let key = "cloudSync.v2.estimatedExtraSessionFiles"
+            let prev = UserDefaults.standard.integer(forKey: key)
+            UserDefaults.standard.set(prev + batch.files, forKey: key)
         }
-        iCloudLogger.info("[iCloud] markAllLocalForReupload Phase A: staged \(recent.count) recent sessions + singletons (priority=\(backlogPriority))")
-        saveBacklogCursor(recent.last)
-        UserDefaults.standard.set(true, forKey: initialDoneKey)
-        kickHistoricalBacklogScan(force: true)
+        saveBacklogCursor(last)
+        if batch.wrote { scheduleDirtySend() }
+        if initial {
+            UserDefaults.standard.set(true, forKey: "cloudSync.v2.initialBacklogMarked")
+            kickHistoricalBacklogScan(force: true)
+        }
     }
 
     private static let backlogTimestampKey = "cloudSync.v2.backlogScanCursorAt"
@@ -350,45 +367,86 @@ extension ChatStore {
         return result == SQLITE_DONE ? batch : nil
     }
 
-    /// Stage one session + all its messages/markers/files dirty.
-    /// Pulled out so Phase A and Phase B share the per-session work.
-    /// Returns the number of SessionFile records staged (used by the
-    /// migration progress UI to grow its denominator dynamically as
-    /// the scan progresses, rather than pre-walking the whole tree).
-    @discardableResult
-    private func stageSessionAndChildrenForReupload(sessionId: String, priority: Int) -> Int {
+    /// Both phases stage at most one page per transaction. The actor never
+    /// yields with a statement active or the batch deferral installed.
+    private func stageReuploadWindow(_ window: [(id: String, updatedAt: Double)], priority: Int, initial: Bool) -> Bool {
+        guard let db, !syncZoneName.isEmpty, reuploadBatch == nil else { return false }
+        let nested = sqlite3_get_autocommit(db) == 0
+        guard sqlite3_exec(db, "SAVEPOINT reupload_window", nil, nil, nil) == SQLITE_OK else { return false }
+        reuploadBatch = ReuploadBatch()
+        var released = false
+        defer {
+            reuploadBatch = nil
+            if !released {
+                iCloudLogger.error("[iCloud] reupload window failed: \(String(cString: sqlite3_errmsg(db)))")
+                if sqlite3_exec(db, "ROLLBACK TO reupload_window", nil, nil, nil) == SQLITE_OK {
+                    sqlite3_exec(db, "RELEASE reupload_window", nil, nil, nil)
+                }
+            }
+        }
+        for session in window {
+            guard stageSessionAndChildrenForReupload(sessionId: session.id, priority: priority) else { return false }
+        }
+        guard let batch = reuploadBatch, !batch.failed else { return false }
+
+        // RELEASE in a caller-owned transaction is not a commit. A temporary
+        // marker follows the outer transaction, including ROLLBACK TO. Only
+        // publish progress and wake the sender if it survives the outer commit.
+        let marker = nested ? "reupload_" + UUID().uuidString.replacingOccurrences(of: "-", with: "") : nil
+        if let marker {
+            guard sqlite3_exec(db, "CREATE TEMP TABLE \(marker)(id INTEGER)", nil, nil, nil) == SQLITE_OK
+            else { return false }
+        }
+        guard sqlite3_exec(db, "RELEASE reupload_window", nil, nil, nil) == SQLITE_OK else { return false }
+        released = true
+        let last = window.last
+        if let marker {
+            Task { [weak self] in
+                // Normally the outer transaction ends in the same actor turn.
+                // Do not retain the store while a suspending caller still owns it.
+                while await self?.finishNestedReupload(marker, batch: batch, last: last, initial: initial) == false {
+                    do { try await Task.sleep(nanoseconds: 50_000_000) } catch { return }
+                }
+            }
+        } else {
+            finishReupload(batch, last: last, initial: initial)
+        }
+        return true
+    }
+
+    /// Returns false only while the enclosing transaction is still open.
+    private func finishNestedReupload(_ marker: String, batch: ReuploadBatch,
+                                      last: (id: String, updatedAt: Double)?, initial: Bool) -> Bool {
+        guard let db else { return true }
+        guard sqlite3_get_autocommit(db) != 0 else { return false }
+        if sqlite3_exec(db, "DROP TABLE temp.\(marker)", nil, nil, nil) == SQLITE_OK {
+            finishReupload(batch, last: last, initial: initial)
+        }
+        return true
+    }
+
+    /// Stage one session + all its children inside stageReuploadWindow's savepoint.
+    private func stageSessionAndChildrenForReupload(sessionId: String, priority: Int) -> Bool {
         markDirty(recordType: "Session", recordId: sessionId, priority: priority)
-        let msgSql = "SELECT id FROM messages WHERE session_id = ?"
-        var msgStmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, msgSql, -1, &msgStmt, nil) == SQLITE_OK {
-            sqlite3_bind_text(msgStmt, 1, (sessionId as NSString).utf8String, -1, nil)
-            while sqlite3_step(msgStmt) == SQLITE_ROW {
-                markDirty(recordType: "Message",
-                          recordId: String(cString: sqlite3_column_text(msgStmt, 0)),
-                          priority: priority)
+        guard reuploadBatch?.failed == false else { return false }
+        func stageChildren(_ sql: String, type: String) -> Bool {
+            guard let stmt = dirtyStatement(sql) else { return false }
+            defer { resetDirtyStatement(stmt) }
+            guard sqlite3_bind_text(stmt, 1, sessionId, -1, Self.sqliteTransient) == SQLITE_OK else { return false }
+            while true {
+                let result = sqlite3_step(stmt)
+                if result == SQLITE_DONE { return true }
+                guard result == SQLITE_ROW, let raw = sqlite3_column_text(stmt, 0) else { return false }
+                markDirty(recordType: type, recordId: String(cString: raw), priority: priority)
+                if reuploadBatch?.failed == true { return false }
             }
         }
-        sqlite3_finalize(msgStmt)
-        let cmSql = "SELECT id FROM compact_markers WHERE session_id = ?"
-        var cmStmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, cmSql, -1, &cmStmt, nil) == SQLITE_OK {
-            sqlite3_bind_text(cmStmt, 1, (sessionId as NSString).utf8String, -1, nil)
-            while sqlite3_step(cmStmt) == SQLITE_ROW {
-                markDirty(recordType: "CompactMarker",
-                          recordId: String(cString: sqlite3_column_text(cmStmt, 0)),
-                          priority: priority)
-            }
-        }
-        sqlite3_finalize(cmStmt)
-        let fileCount = scanAndMarkSessionFiles(sessionId: sessionId, priority: priority)
-        // Bump the running session-file estimate so MigrationEngine can
-        // grow the denominator monotonically as Phase B paginates.
-        if fileCount > 0 {
-            let key = "cloudSync.v2.estimatedExtraSessionFiles"
-            let prev = UserDefaults.standard.integer(forKey: key)
-            UserDefaults.standard.set(prev + fileCount, forKey: key)
-        }
-        return fileCount
+        guard stageChildren("SELECT id FROM messages WHERE session_id = ?", type: "Message"),
+              stageChildren("SELECT id FROM compact_markers WHERE session_id = ?", type: "CompactMarker")
+        else { return false }
+        let files = scanAndMarkSessionFiles(sessionId: sessionId, priority: priority)
+        reuploadBatch?.files += files
+        return reuploadBatch?.failed == false
     }
 
     /// Baseline record count for the migration progress UI's denominator.
@@ -457,11 +515,8 @@ extension ChatStore {
             }
             let cursor = UserDefaults.standard.double(forKey: Self.backlogTimestampKey)
             guard cursor > 0, let batch = backlogWindow(before: cursor) else { return }
-            for session in batch {
-                stageSessionAndChildrenForReupload(sessionId: session.id, priority: backlogPriority)
-                totalStaged += 1
-            }
-            saveBacklogCursor(batch.last)
+            guard stageReuploadWindow(batch, priority: backlogPriority, initial: false) else { return }
+            totalStaged += batch.count
             if batch.isEmpty { return }
             passes += 1
             iCloudLogger.info("[iCloud] historicalBacklogScan: pass=\(passes) staged=\(batch.count) cumulative=\(totalStaged) cursorNext=\(batch.last?.updatedAt ?? 0)")
@@ -1101,7 +1156,10 @@ extension ChatStore {
                 guard fileStd.hasPrefix(prefix) else { continue }
                 let relativePath = String(fileStd.dropFirst(prefix.count))
                 guard SessionFileSync.allows(relativePath: relativePath) else { continue }
-                markDirty(recordType: "SessionFile", recordId: "\(sessionId):\(relativePath)", priority: priority)
+                guard markDirty(recordType: "SessionFile", recordId: "\(sessionId):\(relativePath)", priority: priority) else {
+                    if reuploadBatch?.failed == true { return count }
+                    continue
+                }
                 count += 1
                 subdirCount += 1
                 totalBytes += fileSize
