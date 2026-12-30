@@ -288,6 +288,15 @@ enum VoiceProviderResolver {
         return .auto
     }
 
+    /// Normalize the legacy System default without rewriting the user's choice.
+    static var inputEntryId: String {
+        guard let id = VoiceSelectionStore.shared.inputEntryId,
+              !isSystemEntry(id) || resolvedSystemInputMode() != .auto else {
+            return SystemVoiceCatalog.tinyASR.id
+        }
+        return id
+    }
+
     static func resolvedInputEntry() -> ModelEntry? {
         let sel = VoiceSelectionStore.shared.inputEntryId
         if isSystemEntry(sel) { return nil }
@@ -301,7 +310,8 @@ enum VoiceProviderResolver {
     }
 
     static func inputModelLabel(includeInstance: Bool = true) -> String {
-        label(for: resolvedInputEntry(), includeInstance: includeInstance)
+        let entry = resolvedInputEntry() ?? SystemVoiceCatalog.entry(forCompositeId: inputEntryId)
+        return label(for: entry, includeInstance: includeInstance)
     }
 
     /// Display name of the currently-resolved TTS engine (for UI).
@@ -309,9 +319,10 @@ enum VoiceProviderResolver {
         label(for: resolvedOutputEntry(), includeInstance: includeInstance)
     }
 
-    /// Resolve the voice INPUT (ASR) provider; offline System fallback.
+    /// Keep explicit cloud and Apple choices. The local default is TinyASR.
     static func inputProvider() -> any VoiceInputCapable {
-        provider(for: resolvedInputEntry(), capable: { $0.supportsVoiceInput }) ?? SystemVoiceProvider.shared
+        if let entry = resolvedInputEntry(), let input = inputProvider(for: entry) { return input }
+        return VoiceProviderFactory.builtinInput(for: inputEntryId)
     }
 
     /// Resolve the voice OUTPUT (TTS) provider; offline System fallback.
@@ -356,6 +367,7 @@ enum VoiceProviderResolver {
     }
     /// Build the ASR provider for a specific candidate entry (nil if not usable).
     static func inputProvider(for entry: ModelEntry) -> (any VoiceInputCapable)? {
+        if isSystemEntry(entry.providerInstanceId) { return VoiceProviderFactory.builtinInput(for: entry.id) }
         guard let instance = ProviderConfigStore.shared.instance(for: entry.providerInstanceId),
               let p = VoiceProviderFactory.make(for: instance), p.supportsVoiceInput else { return nil }
         return p

@@ -19,6 +19,13 @@ enum VoiceProviderFactory {
 
     private static let logger = AppLogger(category: "VoiceFactory")
 
+    // The general factory returns both ASR and TTS. TinyASR only serves input.
+    @MainActor
+    static func builtinInput(for entryId: String) -> any VoiceInputCapable {
+        if entryId == SystemVoiceCatalog.tinyASR.id { return TinyASRVoiceProvider.shared }
+        return SystemVoiceProvider.shared
+    }
+
     /// Build a VoiceProvider from a configured instance, loading the API key
     /// from the Keychain. `MainActor` because it reads ProviderConfigStore.
     @MainActor

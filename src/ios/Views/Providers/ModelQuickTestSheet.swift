@@ -270,8 +270,7 @@ final class TestSession: ObservableObject {
             return .audio(data)
 
         case .transcription:
-            guard let instance = ProviderConfigStore.shared.instance(for: entry.providerInstanceId),
-                  let voice = VoiceProviderFactory.make(for: instance), voice.supportsVoiceInput else {
+            guard let voice = VoiceProviderResolver.inputProvider(for: entry) else {
                 throw QuickTestError.unsupported(AppLocalized("This model can't be used for transcription."))
             }
             let spoken = "Hello from Psyche, testing speech to text."

@@ -9,7 +9,7 @@ case "${1:-}" in
 esac
 
 if [[ "${1:-}" != --ish-only ]]; then
-    for tool in brew xcodebuild xcrun meson ninja pkg-config go; do
+    for tool in brew xcodebuild xcrun meson ninja pkg-config go cargo rustc rustup; do
         if ! command -v "$tool" >/dev/null; then
             echo "Missing $tool. See BUILDING.md for the macOS build prerequisites." >&2
             exit 1
@@ -36,6 +36,7 @@ export PATH="$(brew --prefix lld)/bin:$PATH"
 ./deps/build_ish.sh
 ./deps/prepare_alpine_rootfs.sh
 ./deps/build_rclone_ios.sh
+bash ./deps/build_tinyasr_ios.sh
 
 config=src/ios/Configs/ProviderCustomization.xcconfig
 if [[ ! -f "$config" ]]; then cp "$config.example" "$config"; fi

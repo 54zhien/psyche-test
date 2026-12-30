@@ -127,22 +127,8 @@ struct ModelPickerConfig {
             chrome: .settings,
             explicitPreferModality: [.audioInput],
             isDisabled: { !canServe($0.model, direction: .input) },
-            currentEntryId: {
-                if let sel = selection.inputEntryId { return sel }
-                return VoiceProviderResolver.systemEntryId
-            },
-            onSelect: { entry in
-                if VoiceProviderResolver.isSystemEntry(entry.providerInstanceId) {
-                    // Preserve the Online/Offline composite id (entry.id =
-                    // "<sentinel>/system-asr-online|offline") so the choice survives;
-                    // the bare/legacy System entry collapses to the sentinel.
-                    let eid = entry.id
-                    selection.inputEntryId = (eid.hasSuffix("/system-asr-online")
-                        || eid.hasSuffix("/system-asr-offline")) ? eid : VoiceProviderResolver.systemEntryId
-                } else {
-                    selection.inputEntryId = entry.id
-                }
-            }
+            currentEntryId: { VoiceProviderResolver.inputEntryId },
+            onSelect: { entry in selection.inputEntryId = entry.id }
         )
     }
 
@@ -338,9 +324,7 @@ struct UnifiedModelPicker: View {
         }
         if let prefs, !prefs.isEmpty {
             if prefs.contains(where: { $0 == .audioInput }) {
-                // Two selectable System ASR models: Online (cloud) leads — higher
-                // accuracy + more languages — then Offline (on-device) for
-                // privacy/offline. The user picks the trade-off explicitly.
+                pool.append(SystemVoiceCatalog.tinyASR)
                 pool.append(.systemASROnline)
                 pool.append(.systemASROffline)
             }
@@ -703,6 +687,7 @@ struct UnifiedModelPicker: View {
     private static func systemRowKey(_ id: String?) -> String {
         guard let id else { return "" }
         if let v = VoiceProviderResolver.selectedSystemVoiceId(id) { return v }
+        if id == SystemVoiceCatalog.tinyASR.id { return "asr-tinyasr" }
         if id.hasSuffix("/system-asr-online")  { return "asr-online" }
         if id.hasSuffix("/system-asr-offline") { return "asr-offline" }
         return ""   // bare sentinel / auto default
@@ -732,6 +717,7 @@ struct UnifiedModelPicker: View {
                 isHidden: true)
         }
         if id.hasSuffix("/output") || id.hasSuffix("/system-tts") { return .systemTTS }
+        if id == SystemVoiceCatalog.tinyASR.id { return SystemVoiceCatalog.tinyASR }
         if id.hasSuffix("/system-asr-online") { return .systemASROnline }
         if id.hasSuffix("/system-asr-offline") { return .systemASROffline }
         return .systemASR

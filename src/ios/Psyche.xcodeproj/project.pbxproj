@@ -16,6 +16,9 @@
 		E5WK00001 /* PsycheGlyphCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5WK00002 /* PsycheGlyphCatalog.swift */; };
 		E5WK00003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E51000013 /* Assets.xcassets */; };
 		21FED4B7BB6F6D9476C9992E /* VoiceProvider+System.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88993FC8E3F0199C6638F664 /* VoiceProvider+System.swift */; };
+		54D809D2AD599E1E087810CE /* TinyASRModelManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68AAE76E99141A2F7851EF45 /* TinyASRModelManager.swift */; };
+		BBCA3E1D698A769A1AF47363 /* TinyASRBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9265ADE2E3073D7530DA13F8 /* TinyASRBridge.swift */; };
+		C01F61789F469F9A25CA87E2 /* VoiceProvider+TinyASR.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30D198F0B512DE9FC629C3EA /* VoiceProvider+TinyASR.swift */; };
 		241D530017827D7F0EB604DE /* VoiceProviderFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2941B643B8A2F048A2B154E /* VoiceProviderFactory.swift */; };
 		2A4FD49F872431D703328384 /* VoiceOutputPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 424510790AF3FB2452D3CCE3 /* VoiceOutputPlayer.swift */; };
 		30390D7AA90818BD4BDCE784 /* VoiceProviderTemplate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F3D1138DBE516F31D76ABF4 /* VoiceProviderTemplate.swift */; };
@@ -43,6 +46,8 @@
 		AA0838D22F3B941A00049557 /* RootfsPatch.bundle in Resources */ = {isa = PBXBuildFile; fileRef = AA0838D32F3B941A00049557 /* RootfsPatch.bundle */; };
 		AA0838FF2F3B941A00049557 /* MirrorSpeedTestView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0838FE2F3B941A00049557 /* MirrorSpeedTestView.swift */; };
 		AA26CCB72F31067900AECF2D /* alpine-rootfs.zip in Resources */ = {isa = PBXBuildFile; fileRef = AA26CCB62F31067900AECF2D /* alpine-rootfs.zip */; };
+		6F3F7BC056A901FFF49E3896 /* silero_vad.onnx in Resources */ = {isa = PBXBuildFile; fileRef = 3BA55C69B943FE802089D17D /* silero_vad.onnx */; };
+		43192D6B6E7DD194729092BA /* tinypar.tpar in Resources */ = {isa = PBXBuildFile; fileRef = FAD63830BD2F37DE8F9D9605 /* tinypar.tpar */; };
 		AA26CCB92F31070A00AECF2D /* libsqlite3.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = AA26CCB82F31070A00AECF2D /* libsqlite3.tbd */; };
 		AA26CCBA2F31080100AECF2D /* ISHKernel.m in Sources */ = {isa = PBXBuildFile; fileRef = AA26CCBB2F31080100AECF2D /* ISHKernel.m */; };
 		AA26CCBC2F31080100AECF2D /* ISHTerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA26CCBD2F31080100AECF2D /* ISHTerminalView.swift */; };
@@ -728,6 +733,7 @@
 		E5UAS0001 /* UserAskSummaryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5UAR0001 /* UserAskSummaryView.swift */; };
 		LOC00001 /* AppLocalization.swift in Sources */ = {isa = PBXBuildFile; fileRef = LOC00002 /* AppLocalization.swift */; };
 		RCL000010 /* Rclone.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = RCL000020 /* Rclone.xcframework */; };
+		9100859B0EDC147245D115E8 /* TinyASR.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 81B36D4ED3EDA5391E6FBC4F /* TinyASR.xcframework */; };
 		RCL000110 /* RcloneBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = RCL000210 /* RcloneBridge.swift */; };
 		RCL000111 /* RcloneRemoteStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = RCL000211 /* RcloneRemoteStore.swift */; };
 		RCL000112 /* RcloneChunkedUpload.swift in Sources */ = {isa = PBXBuildFile; fileRef = RCL000212 /* RcloneChunkedUpload.swift */; };
@@ -883,6 +889,9 @@
 		84758F712C9B9178FA9D0EF2 /* VoiceProvider.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VoiceProvider.swift; sourceTree = "<group>"; };
 		86DD7E40E65177AB39C55882 /* VoiceProviderResolver.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VoiceProviderResolver.swift; sourceTree = "<group>"; };
 		88993FC8E3F0199C6638F664 /* VoiceProvider+System.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = "VoiceProvider+System.swift"; sourceTree = "<group>"; };
+		68AAE76E99141A2F7851EF45 /* TinyASRModelManager.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = "TinyASRModelManager.swift"; sourceTree = "<group>"; };
+		9265ADE2E3073D7530DA13F8 /* TinyASRBridge.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = "TinyASRBridge.swift"; sourceTree = "<group>"; };
+		30D198F0B512DE9FC629C3EA /* VoiceProvider+TinyASR.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = "VoiceProvider+TinyASR.swift"; sourceTree = "<group>"; };
 		8A85BF57B9450AF0807ACDDE /* UserAskCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserAskCenter.swift; sourceTree = "<group>"; };
 		A11Y0002 /* ChatAccessibilityAnnouncer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAccessibilityAnnouncer.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B5D /* SystemVoiceCatalog.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SystemVoiceCatalog.swift; sourceTree = "<group>"; };
@@ -953,6 +962,8 @@
 		AA26BD652F2E663700AECF2D /* gsttag-1.0.0.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "gsttag-1.0.0.framework"; path = "../../build/frameworks/gsttag-1.0.0.framework"; sourceTree = "<group>"; };
 		AA26BD662F2E663700AECF2D /* soup-3.0.0.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "soup-3.0.0.framework"; path = "../../build/frameworks/soup-3.0.0.framework"; sourceTree = "<group>"; };
 		AA26CCB62F31067900AECF2D /* alpine-rootfs.zip */ = {isa = PBXFileReference; lastKnownFileType = archive.zip; name = "alpine-rootfs.zip"; path = "../../deps/resources/alpine-rootfs.zip"; sourceTree = SOURCE_ROOT; };
+		3BA55C69B943FE802089D17D /* silero_vad.onnx */ = {isa = PBXFileReference; lastKnownFileType = file; name = "silero_vad.onnx"; path = "../../deps/resources/tinyasr/silero_vad.onnx"; sourceTree = SOURCE_ROOT; };
+		FAD63830BD2F37DE8F9D9605 /* tinypar.tpar */ = {isa = PBXFileReference; lastKnownFileType = file; name = "tinypar.tpar"; path = "../../deps/resources/tinyasr/tinypar.tpar"; sourceTree = SOURCE_ROOT; };
 		AA26CCB82F31070A00AECF2D /* libsqlite3.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libsqlite3.tbd; path = usr/lib/libsqlite3.tbd; sourceTree = SDKROOT; };
 		AA26CCBB2F31080100AECF2D /* ISHKernel.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ISHKernel.m; sourceTree = "<group>"; };
 		AA26CCBB2F324FE400AECF2D /* FileBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileBrowserView.swift; sourceTree = "<group>"; };
@@ -1654,6 +1665,7 @@
 		F2941B643B8A2F048A2B154E /* VoiceProviderFactory.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VoiceProviderFactory.swift; sourceTree = "<group>"; };
 		LOC00002 /* AppLocalization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLocalization.swift; sourceTree = "<group>"; };
 		RCL000020 /* Rclone.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = Rclone.xcframework; path = ../../deps/frameworks/Rclone.xcframework; sourceTree = "<group>"; };
+		81B36D4ED3EDA5391E6FBC4F /* TinyASR.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = TinyASR.xcframework; path = ../../deps/frameworks/TinyASR.xcframework; sourceTree = "<group>"; };
 		RCL000210 /* RcloneBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RcloneBridge.swift; path = Remote/RcloneBridge.swift; sourceTree = "<group>"; };
 		RCL000211 /* RcloneRemoteStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RcloneRemoteStore.swift; path = Remote/RcloneRemoteStore.swift; sourceTree = "<group>"; };
 		RCL000212 /* RcloneChunkedUpload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RcloneChunkedUpload.swift; path = Remote/RcloneChunkedUpload.swift; sourceTree = "<group>"; };
@@ -1729,6 +1741,7 @@
 				AA9C2BF92F65996900F41633 /* SwiftMath in Frameworks */,
 				AAF00F012F50A00000049557 /* FFmpeg.framework in Frameworks */,
 				RCL000010 /* Rclone.xcframework in Frameworks */,
+				9100859B0EDC147245D115E8 /* TinyASR.xcframework in Frameworks */,
 				AAF10F012F50A00000049557 /* libavcodec.framework in Frameworks */,
 				AAF10F032F50A00000049557 /* libavformat.framework in Frameworks */,
 				AAF10F062F50A00000049557 /* libavutil.framework in Frameworks */,
@@ -1769,6 +1782,9 @@
 				84758F712C9B9178FA9D0EF2 /* VoiceProvider.swift */,
 				2BB45FC87D39AE9AB4495BE9 /* VoiceProvider+Vendors.swift */,
 				88993FC8E3F0199C6638F664 /* VoiceProvider+System.swift */,
+				68AAE76E99141A2F7851EF45 /* TinyASRModelManager.swift */,
+				9265ADE2E3073D7530DA13F8 /* TinyASRBridge.swift */,
+				30D198F0B512DE9FC629C3EA /* VoiceProvider+TinyASR.swift */,
 				A1B2C3D4E5F60718293A4B5D /* SystemVoiceCatalog.swift */,
 				F2941B643B8A2F048A2B154E /* VoiceProviderFactory.swift */,
 				86DD7E40E65177AB39C55882 /* VoiceProviderResolver.swift */,
@@ -1802,6 +1818,7 @@
 			children = (
 				AAF00F002F50A00000049557 /* FFmpeg.framework */,
 				RCL000020 /* Rclone.xcframework */,
+				81B36D4ED3EDA5391E6FBC4F /* TinyASR.xcframework */,
 				AAF10F002F50A00000049557 /* libavcodec.framework */,
 				AAF10F042F50A00000049557 /* libavformat.framework */,
 				AAF10F072F50A00000049557 /* libavutil.framework */,
@@ -2207,6 +2224,8 @@
 				B4E2528E67C54D68944F81AC /* FakeFSMetadata.swift */,
 				B4E2528E67C54D68944F81AE /* ISHHostFileTree.swift */,
 				AA26CCB62F31067900AECF2D /* alpine-rootfs.zip */,
+				3BA55C69B943FE802089D17D /* silero_vad.onnx */,
+				FAD63830BD2F37DE8F9D9605 /* tinypar.tpar */,
 				AA0838D32F3B941A00049557 /* RootfsPatch.bundle */,
 			);
 			path = iSH;
@@ -3328,6 +3347,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA26CCB72F31067900AECF2D /* alpine-rootfs.zip in Resources */,
+				6F3F7BC056A901FFF49E3896 /* silero_vad.onnx in Resources */,
+				43192D6B6E7DD194729092BA /* tinypar.tpar in Resources */,
 				E5BSH0004 /* bashism_rules.json in Resources */,
 				AA0838D22F3B941A00049557 /* RootfsPatch.bundle in Resources */,
 				E5A000001 /* default_mount in Resources */,
@@ -4101,6 +4122,9 @@
 				33643CC21B9402F949D76C3C /* VoiceProvider.swift in Sources */,
 				B02B7ADBAB47BDB33F664A21 /* VoiceProvider+Vendors.swift in Sources */,
 				21FED4B7BB6F6D9476C9992E /* VoiceProvider+System.swift in Sources */,
+				54D809D2AD599E1E087810CE /* TinyASRModelManager.swift in Sources */,
+				BBCA3E1D698A769A1AF47363 /* TinyASRBridge.swift in Sources */,
+				C01F61789F469F9A25CA87E2 /* VoiceProvider+TinyASR.swift in Sources */,
 				A1B2C3D4E5F60718293A4B5C /* SystemVoiceCatalog.swift in Sources */,
 				241D530017827D7F0EB604DE /* VoiceProviderFactory.swift in Sources */,
 				489FD1413F4EE806C3F0C713 /* VoiceProviderResolver.swift in Sources */,
@@ -4289,6 +4313,7 @@
 					"$(SRCROOT)/NativeOffloads",
 					"$(SRCROOT)/../../deps/frameworks/FFmpeg.framework/Headers",
 					"$(SRCROOT)/Vendor/cppjieba/include",
+					"$(SRCROOT)/../../deps/frameworks/TinyASR.xcframework/ios-arm64/Headers",
 					"$(SRCROOT)/../../deps/frameworks/Rclone.xcframework/ios-arm64/Headers",
 					"$(BUILD_DIR)/../../SourcePackages/checkouts/swift-cmark/src/include",
 					"$(BUILD_DIR)/../../SourcePackages/checkouts/swift-cmark/extensions/include",
@@ -4332,6 +4357,7 @@
 					"$(SRCROOT)/NativeOffloads",
 					"$(SRCROOT)/../../deps/frameworks/FFmpeg.framework/Headers",
 					"$(SRCROOT)/Vendor/cppjieba/include",
+					"$(SRCROOT)/../../deps/frameworks/TinyASR.xcframework/ios-arm64/Headers",
 					"$(SRCROOT)/../../deps/frameworks/Rclone.xcframework/ios-arm64/Headers",
 					"$(BUILD_DIR)/../../SourcePackages/checkouts/swift-cmark/src/include",
 					"$(BUILD_DIR)/../../SourcePackages/checkouts/swift-cmark/extensions/include",
@@ -4513,6 +4539,7 @@
 					"$(SRCROOT)/NativeOffloads",
 					"$(SRCROOT)/../../deps/frameworks/FFmpeg.framework/Headers",
 					"$(SRCROOT)/Vendor/cppjieba/include",
+					"$(SRCROOT)/../../deps/frameworks/TinyASR.xcframework/ios-arm64/Headers",
 				);
 				INFOPLIST_FILE = "$(SRCROOT)/Info.plist";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -4530,6 +4557,7 @@
 				"ISH_LIBS_DIR[sdk=iphonesimulator*]" = "$(SRCROOT)/../../deps/libs/iphonesimulator";
 				LIBRARY_SEARCH_PATHS = "$(ISH_LIBS_DIR)";
 				OTHER_LDFLAGS = (
+					"-lz",
 					"-lish_emu",
 					"-lish",
 					"-lfakefs",
@@ -4572,6 +4600,7 @@
 					"$(SRCROOT)/NativeOffloads",
 					"$(SRCROOT)/../../deps/frameworks/FFmpeg.framework/Headers",
 					"$(SRCROOT)/Vendor/cppjieba/include",
+					"$(SRCROOT)/../../deps/frameworks/TinyASR.xcframework/ios-arm64/Headers",
 				);
 				INFOPLIST_FILE = "$(SRCROOT)/Info.plist";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -4589,6 +4618,7 @@
 				"ISH_LIBS_DIR[sdk=iphonesimulator*]" = "$(SRCROOT)/../../deps/libs/iphonesimulator";
 				LIBRARY_SEARCH_PATHS = "$(ISH_LIBS_DIR)";
 				OTHER_LDFLAGS = (
+					"-lz",
 					"-lish_emu",
 					"-lish",
 					"-lfakefs",

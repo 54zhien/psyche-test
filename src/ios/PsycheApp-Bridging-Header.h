@@ -61,3 +61,13 @@
 
 // rclone static library (deps/frameworks/Rclone.xcframework) — see RcloneBridge.swift
 #import "librclone.h"
+
+#if __has_include("tinyasr.h")
+#import "tinyasr.h"
+#import <dispatch/dispatch.h>
+
+// Swift hides dispatch_apply_f. Its C callback matches tinyasr_task exactly.
+static inline void PsycheTinyASRParallelFor(void *user, size_t count, tinyasr_task task, void *context) {
+    dispatch_apply_f(count, DISPATCH_APPLY_AUTO, context, task);
+}
+#endif

@@ -206,6 +206,8 @@ struct VoiceSettingsView: View {
 
     var body: some View {
         PsycheSettingsScrollPage {
+            TinyASRModelsSection()
+
             PsycheSettingsSection("Speech") {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
@@ -327,6 +329,99 @@ struct VoiceSettingsView: View {
         utterance.pitchMultiplier = keepAlive.speechPitch
         utterance.volume = keepAlive.speechVolume
         previewPlayer.speak(utterance)
+    }
+}
+
+private struct TinyASRModelsSection: View {
+    @ObservedObject private var models = TinyASRModelManager.shared
+    @AppStorage(VoiceLanguages.lastUsedKey) private var recognitionLanguage = VoiceLanguages.lastUsed
+
+    var body: some View {
+        PsycheSettingsSection(
+            "Local Speech Recognition · TinyASR",
+            footer: "TinyASR downloads the selected language on first use. If the model is unavailable, system recognition takes over and may send audio to Apple."
+        ) {
+            LabeledContent("Recognition language") {
+                Picker("Recognition language", selection: $recognitionLanguage) {
+                    ForEach(VoiceLanguages.options) { option in
+                        Text(option.label).tag(option.code)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+            }
+            .settingsControlRow()
+
+            PsycheSettingsDivider()
+            VStack(alignment: .leading, spacing: 6) {
+                LabeledContent("Language pack storage", value: size(models.usedBytes))
+                HStack {
+                    asset("Silero VAD", available: models.vad != nil)
+                    Spacer()
+                    asset("TinyPar", available: models.paragraphs != nil)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            .settingsControlRow()
+
+            ForEach(TinyASRModelPack.all) { pack in
+                PsycheSettingsDivider()
+                modelRow(pack)
+                    .settingsControlRow()
+            }
+        }
+    }
+
+    private func asset(_ name: String, available: Bool) -> some View {
+        VStack(alignment: .leading) {
+            Text(name)
+            if available {
+                Label("Built-in", systemImage: "checkmark.circle")
+            } else {
+                Label("Unavailable", systemImage: "exclamationmark.triangle")
+            }
+        }
+    }
+
+    private func modelRow(_ pack: TinyASRModelPack) -> some View {
+        let bytes = models.installed[pack.id]?.bytes
+        let progress = models.progress[pack.id]
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(pack.displayName)
+                    Text(bytes.map(size) ?? "≈ \(pack.approxDownloadMB) MB")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if let progress {
+                    Text(progress, format: .percent)
+                        .font(.caption.monospacedDigit())
+                    Button("Cancel") { models.cancel(pack) }
+                } else if bytes != nil {
+                    Button("Delete", role: .destructive) { models.delete(pack) }
+                } else {
+                    Button("Download") { models.download(pack) }
+                }
+            }
+            .buttonStyle(.borderless)
+            if let progress {
+                ProgressView(value: progress)
+                    .tint(PsycheColors.interactiveProgressFill)
+                    .accessibilityLabel(Text(pack.displayName))
+            }
+            if let error = models.errors[pack.id] {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+    }
+
+    private func size(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 }
 

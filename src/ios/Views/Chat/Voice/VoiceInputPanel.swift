@@ -212,6 +212,7 @@ final class VoiceInputViewModel: ObservableObject {
         didSet {
             guard language != oldValue else { return }
             VoiceLanguages.lastUsed = language
+            prepareRecognition()
         }
     }
     /// Recording-label phase: on recording start we first show "Tap to pause"
@@ -351,7 +352,10 @@ final class VoiceInputViewModel: ObservableObject {
     func refreshInputProvider() {
         selectedInputEntry = VoiceProviderResolver.resolvedInputEntry()
         inputProvider = selectedInputEntry.flatMap { VoiceProviderResolver.inputProvider(for: $0) }
-            ?? SystemVoiceProvider.shared
+            ?? VoiceProviderFactory.builtinInput(for: VoiceProviderResolver.inputEntryId)
+        // Settings may have changed while this chat's view model stayed alive.
+        let saved = VoiceLanguages.lastUsed
+        if saved != language { language = saved } else { prepareRecognition() }
     }
 
     /// Called when the inline voice view appears. We do NOT auto-start the mic:
@@ -362,23 +366,24 @@ final class VoiceInputViewModel: ObservableObject {
         refreshInputProvider()
         permissionDenied = (VoiceActivityDetector.microphonePermission == .denied)
         state = .waiting
-        // Warm up the offline recognizer so the first utterance isn't dropped.
+    }
+
+    private func prepareRecognition() {
+        if inputProvider is TinyASRVoiceProvider {
+            TinyASRModelManager.shared.triggerFirstUseDownloadIfNeeded(forLanguage: language)
+        }
         prewarmIfSystem()
     }
 
-    /// Pre-warm the on-device recognizer when the active ASR is the System
-    /// provider (no-op for cloud providers). Avoids the cold-start miss where
-    /// the first request or two produce no result.
     private func prewarmIfSystem() {
-        if let sys = inputProvider as? SystemVoiceProvider {
-            sys.prewarm(language: language)
-        }
+        if willUseSystemASR { SystemVoiceProvider.shared.prewarm(language: language) }
     }
 
-    /// True when the resolved ASR is Apple's on-device recognizer — the only
-    /// case where Speech permission matters. Mirrors `prewarmIfSystem`'s test.
     private var willUseSystemASR: Bool {
-        inputProvider == nil || inputProvider is SystemVoiceProvider
+        if inputProvider is TinyASRVoiceProvider {
+            return TinyASRModelManager.shared.assets(forLanguage: language) == nil
+        }
+        return inputProvider == nil || inputProvider is SystemVoiceProvider
     }
 
     func stopListening() {
@@ -454,7 +459,7 @@ final class VoiceInputViewModel: ObservableObject {
             if self.willUseSystemASR {
                 let ok = await SystemVoiceProvider.ensureSpeechAuthorization()
                 guard !Task.isCancelled, self.inlineRevision == revision else { return }
-                guard ok else { self.report(.speechPermissionDenied); return }
+                guard ok || !self.willUseSystemASR else { self.report(.speechPermissionDenied); return }
                 self.prewarmIfSystem()
             }
             guard !Task.isCancelled, self.inlineRevision == revision else { return }
@@ -530,6 +535,7 @@ final class VoiceInputViewModel: ObservableObject {
             pauseCapture()
             return
         }
+        refreshInputProvider()
         let mic = VoiceActivityDetector.microphonePermission
         VoiceLog.log("mic permission: \(mic), speech permission: \(SystemVoiceProvider.speechAuthStatus)")
         switch mic {
@@ -537,7 +543,7 @@ final class VoiceInputViewModel: ObservableObject {
             // System (offline) ASR also needs Speech permission — request it
             // (no-op once granted) before starting capture.
             Task {
-                await self.ensureSpeechAuthReportingDenial()
+                guard await self.ensureSpeechAuthReportingDenial() else { return }
                 self.prewarmIfSystem()
                 self.startVAD()
             }
@@ -731,6 +737,8 @@ final class VoiceInputViewModel: ObservableObject {
         // recognition: the text now belongs to the keyboard composer and the
         // user sends it from there.
         abandonFinishForSend(.voiceDismissed)
+        cancelTranscription()
+        speechAwaitingSegment = false
         notice = nil
         failedUtterances.removeAll()
         vad.stop()
@@ -774,7 +782,8 @@ final class VoiceInputViewModel: ObservableObject {
             // Apple's limit, but keep the mic running for the next chunk.
             // Cloud providers handle long audio natively — no per-segment cap;
             // audio accumulates until 5s silence or the 5-minute total cap.
-            let isSystemASR = inputProvider is SystemVoiceProvider
+            // Keep segments playable by Speech even if local inference fails.
+            let isSystemASR = inputProvider is SystemVoiceProvider || inputProvider is TinyASRVoiceProvider
             vad.maxSegmentSeconds = isSystemASR ? 59 : Self.maxTotalRecordingSeconds
             try vad.start()
             state = .recording
@@ -811,7 +820,7 @@ final class VoiceInputViewModel: ObservableObject {
             report(.micPermissionDenied)
             return
         }
-        await ensureSpeechAuthReportingDenial()
+        guard await ensureSpeechAuthReportingDenial() else { return }
         prewarmIfSystem()
         startVAD()
     }
@@ -828,10 +837,14 @@ final class VoiceInputViewModel: ObservableObject {
     /// Only reported when the system ASR is actually the one that would run;
     /// with a remote (Whisper-style) provider configured, Speech permission is
     /// irrelevant and warning about it would be noise.
-    private func ensureSpeechAuthReportingDenial() async {
+    private func ensureSpeechAuthReportingDenial() async -> Bool {
+        guard willUseSystemASR else { return true }
         let ok = await SystemVoiceProvider.ensureSpeechAuthorization()
-        guard !ok, willUseSystemASR else { return }
-        report(.speechPermissionDenied)
+        if !ok && willUseSystemASR {
+            report(.speechPermissionDenied)
+            return false
+        }
+        return true
     }
 
     private func beginRecordingLabelCycle() {
@@ -899,7 +912,10 @@ final class VoiceInputViewModel: ObservableObject {
     private var pendingFlushTimer: Timer?
     /// Bumped on send/clear; in-flight transcriptions tagged with an older value
     /// discard their result so they can't repopulate the emptied composer.
-    private var transcriptGeneration = 0
+    private var transcriptOrder = VoiceTranscriptOrder()
+    private var transcriptGeneration = 0 {
+        didSet { transcriptOrder = VoiceTranscriptOrder() }
+    }
 
     #if DEBUG
     /// VAD context for the debug voice-input capture (`debug.voiceInputs`),
@@ -915,9 +931,9 @@ final class VoiceInputViewModel: ObservableObject {
     /// meets the minimum-length gate; otherwise the short audio is discarded
     /// and the panel simply returns to idle.
     private func handleSegment(_ audioData: Data, reason: SegmentEndReason) {
-        // The detected speech now exists as a segment (pending or sent), so
-        // `pendingSegments` / in-flight transcriptions account for it.
-        speechAwaitingSegment = false
+        // A length cut keeps the VAD speaking. There is no second start
+        // callback to arm the send barrier for the following audio.
+        speechAwaitingSegment = reason == .maxLengthReached
         guard !audioData.isEmpty else { return }
         if isEditingTranscript { return }
 
@@ -1107,7 +1123,7 @@ final class VoiceInputViewModel: ObservableObject {
 
     /// Transcribe ONE (possibly merged) utterance. The VAD engine keeps running
     /// the whole time, so while this is transcribed the next utterance is still
-    /// captured. Results append in completion order.
+    /// captured. Commit only the contiguous prefix in capture order.
     private func transcribeAudio(_ audioData: Data) {
         guard !audioData.isEmpty else { return }
         // While the user hand-edits the transcript, drop new speech so it can't
@@ -1154,12 +1170,21 @@ final class VoiceInputViewModel: ObservableObject {
         #endif
 
         let generation = transcriptGeneration
+        let sequence = transcriptOrder.reserve()
         let entry = selectedInputEntry
+        let tinyASR = inputProvider as? TinyASRVoiceProvider
         let requestLanguage = language
         let requestID = UUID()
         pendingTranscriptionTasks[requestID] = Task { [weak self] in
             guard let self else { return }
+            var accepted: String?
             defer {
+                // Failure, cancellation and empty results must also close their
+                // slot, otherwise a later success would wait forever.
+                if generation == self.transcriptGeneration,
+                   let ready = self.transcriptOrder.finish(sequence, text: accepted) {
+                    self.appendTranscript(ready)
+                }
                 if self.pendingTranscriptionTasks.removeValue(forKey: requestID) != nil {
                     self.finishInlineIfIdle()
                 }
@@ -1168,7 +1193,7 @@ final class VoiceInputViewModel: ObservableObject {
             do {
                 try Task.checkCancellation()
                 text = try await self.transcribe(audioData: audioData, entry: entry,
-                                                 language: requestLanguage, onDevice: onDevice)
+                                                 language: requestLanguage, onDevice: onDevice, tinyASR: tinyASR)
                 guard !Task.isCancelled, generation == self.transcriptGeneration else { return }
                 VoiceLog.log("transcript: \"\(text)\"")
                 self.transcribeError = nil
@@ -1194,23 +1219,27 @@ final class VoiceInputViewModel: ObservableObject {
                 self.abandonFinishForSend(.transcriptionFailed)
                 self.report(.noSpeechRecognized)
             } else {
-                let base = self.inlineDraft?.wrappedValue ?? self.transcript
-                // A keystroke can arrive before SwiftUI delivers onChange.
-                // Invalidate a deferred send before merging that newer draft.
-                if base != self.transcript { self.inlineTextChanged(base) }
-                if self.inlineActive { self.inlineHasResult = true }
-                self.transcript = base.isEmpty ? text : base + " " + text
-                self.inlineDraft?.wrappedValue = self.transcript
-                VoiceLog.log("UI update: text=\"\(self.transcript)\"")
-                self.onTranscript?(self.transcript)
+                accepted = text
             }
         }
+    }
+
+    private func appendTranscript(_ text: String) {
+        guard !isEditingTranscript else { return }
+        let base = inlineDraft?.wrappedValue ?? transcript
+        // A keystroke can arrive before SwiftUI delivers onChange.
+        if base != transcript { inlineTextChanged(base) }
+        if inlineActive { inlineHasResult = true }
+        transcript = base.isEmpty ? text : base + " " + text
+        inlineDraft?.wrappedValue = transcript
+        VoiceLog.log("UI update: text=\"\(transcript)\"")
+        onTranscript?(transcript)
     }
 
     /// A failed request stays on the selected model. Only a manual skip
     /// switches this recording to system recognition.
     private func transcribe(audioData: Data, entry: ModelEntry?, language: String,
-                            onDevice: Bool?) async throws -> String {
+                            onDevice: Bool?, tinyASR: TinyASRVoiceProvider?) async throws -> String {
         if let entry {
             guard let provider = VoiceProviderResolver.inputProvider(for: entry) else {
                 throw NoUsableASRProviderError()
@@ -1230,6 +1259,12 @@ final class VoiceInputViewModel: ObservableObject {
         }
         let request = VoiceInputRequest(audioData: audioData, model: nil, language: language,
                                         resolvedModel: nil, onDeviceRecognition: onDevice)
+        if let tinyASR { return try await tinyASR.transcribe(request).text }
+        // A manually skipped cloud request may be the first use of Apple Speech.
+        guard await SystemVoiceProvider.ensureSpeechAuthorization() else {
+            throw VoiceProviderError.unsupported("Speech recognition permission not granted")
+        }
+        try Task.checkCancellation()
         return try await SystemVoiceProvider.shared.transcribe(request).text
     }
 
@@ -1468,6 +1503,29 @@ extension VoiceInputViewModel: @preconcurrency VoiceActivityDelegate {
     }
 }
 
+/// One queue per transcript generation. An empty slot marks a failed or
+/// abandoned request so later clips can still be committed.
+struct VoiceTranscriptOrder {
+    private var issued = 0
+    private var next = 0
+    private var completed: [Int: String] = [:]
+
+    mutating func reserve() -> Int {
+        defer { issued += 1 }
+        return issued
+    }
+
+    mutating func finish(_ sequence: Int, text: String?) -> String? {
+        completed[sequence] = text ?? ""
+        var ready: [String] = []
+        while let piece = completed.removeValue(forKey: next) {
+            if !piece.isEmpty { ready.append(piece) }
+            next += 1
+        }
+        return ready.isEmpty ? nil : ready.joined(separator: " ")
+    }
+}
+
 // MARK: - Recognition languages
 
 enum VoiceLanguages {
@@ -1480,7 +1538,7 @@ enum VoiceLanguages {
 
     /// Persisted last-picked language (full locale id). Empty until the user
     /// chooses one, in which case `lastUsed` falls back to the system default.
-    private static let lastUsedKey = "voice.recognition.lastLanguage"
+    static let lastUsedKey = "voice.recognition.lastLanguage"
     static var lastUsed: String {
         get {
             let saved = UserDefaults.standard.string(forKey: lastUsedKey) ?? ""
@@ -1492,9 +1550,12 @@ enum VoiceLanguages {
         set { UserDefaults.standard.set(newValue, forKey: lastUsedKey) }
     }
 
-    /// All locale identifiers the on-device recognizer supports.
+    // Keep TinyASR choices available even when Apple Speech has no locale
+    // to offer. Both the settings picker and the voice panel use this list.
     private static var supportedIds: Set<String> {
-        Set(SFSpeechRecognizer.supportedLocales().map(\.identifier))
+        let local = ["zh-CN", "zh-TW", "zh-HK", "en-US", "es-ES", "it-IT", "pt-PT",
+                     "ja-JP", "ko-KR", "fr-FR", "de-DE", "ru-RU", "uk-UA"]
+        return Set(SFSpeechRecognizer.supportedLocales().map(\.identifier)).union(local)
     }
 
     /// Candidate languages, ordered: the user's SYSTEM-PREFERRED languages first
@@ -1502,9 +1563,7 @@ enum VoiceLanguages {
     /// supported recognizer locale. So the picker leads with what the user set in
     /// iOS Settings, then offers the rest.
     static var options: [Option] {
-        let supported = SFSpeechRecognizer.supportedLocales()
-            .map(\.identifier)
-            .sorted()
+        let supported = supportedIds.sorted()
         var seen = Set<String>()
         var out: [Option] = []
 

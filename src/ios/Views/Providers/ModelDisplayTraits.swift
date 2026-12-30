@@ -45,7 +45,9 @@ extension ModelEntry {
             // cloud one. Recognised by the entry id suffix.
             let isOnlineASR = id.hasSuffix("/system-asr-online")
             let subtitle: String
-            if isOnlineASR {
+            if id == SystemVoiceCatalog.tinyASR.id {
+                subtitle = AppLocalized("Uses system recognition until the language pack is ready", comment: "TinyASR fallback")
+            } else if isOnlineASR {
                 subtitle = AppLocalized("iOS built-in, needs network", comment: "Cloud built-in ASR subtitle")
             } else {
                 subtitle = AppLocalized("iOS built-in, works offline", comment: "Built-in engine subtitle")

@@ -16,7 +16,7 @@ struct ModelSettingsView: View {
             }
             .listSectionSeparator(.hidden)
             Section {
-                voiceRow("Voice Input", id: voice.inputEntryId, config: .voiceInput())
+                voiceRow("Voice Input", id: VoiceProviderResolver.inputEntryId, config: .voiceInput())
                 voiceRow("Voice Output", id: voice.outputEntryId, config: .voiceOutput())
             } header: {
                 Text("Voice").settingsSectionHeading()

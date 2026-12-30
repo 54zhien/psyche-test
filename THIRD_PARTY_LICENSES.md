@@ -16,11 +16,13 @@ Psyche builds on [OpenMinis](https://github.com/OpenMinis/OpenMinis) ([GPL-3.0](
 |---|---|---|---|
 | [Bloub](https://github.com/meowsora/bloub) | `83cfdbc8d8df77d43145796a80608363c0780134` | [MIT](src/ios/Agent/Bots/Bloub-LICENSE.txt) | Flat engine bundled from packages/core, rendered with JavaScriptCore and Core Graphics |
 
-## Native C/C++ dependencies (`deps/`)
+## Native dependencies (`deps/`)
 
 | Component | Version / Source | License | Notes |
 |---|---|---|---|
 | [iSH (ARM64 fork)](https://github.com/54zhien/ish-arm64/tree/8a61cd5d3a6e226d6a56cfd556123b8658225f69) | [Pinned revision](deps/ish-arm64.rev) fetched into `deps/ish` | **GPL-3.0** (post-`0e3a414` contributions also under GPL-2.0), with [additional terms](docs/licenses/iSH-LICENSE.IOS) covering iSH ([license](docs/licenses/iSH-LICENSE.md)) | Linux usermode emulation on iOS (ARM64 fork, aarch64 guest); core reason the app is GPLv3 |
+| [TinyASR](https://github.com/dkaraush/tinyasr) | [Pinned revision](deps/tinyasr.rev), built with the Rust C API | **Apache-2.0** | Local recognition with TinyPar formatting. [Language models](https://huggingface.co/TelegramMessenger/TinyASR) download on demand. |
+| [Silero VAD](https://github.com/snakers4/silero-vad) | `silero_vad.onnx` from the TinyASR model repository | **MIT** | Voice activity detection for TinyASR |
 | [rclone](https://github.com/rclone/rclone) | v1.75.0 (`deps/rclone-mobile/go.mod`), built by `deps/build_rclone_ios.sh` | **MIT**. Its Go module dependencies are mostly MIT / BSD / Apache-2.0 / ISC, plus **MPL-2.0** (`hashicorp/go-retryablehttp`, `go-cleanhttp`, `go-multierror`, `errwrap`, `go-uuid`, through the S3 backend) and **LGPL-3.0** (`cloudsoda/sddl`, through the SMB backend); versions pinned in `go.sum` | Backup remote destinations. Go links everything statically into one `Rclone.xcframework`; the source of every module is fetched from `go.sum` when building |
 | [Tailscale](https://github.com/tailscale/tailscale) | `tailscale.com` v1.94.2 (`deps/rclone-mobile/go.mod`), with [wireguard-go](https://github.com/tailscale/wireguard-go) and the [gVisor](https://github.com/google/gvisor) network stack | **BSD-3-Clause** (wireguard-go **MIT**, gVisor **Apache-2.0**) | Embedded Tailscale node (`deps/rclone-mobile/tsnet`) for Settings > Network, statically linked into the same Go library as rclone; built with `ts_omit_logtail,ts_omit_portmapper` (no log upload, no UPnP / NAT-PMP). Signs in to the user's own Tailscale account; no control server is bundled |
 | [FFmpeg](https://ffmpeg.org) | 6.1.2, built by `deps/build_ffmpeg.sh` | **LGPL-2.1-or-later** (built without `--enable-gpl` / `--enable-nonfree`) | Dynamic frameworks on iOS; keep the LGPL configuration |

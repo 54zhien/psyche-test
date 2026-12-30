@@ -73,6 +73,7 @@ deps/libs/
 deps/include/
 deps/resources/
 deps/ish/
+deps/tinyasr/
 deps/aot-cache/
 deps/.cache/
 

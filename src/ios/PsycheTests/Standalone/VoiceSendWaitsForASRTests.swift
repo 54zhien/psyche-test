@@ -91,10 +91,11 @@ check("recognition still running at the cap → abandon, don't send half",
       decide([Tick(pendingSegments: 0, inFlight: 1, failedSince: false, elapsed: 60)]) == .timeout)
 
 check("source: VM owes text only for DETECTED speech, pending audio or in-flight work",
-      panel.contains("(vad.isCapturing && speechAwaitingSegment) || !pendingSegments.isEmpty || pendingTranscriptions > 0"))
+      panel.contains("drainingCapture || (vad.isCapturing && speechAwaitingSegment)")
+      && panel.contains("|| !pendingSegments.isEmpty || pendingTranscriptions > 0"))
 check("source: an open-but-silent mic does not make a typed send wait",
       panel.contains("state = .recording\n        speechAwaitingSegment = true")
-      && panel.contains("speechAwaitingSegment = false\n        guard !audioData.isEmpty else { return }"))
+      && panel.contains("speechAwaitingSegment = reason == .maxLengthReached"))
 // [T-voice-send-lock] The wait is now keyed by an attempt (VoiceSendGate, see
 // VoiceSendGateTests); these pins follow the same rules to their new places.
 check("source: repeated sends while finishing are ignored",

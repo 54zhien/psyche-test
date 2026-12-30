@@ -15,10 +15,15 @@ xcodebuild -version
 xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
 brew install meson ninja llvm lld libarchive pkg-config go
 go version
+# Install stable Rust via https://rustup.rs if needed.
+rustup default stable
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 bash scripts/prepare-ios.sh
 ```
 
 The [Go module](deps/rclone-mobile/go.mod) requires Go 1.25.5 or later. The preparation script fetches the [pinned iSH checkout](deps/ish-arm64.rev) with its submodules and builds LAME, FFmpeg, iSH, the Alpine root filesystem and the Go XCFramework. It creates the provider configuration from the example only if absent. This requires network access and may take a while on a cold machine.
+
+TinyASR requires stable Rust (2024 edition), Cargo and rustup. [The build script](deps/build_tinyasr_ios.sh) fetches the [pinned source](deps/tinyasr.rev), builds device and simulator arm64 static libraries, and downloads only Silero VAD and TinyPar from TelegramMessenger/TinyASR. The app downloads language packs on demand. Move an outdated `deps/tinyasr` checkout aside before preparing a new revision. To rebuild this dependency alone, run `bash deps/build_tinyasr_ios.sh`.
 
 When updating an existing checkout, compare `git -C deps/ish rev-parse HEAD` with `deps/ish-arm64.rev`. If they differ, preserve any local edits and move your old checkout aside before rerunning preparation. The script will not reset a different checkout. See [AOJIT](deps/aot/README.md) for optional pre-recorded images. Local builds without images use the interpreter. CI can record the core set or fall back to the interpreter.
 

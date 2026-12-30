@@ -179,6 +179,14 @@
       "version": "2.2.0"
     },
     {
+      "name": "TinyASR",
+      "source": "https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84\nhttps://huggingface.co/TelegramMessenger/TinyASR",
+      "texts": [
+        "Apache-2.0"
+      ],
+      "version": "c2e03f26"
+    },
+    {
       "name": "theSVG",
       "source": "https://github.com/glincker/thesvg/tree/b309e042808e2ae08c4203f275361956e975316c\n\nBrand names and marks belong to their respective owners.",
       "texts": [

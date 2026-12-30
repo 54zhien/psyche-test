@@ -154,6 +154,12 @@ enum SystemVoiceCatalog {
             isHidden: true)
     }
 
+    static let tinyASR = systemEntry(
+        modelId: "system-asr-tinyasr",
+        displayName: AppLocalized("TinyASR (On-Device)", comment: "Local speech recognition with downloadable packs"),
+        modality: [.audioInput]
+    )
+
     /// Resolve a System engine composite id to its virtual ModelEntry, or nil if
     /// the id isn't a System id. Handles: a specific voice ("…/com.apple.voice.…"),
     /// the TTS auto default ("…/system-tts"), ASR online/offline ("…/system-asr-
@@ -186,6 +192,8 @@ enum SystemVoiceCatalog {
             return systemEntry(modelId: "system-tts",
                                displayName: AppLocalized("System Voice (Auto)", comment: "Built-in TTS auto-by-language option"),
                                modality: [.audioOutput])
+        case "system-asr-tinyasr":
+            return tinyASR
         case "system-asr-online":
             return systemEntry(modelId: "system-asr-online",
                                displayName: AppLocalized("System Recognition (Online)", comment: "Built-in cloud ASR option"),
