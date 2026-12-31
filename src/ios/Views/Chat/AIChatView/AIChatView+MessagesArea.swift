@@ -95,10 +95,18 @@ extension AIChatView {
                         if let sid = vm.sessionId, !isChatSearchActive {
                             PsychePendingQuestions(sessions: [sid], panel: $pendingQuestionPanel) { dismissChatKeyboard() }
                         }
-                        BotApprovalBannerHost(
-                            sessionIds: vm.sessionId.map { [$0] } ?? [],
-                            maximumWidth: maxContentWidth, sideInset: composerSideInset
-                        )
+                        // Keep a measurable zero-height container when the last
+                        // approval disappears. Exclude the reply chip itself.
+                        VStack(spacing: 0) {
+                            BotApprovalBannerHost(
+                                sessionIds: vm.sessionId.map { [$0] } ?? [],
+                                maximumWidth: maxContentWidth, sideInset: composerSideInset
+                            )
+                        }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                            let coordinator = transcriptIndicator.scrollView?.delegate as? CollectionViewMessageListV3.Coordinator
+                            coordinator?.updateInlineAskApprovalHeight(height)
+                        }
                         composerStack
                     }
                     inputPopupOverlay
@@ -161,6 +169,10 @@ extension AIChatView {
             )
             .ignoresSafeArea(.container, edges: .bottom)
             .modifier(ConversationScrollEdges())
+            .onChange(of: vm.sessionId) { [previous = vm.sessionId] current in
+                guard let previous, previous != current else { return }
+                PsycheQuestionFocus.shared.updateVisibleInlineAsks(sessionID: previous, toolIDs: [])
+            }
             // Empty/loading overlay for tap-to-dismiss-keyboard.
             if vm.isLoadingSession || (vm.messages.isEmpty && vm.activeBotProfile == nil) {
                 Color.clear

@@ -1311,12 +1311,11 @@ extension ConfigRegistry {
 
     @MainActor
     private static func registerSpeech(into r: ConfigRegistry) {
-        r.register(AppStorageBoolField(
+        r.register(keepAliveField(
             path: "speech.backgroundEnabled",
             displayName: "Background TTS enabled",
-            description: "Speak agent replies aloud, even when the app is backgrounded.",
-            userDefaultsKey: "backgroundSpeakEnabled",
-            defaultValue: false
+            description: "Allow background speech and silent audio for enhanced background execution. On by default.",
+            setting: \.backgroundSpeakEnabled
         ))
         r.register(AppStorageDoubleField(
             path: "speech.rate",
@@ -1373,23 +1372,41 @@ extension ConfigRegistry {
 
     // MARK: Background
 
+    // Use the same defaults and live toggle side effects as Settings.
+    @MainActor
+    private static func keepAliveField(
+        path: String, displayName: String, description: String,
+        setting: ReferenceWritableKeyPath<BackgroundKeepAliveManager, Bool>, risk: ConfigRisk = .normal
+    ) -> ClosureField {
+        ClosureField(
+            path: path, displayName: displayName, description: description,
+            valueSchema: .bool, risk: risk, readable: ConfigReadable(.bool()),
+            reader: { .bool(BackgroundKeepAliveManager.shared[keyPath: setting]) },
+            writer: { value in
+                guard case .bool(let enabled) = value else { throw ConfigError.typeMismatch(expected: "bool") }
+                BackgroundKeepAliveManager.shared[keyPath: setting] = enabled
+            }
+        )
+    }
+
     @MainActor
     private static func registerBackground(into r: ConfigRegistry) {
-        r.register(AppStorageBoolField(
+        r.register(ClosureField(
             path: "background.enhanced",
             displayName: "Enhanced background execution",
-            description: "Keep agent tasks running when the app is backgrounded.",
-            userDefaultsKey: "enhancedBackgroundExecution",
-            defaultValue: false,
-            risk: .sensitive
+            description: "Keep tasks running with silent audio when Background Speak is enabled. On by default. This field leaves speech.backgroundEnabled unchanged.",
+            valueSchema: .bool, risk: .sensitive, readable: ConfigReadable(.bool()),
+            reader: { .bool(BackgroundKeepAliveManager.shared.enhancedBackgroundEnabled) },
+            writer: { value in
+                guard case .bool(let enabled) = value else { throw ConfigError.typeMismatch(expected: "bool") }
+                BackgroundKeepAliveManager.shared.setEnhancedBackgroundFromConfig(enabled)
+            }
         ))
-        // [T-bka-continued-setting] Settings › Background, iOS 26+.
-        r.register(AppStorageBoolField(
+        r.register(keepAliveField(
             path: "background.continuedProcessing",
             displayName: "Prefer continued background processing (iOS 26+)",
-            description: "Use iOS 26's continued-processing task instead of the location keep-alive to keep the Live Activity refreshing, for runs started in the foreground. Shows a Psyche task status on screen while the task runs. Off by default.",
-            userDefaultsKey: "continuedProcessingPreferred",
-            defaultValue: false
+            description: "Request an iOS task card for foreground runs and replace location while the task runs. Off by default. With the preference off, the card is requested only when silent audio is disabled.",
+            setting: \.continuedProcessingPreferred
         ))
         r.register(AppStorageBoolField(
             path: "background.notifications",
@@ -1398,13 +1415,11 @@ extension ConfigRegistry {
             userDefaultsKey: "backgroundNotificationsEnabled",
             defaultValue: true
         ))
-        r.register(AppStorageBoolField(
+        r.register(keepAliveField(
             path: "background.locationTracking",
             displayName: "Location tracking",
-            description: "Use location updates to keep the agent alive in the background.",
-            userDefaultsKey: "locationTrackingEnabled",
-            defaultValue: false,
-            risk: .sensitive
+            description: "Use authorized location updates during enhanced background execution. Off by default.",
+            setting: \.locationTrackingEnabled, risk: .sensitive
         ))
 
         // Mirrors Settings → Background → Live Activity, which is hidden

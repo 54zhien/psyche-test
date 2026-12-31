@@ -73,6 +73,10 @@ private extension LocalMusicLibrary {
     }
 
     func edit(_ draft: LocalPlaylistChange, ticket: LibraryReviewTicket) async throws -> Bool {
+        try await applyEdit(draft, ticket: ticket)
+    }
+
+    func applyEdit(_ draft: LocalPlaylistChange, ticket: LibraryReviewTicket?) async throws -> Bool {
         let original = draft.original
         guard let ids = draft.finalOrder else { throw MusicProblem.changed }
         let playlist = try list(original.list)
@@ -80,7 +84,8 @@ private extension LocalMusicLibrary {
         guard live.tracks == original.tracks, live.details == original.details,
               live.actions.contains(draft.action) else { throw MusicProblem.changed }
         let expected = original.tracks.map { NSNumber(value: $0.id) }
-        try await ticket.consumeMusicConfirmation(draft.id)
+        if let ticket { try await ticket.consumeMusicConfirmation(draft.id) }
+        else { try await MusicWriteCoordinator.check() }
         try authorize()
         guard PSLocalPlaylistSubmit(playlist, draft.action, draft.text, draft.positions, UInt(draft.destination), expected)
         else { return false }
@@ -91,6 +96,45 @@ private extension LocalMusicLibrary {
             guard matches.count == 1, let current = matches.first else { return false }
             return current.name == name && (current.descriptionText ?? "") == details &&
                 current.count == ids.count && current.items.map(\.persistentID) == ids
+        }
+    }
+}
+
+extension LocalMusicLibrary {
+    func headlessEditPlaylist(persistentID: UInt64, action: MusicPlaylistEdit, reviewed: MusicReadSet) async throws {
+        let id = String(persistentID)
+        let original = try LocalPlaylistContents(exactPlaylist(persistentID))
+        try reviewed.require(.playlist(id, original.list.name))
+        let order = try action.order(count: original.tracks.count)
+        func submit(_ draft: LocalPlaylistChange) async throws {
+            guard try await applyEdit(draft, ticket: nil) else { throw MusicProblem.uncertain }
+        }
+        switch action {
+        case .rename(let name), .details(let name):
+            let operation: PSLocalPlaylistAction
+            if case .rename = action { operation = .rename } else { operation = .details }
+            try await submit(.init(original: original, action: operation, text: name, positions: [], destination: 0))
+        case .remove(let positions):
+            for index in positions { try reviewed.require(.entry(id, index, String(original.tracks[index].id))) }
+            try await submit(.init(original: original, action: .removeEntries, text: "",
+                                   positions: IndexSet(positions), destination: 0))
+        case .reorder:
+            for (index, song) in original.tracks.enumerated() { try reviewed.require(.entry(id, index, String(song.id))) }
+            guard original.actions.contains(.reorder) else { throw MusicProblem.unsupported }
+            // The device bridge moves one entry. Revalidate each intermediate
+            // sequence and stop on the first unverified move, never replay it.
+            var expected = original.tracks
+            let target = order.map { original.tracks[$0] }
+            for index in target.indices where expected[index].id != target[index].id {
+                guard let from = expected[index...].firstIndex(where: { $0.id == target[index].id }) else {
+                    throw MusicProblem.changed
+                }
+                let live = try contents(of: original.list)
+                guard live.details == original.details, live.tracks == expected else { throw MusicProblem.changed }
+                try await submit(.init(original: live, action: .reorder, text: "",
+                                       positions: IndexSet(integer: from), destination: index))
+                expected.insert(expected.remove(at: from), at: index)
+            }
         }
     }
 }

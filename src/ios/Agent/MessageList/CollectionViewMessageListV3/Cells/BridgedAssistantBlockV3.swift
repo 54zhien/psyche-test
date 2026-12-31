@@ -92,6 +92,11 @@ struct BridgedAssistantBlockV3: View {
             .frame(maxWidth: maxWidth > 0 ? maxWidth : .infinity, alignment: .leading)
             .frame(maxWidth: .infinity)
             .accessibilityElement(children: .contain)
+        } else if block.kind == .userAskTool {
+            blockContent
+                .frame(maxWidth: min(maxWidth > 0 ? maxWidth : 500, 500))
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, PsycheMetrics.Settings.pageInset)
         } else {
             blockContent
                 .frame(maxWidth: maxWidth > 0 ? maxWidth : nil, alignment: .leading)

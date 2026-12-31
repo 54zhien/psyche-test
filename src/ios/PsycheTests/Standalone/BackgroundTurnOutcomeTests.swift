@@ -23,7 +23,8 @@ func check(_ label: String, _ cond: Bool) {
 let iosRoot = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 func source(_ rel: String) -> String {
-    (try? String(contentsOf: iosRoot.appendingPathComponent(rel), encoding: .utf8)) ?? ""
+    ((try? String(contentsOf: iosRoot.appendingPathComponent(rel), encoding: .utf8)) ?? "")
+        .replacingOccurrences(of: "\r\n", with: "\n")
 }
 func between(_ s: String, _ a: String, _ b: String) -> String? {
     guard let r0 = s.range(of: a), let r1 = s.range(of: b, range: r0.upperBound..<s.endIndex) else { return nil }
@@ -102,7 +103,7 @@ try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: t
 defer { try? FileManager.default.removeItem(at: tmp) }
 let src = tmp.appendingPathComponent("main.swift"), bin = tmp.appendingPathComponent("h").path
 try? harness.write(to: src, atomically: true, encoding: .utf8)
-let (cc, ccOut) = run("/usr/bin/xcrun", ["swiftc", src.path, "-o", bin])
+let (cc, ccOut) = run("/usr/bin/env", ["swiftc", src.path, "-o", bin])
 check("outcome block compiles standalone", cc == 0)
 if cc != 0 { print(ccOut) } else {
     let (status, out) = run(bin, [])
@@ -111,35 +112,51 @@ if cc != 0 { print(ccOut) } else {
 }
 
 print("[4] source guards")
-check("the expiry handler reports the turn as expired",
-      bg.contains("self.stopCurrentCommand()\n            // Must end the background task to avoid termination.")
-      && bg.contains("self.endBackgroundProcessing(backgroundTimeExpired: true)"))
-let end = between(bg, "func endBackgroundProcessing(backgroundTimeExpired: Bool = false) {", "// MARK: - Background Status Timer") ?? ""
+let cancel = source("Agent/Chat/AIChatViewModel+Cancel.swift")
+let stop = between(bg, "func stopForBackgroundExpiration()", "func beginBackgroundProcessing()") ?? ""
+check("expiry stops this turn without draining queued prompts and forwards the interruption",
+      bg.contains("self.stopForBackgroundExpiration()")
+      && stop.contains("endBackgroundProcessing(backgroundTimeExpired: true)")
+      && stop.contains("cancel(resumeQueued: false, backgroundTimeExpired: true)")
+      && cancel.contains("endBackgroundProcessing(backgroundTimeExpired: backgroundTimeExpired, userStopped: true)"))
+let end = between(bg, "func endBackgroundProcessing(", "// MARK: - Background Status Timer") ?? ""
+check("a turn can still finish after UIKit expiry or a refused replacement grant",
+      end.contains("guard backgroundTaskID != .invalid || backgroundStatusTimer != nil else { return }")
+      && end.contains("if backgroundTimeExpired && backgroundTaskID != .invalid {")
+      && end.contains("if bgTaskID != .invalid { UIApplication.shared.endBackgroundTask(bgTaskID) }"))
 check("the state no longer comes from messages.last",
       !end.contains("let hasError = messages.last?.error") && !end.contains("(messages.last?.error ?? errorMessage)"))
 check("the state comes from BackgroundTurnOutcome.decide with this turn's reply",
       end.contains("let turnError = currentTurnAssistantMessage()?.error")
       && end.contains("BackgroundTurnOutcome.decide(") && end.contains("canResume: canResume")
-      && end.contains("userStopped: userDidCancel"))
+      && end.contains("userStopped: userStopped || userDidCancel"))
 check("an interrupted turn says paused, not the partial text",
       end.contains("if outcome == .interrupted {") && end.contains("AppLocalized(\"Task paused. Open the session to continue.\")"))
 check("the notification gets the outcome", end.contains("outcome: outcome, wasBackground: wasBackground"))
-let liveActivity = between(end, "} else if outcome == .interrupted {", "} else if otherActive.isEmpty {") ?? ""
+let liveActivity = between(end, "} else if outcome == .interrupted {", "} else if live.isEmpty {") ?? ""
 check("an interrupted turn never flips the Live Activity to completed",
       liveActivity.contains("AgentLiveActivityManager.shared.endActivity()")
       && !liveActivity.contains("finishActivity") && !liveActivity.contains("markSessionCompleted"))
-check("scheduled runs keep their in-place path first",
-      end.contains("if keptBySchedule {\n                    BackgroundKeepAliveManager.shared.updateLiveActivityIfNeeded(source: \"scheduledRunEnded\")\n                } else if outcome == .interrupted {"))
+let handoff = between(end, "else if live.contains(sid) {", "} else if outcome == .interrupted {") ?? ""
+check("a live handoff keeps the activity and scheduled notifications retain their identifier",
+      handoff.contains("updateLiveActivityIfNeeded(source: \"turnHandOff\")")
+      && end.contains("Self.scheduledJobIdOpeningCurrentTurn(in: agentHistory)")
+      && end.contains("scheduledJobId: scheduledJobId"))
 
-let managerSplit = ["BackgroundKeepAliveManager.swift", "BackgroundKeepAliveManager+Setup.swift", "BackgroundKeepAliveManager+LocationAndEvaluate.swift", "BackgroundKeepAliveManager+Notifications.swift", "BackgroundKeepAliveManager+LocationSession.swift", "BackgroundKeepAliveManager+SilentAudio.swift", "BackgroundKeepAliveManager+LiveActivity.swift", "BackgroundInterruptionTracker.swift", "BackgroundInterruptionBanner.swift", "BackgroundTaskNotificationID.swift", "BackgroundKeepAliveManager+ContinuedProcessing.swift", "UserAttention.swift", "BackgroundKeepAliveManager+DebugProfile.swift", "Watchdogs.swift", "ContinuedCardStatus.swift"]
-let manager = managerSplit.map { source("Agent/Background/" + $0) }.joined(separator: "\n")
-check("titles: failed / paused / completed marks by outcome",
-      manager.contains("case .interrupted: mark = \"⏸\"") && manager.contains("case .failed: mark = \"❌\"") && manager.contains("case .completed: mark = \"✅\""))
-check("privacy mode has neutral paused variants",
-      manager.contains("case .interrupted: content.title = AppLocalized(\"⏸ Task paused\")")
-      && manager.contains("case .interrupted: base = AppLocalized(\"1 task paused\")"))
+let notifications = source("Agent/Background/BackgroundKeepAliveManager+Notifications.swift")
+check("failed and paused turns surface the correct status",
+      notifications.contains("case .interrupted: status = AppLocalized(\"Paused\")")
+      && notifications.contains("case .failed: status = AppLocalized(\"Task failed\")")
+      && notifications.contains("case .completed: status = AppLocalized(\"Completed\")")
+      && notifications.contains("if outcome != .completed { content.subtitle = status }"))
+let redacted = between(notifications, "if redacted {", "} else {") ?? ""
+check("privacy mode has a neutral paused variant",
+      redacted.contains("content.title = \"Psyche\"")
+      && redacted.contains("Self.privacyNotificationBody(outcome: outcome")
+      && notifications.contains("case .interrupted: base = AppLocalized(\"1 task paused\")"))
+let post = between(end, "if !suppressGenericNotification,", "await MainActor.run {") ?? ""
 check("Shortcuts suppression still gates the post",
-      end.contains("if !suppressGenericNotification {\n                    BackgroundKeepAliveManager.shared.postBackgroundTaskNotification("))
+      post.contains("await BackgroundKeepAliveManager.shared.postBackgroundTaskNotification("))
 
 let loop = source("Agent/Chat/AIChatViewModel+AgentLoop.swift")
 check("context-full stop records its reason on this turn's reply, then stops as before",
@@ -147,7 +164,7 @@ check("context-full stop records its reason on this turn's reply, then stops as 
       && loop.contains("canResume = true\n                hitTurnLimit = false\n                break loopLabel"))
 
 let catalog = source("Localizable.xcstrings")
-for key in ["⏸ Task paused", "1 task paused", "Task paused. Open the session to continue."] {
+for key in ["Paused", "1 task paused", "Task paused. Open the session to continue."] {
     let entry = between(catalog, "\"\(key)\" : {", "\n    },") ?? ""
     check("localized zh-Hans + zh-Hant: \(key)", entry.contains("\"zh-Hans\"") && entry.contains("\"zh-Hant\""))
 }

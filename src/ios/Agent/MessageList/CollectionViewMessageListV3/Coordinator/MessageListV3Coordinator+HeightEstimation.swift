@@ -328,11 +328,13 @@ extension CollectionViewMessageListV3.Coordinator {
                 case .userAskTool:
                     // [T-user-ask] Pending card ~ question + options + action
                     // bar; an answered one collapses to its summary card.
-                    // [T-user-ask-estimate] 64, not 52: the collapsed card
-                    // measures 64.0pt on device (34pt icon + two text lines +
-                    // padding, sub agent card shape). A loaded card is always
-                    // collapsed (the expanded flag is not persisted), so the
-                    // collapsed height is the one that matters here.
+                    // [T-user-ask-estimate] The single-line summary has a 44pt
+                    // tap target and 10pt vertical padding on each side.
+                    // Expanded detail heights are measured after the toggle.
+                    // Deferred asks already have tool output while still pending.
+                    if let live = UserAskCenter.shared.ask(forToolUseId: block.toolUseId) {
+                        return live.state == .pending ? 260 : 64
+                    }
                     return block.content.isEmpty ? 260 : 64
                 case .info:
                     let lineCount = max(1, block.content.components(separatedBy: "\n").count)

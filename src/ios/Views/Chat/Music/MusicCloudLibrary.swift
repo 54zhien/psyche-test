@@ -166,6 +166,7 @@ enum MusicCloudLibrary {
             let canEdit: Bool?
             let inFavorites: Bool?
             let albumName: String?
+            let durationInMillis: Int?
             let curatorName: String?
             let playParams: PlayParams?
             let url: String?
@@ -479,13 +480,18 @@ enum MusicCloudLibrary {
 
     @MainActor
     static func verifyFavorite(_ target: Resource, expected: Bool, ticket: LibraryReviewTicket) async -> Bool {
+        await verifyFavorite(target, expected: expected, check: ticket.checkMusicAccess)
+    }
+
+    @MainActor
+    private static func verifyFavorite(_ target: Resource, expected: Bool, check: () throws -> Void) async -> Bool {
         var consecutive = 0
         for delay in [0, 600, 1200, 2400, 4000, 6000] {
             do {
                 try await Task.sleep(for: .milliseconds(delay))
-                try ticket.checkMusicAccess()
+                try check()
                 let node = try await favoriteNode(target)
-                try ticket.checkMusicAccess()
+                try check()
                 // A missing library record is never evidence of a successful unfavorite.
                 consecutive = node.attributes?.inFavorites == expected ? consecutive + 1 : 0
                 if consecutive == 2 { return true }
@@ -564,5 +570,271 @@ enum MusicCloudLibrary {
         } else {
             _ = try await request(url, method: "DELETE")
         }
+    }
+}
+
+extension MusicCloudLibrary {
+    static func catalogItems(_ ids: [String], kind: MusicSection) async throws -> [MusicCatalogItem] {
+        guard !ids.isEmpty, ids.count <= 200, Set(ids).count == ids.count,
+              ids.allSatisfy(valid) else { throw MusicToolError.invalid("Provide unique catalog IDs from search_catalog.") }
+        var items = [MusicCatalogItem]()
+        let size = kind == .songs ? 100 : 25
+        for start in stride(from: 0, to: ids.count, by: size) {
+            try Task.checkCancellation()
+            let batch = ids.dropFirst(start).prefix(size).map { MusicItemID($0) }
+            switch kind {
+            case .songs:
+                items += try await MusicImportSource.retryLimited {
+                    var request = MusicCatalogResourceRequest<Song>(matching: \.id, memberOf: batch)
+                    request.limit = batch.count
+                    let result = try await request.response()
+                    return try await MusicLibraryService.batches(result.items).map(MusicCatalogItem.song)
+                }
+            case .albums:
+                let request = MusicCatalogResourceRequest<Album>(matching: \.id, memberOf: batch)
+                items += try await request.response().items.map(MusicCatalogItem.album)
+            case .playlists:
+                let request = MusicCatalogResourceRequest<Playlist>(matching: \.id, memberOf: batch)
+                items += try await request.response().items.map(MusicCatalogItem.playlist)
+            case .artists:
+                let request = MusicCatalogResourceRequest<Artist>(matching: \.id, memberOf: batch)
+                items += try await request.response().items.map(MusicCatalogItem.artist)
+            case .videos:
+                let request = MusicCatalogResourceRequest<MusicVideo>(matching: \.id, memberOf: batch)
+                items += try await request.response().items.map(MusicCatalogItem.video)
+            case .stations:
+                let request = MusicCatalogResourceRequest<Station>(matching: \.id, memberOf: batch)
+                items += try await request.response().items.map(MusicCatalogItem.station)
+            default: throw MusicProblem.unsupported
+            }
+        }
+        let matches = Dictionary(grouping: items) { $0.identifier.rawValue }
+        // Never take the first result for an ambiguous ID or accept a substitute release.
+        return ids.compactMap { matches[$0]?.count == 1 ? matches[$0]?.first : nil }
+    }
+
+    @MainActor
+    static func favoriteHeadless(_ item: MusicCatalogItem) async throws {
+        let status = try await favoriteStatus(item, in: nil)
+        guard status.active != true else { return }
+        try MusicWriteCoordinator.check()
+        _ = try await request(favoriteURL(status.target), method: "POST")
+        guard await verifyFavorite(status.target, expected: true, check: MusicWriteCoordinator.check)
+        else { throw MusicProblem.uncertain }
+    }
+
+    #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
+    @MainActor
+    static func removeFavoriteHeadless(_ item: MusicCatalogItem, in libraryItem: Node?) async throws {
+        let status = try await favoriteStatus(item, in: libraryItem)
+        guard status.active == true else { throw MusicProblem.changed }
+        try MusicWriteCoordinator.check()
+        _ = try await request(favoriteURL(status.target), method: "DELETE")
+        guard await verifyFavorite(status.target, expected: false, check: MusicWriteCoordinator.check)
+        else { throw MusicProblem.uncertain }
+    }
+    #endif
+
+    // Verify non-song catalog links by exact ID, without conflating the
+    // catalog identifier with the library identifier returned by Apple.
+    private static func linkedProducts(_ ids: [String], kind: String) async throws -> Set<String> {
+        let store = try await MusicDataRequest.currentCountryCode
+        var linked = Set<String>()
+        for start in stride(from: 0, to: ids.count, by: 25) {
+            let batch = ids.dropFirst(start).prefix(25)
+            let query = [URLQueryItem(name: "ids", value: batch.joined(separator: ",")),
+                         URLQueryItem(name: "include", value: "library")]
+            let rows = try await pages(endpoint(kind, query: query, store: store))
+            for row in rows where row.type == kind && batch.contains(row.id) {
+                guard let library = row.relationships?.library, library.next == nil,
+                      library.data.contains(where: { $0.type == "library-" + kind && valid($0.id) }) else { continue }
+                linked.insert(row.id)
+            }
+        }
+        return linked
+    }
+
+    enum AdditionStatus: String {
+        case verified, pendingSync = "pending_sync", failed
+    }
+
+    @MainActor
+    static func addToLibrary(_ items: [MusicCatalogItem], check: @escaping @MainActor () throws -> Void,
+                             progress: @MainActor (MusicItemID, AdditionStatus) -> Void) async throws {
+        guard let first = items.first else { return }
+        guard items.allSatisfy({ $0.canAddToLibrary && $0.resource == first.resource && valid($0.identifier.rawValue) }),
+              Set(items.map(\.identifier)).count == items.count else { throw MusicProblem.changed }
+        var pending = Set<MusicItemID>()
+        var stopped: Error?
+        func record(_ id: MusicItemID, _ status: AdditionStatus) {
+            if status == .pendingSync { pending.insert(id) }
+            progress(id, status)
+        }
+        for start in stride(from: 0, to: items.count, by: 50) {
+            let batch = Array(items.dropFirst(start).prefix(50))
+            try check()
+            if batch.count > 1 {
+                let ids = batch.map { $0.identifier.rawValue }.joined(separator: ",")
+                let query = URLQueryItem(name: "ids[\(first.resource)]", value: ids)
+                let url = try endpoint("library", query: [query])
+                do {
+                    _ = try await MusicImportSource.retryLimited {
+                        try check()
+                        return try await request(url, method: "POST")
+                    }
+                    // HTTP 202 acknowledges the request, not individual IDs.
+                    for item in batch { record(item.identifier, .pendingSync) }
+                    continue
+                } catch {
+                    try check()
+                    let status = MusicImportSource.httpStatus(error)
+                    if ![400, 404, 422].contains(status ?? 0) {
+                        // Never fan out authentication failures, an exhausted
+                        // rate limit or a request with an ambiguous outcome.
+                        let rejected = status.map { (400...499).contains($0) && $0 != 408 } ?? false
+                        for item in batch { record(item.identifier, rejected ? .failed : .pendingSync) }
+                        if rejected { throw error }
+                        if start + batch.count < items.count { stopped = error }
+                        break
+                    }
+                }
+            }
+            try await addIndividually(batch, check: check, progress: record)
+        }
+
+        // Share each fresh read across all submitted batches. Do not resubmit
+        // an ID that is still absent when this bounded sync window closes.
+        for delay in [0, 400, 1100] {
+            guard !pending.isEmpty else { break }
+            try await Task.sleep(for: .milliseconds(delay))
+            try check()
+            let verified: [MusicItemID]
+            do {
+                if first.resource == "songs" {
+                    let fresh = try await MusicImportIndex.read()
+                    verified = items.compactMap { item in
+                        guard case .song(let song) = item, pending.contains(song.id),
+                              fresh.containsVersion(song) else { return nil }
+                        return song.id
+                    }
+                } else {
+                    let linked = try await linkedProducts(pending.map(\.rawValue), kind: first.resource)
+                    verified = pending.compactMap { linked.contains($0.rawValue) ? $0 : nil }
+                }
+            } catch {
+                try check()
+                if MusicImportSource.stopBatch(error) { throw error }
+                continue
+            }
+            try check()
+            for id in verified where pending.remove(id) != nil { progress(id, .verified) }
+        }
+        if let stopped { throw stopped }
+    }
+
+    @MainActor
+    private static func addIndividually(_ batch: [MusicCatalogItem], check: @escaping @MainActor () throws -> Void,
+                                        progress: @MainActor (MusicItemID, AdditionStatus) -> Void) async throws {
+        try await withThrowingTaskGroup(of: (MusicItemID, AdditionStatus).self) { group in
+            var remaining = batch.makeIterator()
+            func enqueue(_ item: MusicCatalogItem) {
+                group.addTask {
+                    try await check()
+                    do {
+                        try await MusicImportSource.retryLimited {
+                            try await check()
+                            try await item.add()
+                        }
+                        return (item.identifier, .pendingSync)
+                    } catch {
+                        try await check()
+                        if MusicImportSource.stopBatch(error) { throw error }
+                        return (item.identifier, .failed)
+                    }
+                }
+            }
+            for _ in 0..<4 { if let item = remaining.next() { enqueue(item) } }
+            while let (id, status) = try await group.next() {
+                progress(id, status)
+                if let item = remaining.next() { enqueue(item) }
+            }
+        }
+    }
+    static func appendTracks(_ songs: [Song], playlistID id: String) async throws {
+        guard valid(id), id.hasPrefix("p."), !songs.isEmpty, songs.count <= 100,
+              songs.allSatisfy({ $0.playParameters != nil }) else { throw MusicProblem.unavailable }
+        let tracks = songs.map { ["id": $0.id.rawValue, "type": "songs"] }
+        let url = try endpoint("library/playlists/\(id)/tracks")
+        try await MusicWriteCoordinator.check()
+        _ = try await request(url, method: "POST", body: ["data": tracks])
+    }
+
+    static func appendHeadless(_ songs: [Song], to snapshot: MusicPlaylistSnapshot) async throws {
+        guard !songs.isEmpty, songs.allSatisfy({ $0.playParameters != nil }) else { throw MusicProblem.unavailable }
+        let playlist = try await snapshot.validate()
+        if playlist.id.rawValue.hasPrefix("p.") {
+            try await appendTracks(songs, playlistID: playlist.id.rawValue)
+        } else {
+            // MusicKit can return a device-only ID. Never guess a cloud ID
+            // from the name or replace an unrelated playlist's entire contents.
+            var target = playlist
+            var accepted = [String]()
+            do {
+                for song in songs {
+                    try await MusicWriteCoordinator.check()
+                    target = try await MusicLibrary.shared.add(song, to: target)
+                    guard target.id == playlist.id else { throw MusicProblem.uncertain }
+                    accepted.append(song.id.rawValue)
+                }
+            } catch {
+                throw MusicToolError.partial(accepted, error.localizedDescription)
+            }
+        }
+        guard await MusicPlaylistSnapshot.matchesSaved(id: playlist.id, name: playlist.name,
+                entries: snapshot.entries, appended: songs) else { throw MusicProblem.uncertain }
+    }
+    static func createPlaylistHeadless(_ name: String, details: String?, songs: [Song]) async throws -> Playlist {
+        guard songs.allSatisfy({ $0.playParameters != nil }) else { throw MusicProblem.unavailable }
+        try await MusicWriteCoordinator.check()
+        let playlist: Playlist
+        if songs.isEmpty {
+            playlist = try await MusicLibrary.shared.createPlaylist(name: name, description: details)
+        } else {
+            playlist = try await MusicLibrary.shared.createPlaylist(name: name, description: details, items: songs)
+        }
+        guard await MusicPlaylistSnapshot.matchesSaved(id: playlist.id, name: name, details: details, appended: songs)
+        else { throw MusicProblem.uncertain }
+        return playlist
+    }
+
+    static func editPlaylistHeadless(_ snapshot: MusicPlaylistSnapshot, action: MusicPlaylistEdit,
+                                     reviewed: MusicReadSet) async throws {
+        let original = snapshot.playlist
+        let id = original.id.rawValue
+        try reviewed.require(.playlist(id, original.name))
+        var name = original.name
+        var details = original.standardDescription ?? ""
+        let order = try action.order(count: snapshot.entries.count)
+        let entries = order.map { snapshot.entries[$0] }
+        var replace = false
+        switch action {
+        case .rename(let value): name = value
+        case .details(let value): details = value
+        case .remove(let indices), .reorder(let indices):
+            guard snapshot.editableItems else { throw MusicProblem.unsafeEntry }
+            for index in indices { try reviewed.require(.entry(id, index, snapshot.entries[index].id.rawValue)) }
+            replace = true
+        }
+        let target = try await snapshot.validate()
+        try await MusicWriteCoordinator.check()
+        let updated: Playlist
+        if replace {
+            updated = try await MusicLibrary.shared.edit(target, name: name, description: details, items: entries)
+        } else {
+            updated = try await MusicLibrary.shared.edit(target, name: name, description: details)
+        }
+        guard updated.id == original.id,
+              await MusicPlaylistSnapshot.matchesSaved(id: updated.id,
+                  name: name, details: details, entries: entries) else { throw MusicProblem.uncertain }
     }
 }

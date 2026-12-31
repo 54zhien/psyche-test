@@ -85,13 +85,18 @@ private extension LocalMusicLibrary {
     }
 
     func submitFolderChange(_ plan: FolderChange, ticket: LibraryReviewTicket) async throws -> Bool {
+        try await applyFolderChange(plan, ticket: ticket)
+    }
+
+    func applyFolderChange(_ plan: FolderChange, ticket: LibraryReviewTicket?) async throws -> Bool {
         let source = plan.source
         if source.folder { try await checkEmpty(source) }
         let remaining = source.folder ? Set(try playlists().map(\.persistentID)).subtracting([source.id]) : []
         let folder = try plan.destination.map { try organizerItem($0) }
         let live = try organizerItem(source)
         guard live.items.map(\.persistentID) == plan.tracks else { throw MusicProblem.changed }
-        try await ticket.consumeMusicConfirmation(plan.id)
+        if let ticket { try await ticket.consumeMusicConfirmation(plan.id) }
+        else { try await MusicWriteCoordinator.check() }
         try authorize()
         if let image = plan.cover {
             return PSLocalSetCover(live, image)
@@ -124,6 +129,26 @@ private extension LocalMusicLibrary {
         let crop = CGRect(x: (bitmap.width - side) / 2, y: (bitmap.height - side) / 2, width: side, height: side)
         guard let square = bitmap.cropping(to: crop) else { throw MusicProblem.unavailable }
         return UIImage(cgImage: square)
+    }
+}
+
+extension LocalMusicLibrary {
+    func headlessMovePlaylist(persistentID: UInt64, folderID: UInt64, reviewed: MusicReadSet) async throws {
+        let source = DevicePlaylist(try exactPlaylist(persistentID))
+        let folder = DevicePlaylist(try exactPlaylist(folderID))
+        guard !source.folder, folder.folder, folder.cloudID != "p.playlistsroot" else { throw MusicProblem.unsupported }
+        try reviewed.require(.playlist(String(persistentID), source.list.name))
+        try reviewed.require(.playlist(String(folderID), folder.list.name))
+        let plan = try await inspect(source, destination: folder, cover: nil)
+        guard try await applyFolderChange(plan, ticket: nil) else { throw MusicProblem.uncertain }
+    }
+
+    func headlessDeleteEmptyFolder(folderID: UInt64, reviewed: MusicReadSet) async throws {
+        let folder = DevicePlaylist(try exactPlaylist(folderID))
+        guard folder.folder else { throw MusicProblem.unsupported }
+        try reviewed.require(.playlist(String(folderID), folder.list.name))
+        let plan = try await inspect(folder, destination: nil, cover: nil)
+        guard try await applyFolderChange(plan, ticket: nil) else { throw MusicProblem.uncertain }
     }
 }
 

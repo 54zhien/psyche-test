@@ -131,18 +131,55 @@ enum MusicProblem: LocalizedError {
     }
 }
 
+// Keep the reservation across suspension points. A concurrent write fails fast
+// instead of queuing a second mutation behind a possibly stale selection.
+@MainActor
+enum MusicWriteCoordinator {
+    static weak var ticket: LibraryReviewTicket?
+    private static var owner: (@MainActor () -> Bool)?
+    static var busy: Bool { ticket != nil || owner != nil }
+
+    static var accessible: Bool {
+        // ExternalEntryGate also tests foreground visibility for UI presentation.
+        if ExternalEntryGate.accessible { return true }
+        let lock = SessionLockStore.shared
+        return !lock.appIsLocked && !lock.showPrivacyScreen
+    }
+
+    static func check() throws {
+        try Task.checkCancellation()
+        guard owner?() == true, accessible,
+              OffloadPermissionManager.shared.permissionLevel(for: "apple-media") == .bypass
+        else { throw MusicProblem.interrupted }
+        guard MusicAuthorization.currentStatus == .authorized else { throw MusicImportSource.Issue.access }
+        #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
+        guard !PSLocalModelBusy() else { throw MusicProblem.busy }
+        #endif
+    }
+
+    static func write<T>(whileCurrent: @escaping @MainActor () -> Bool,
+                         _ body: () async throws -> T) async throws -> T {
+        guard !busy else { throw MusicProblem.busy }
+        owner = whileCurrent
+        MusicLibraryService.invalidateIndex()
+        defer { owner = nil; MusicLibraryService.invalidateIndex() }
+        try check()
+        return try await body()
+    }
+}
+
 @MainActor
 extension LibraryReviewTicket {
-    private static weak var musicWriter: LibraryReviewTicket?
 
     func beginMusicWrite() throws {
-        guard Self.musicWriter == nil, !committing else { throw MusicProblem.busy }
+        guard !MusicWriteCoordinator.busy, !committing else { throw MusicProblem.busy }
         #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
         guard !PSLocalModelBusy() else { throw MusicProblem.busy }
         #endif
         guard UIApplication.shared.applicationState == .active else { throw MusicProblem.interrupted }
         try checkMusicAccess()
-        Self.musicWriter = self
+        MusicWriteCoordinator.ticket = self
+        MusicLibraryService.invalidateIndex()
         startMusicReport()
         committing = true
     }
@@ -157,10 +194,11 @@ extension LibraryReviewTicket {
     }
 
     func endMusicWrite() {
-        guard Self.musicWriter === self else { return }
+        guard MusicWriteCoordinator.ticket === self else { return }
         revokeMusicConfirmation()
         finishMusicReport()
-        Self.musicWriter = nil
+        MusicWriteCoordinator.ticket = nil
+        MusicLibraryService.invalidateIndex()
         committing = false
     }
 }
@@ -173,7 +211,173 @@ extension Playlist {
     }
 }
 
+// Only rows actually returned to this conversation are eligible for a later
+// write. IDs remain strings on the wire, including 64-bit device identifiers.
+enum MusicReadKey: Hashable {
+    case status
+    case catalog(String, String)
+    case favorite(String, String)
+    case playlist(String, String)
+    case entry(String, Int, String)
+    case entryCount(String, Int)
+    #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
+    case albumCount(UInt64, Int)
+    case song(MusicToolAction, LocalMusicSong, [LocalSongMembership], Int64?)
+    case rule(String, Int64)
+    #endif
+}
+
+struct MusicReadSet {
+    var keys = Set<MusicReadKey>()
+
+    func require(_ key: MusicReadKey) throws {
+        guard keys.contains(key) else { throw MusicToolError.review }
+    }
+
+    func covers(_ operation: MusicWriteFingerprint) -> Bool {
+        func playlist(_ id: String) -> Bool {
+            keys.contains { if case .playlist(id, _) = $0 { return true }; return false }
+        }
+        func entries(_ id: String, positions: [Int]? = nil) -> Bool {
+            let indices = Set(keys.compactMap { key -> Int? in
+                if case .entry(id, let index, _) = key { return index }
+                return nil
+            })
+            if let positions { return !positions.isEmpty && Set(positions).isSubset(of: indices) }
+            return keys.contains(.entryCount(id, indices.count))
+        }
+        switch operation {
+        case .catalog(_, let kind, let ids, _): return ids.allSatisfy { keys.contains(.catalog(kind, $0)) }
+        case .create(_, _, let ids):
+            return ids.isEmpty ? keys.contains(.status) : ids.allSatisfy { keys.contains(.catalog("songs", $0)) }
+        case .folder: return keys.contains(.status)
+        case .append(let id, let ids): return playlist(id) && ids.allSatisfy { keys.contains(.catalog("songs", $0)) }
+        case .edit(let id, let edit):
+            guard playlist(id) else { return false }
+            switch edit {
+            case .remove(let positions): return entries(id, positions: positions)
+            case .reorder: return entries(id)
+            default: return true
+            }
+        #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
+        case .remove(let action, let ids):
+            let checked = Set(keys.compactMap { key -> UInt64? in
+                if case .song(action, let song, _, _) = key { return song.id }
+                return nil
+            })
+            return Set(ids).isSubset(of: checked)
+        case .album(let id):
+            let checked = Set(keys.compactMap { key -> UInt64? in
+                if case .song(.removeAlbum, let song, _, _) = key, song.albumID == id { return song.id }
+                return nil
+            })
+            return !checked.isEmpty && keys.contains(.albumCount(id, checked.count))
+        case .delete(let id): return playlist(String(id)) && entries(String(id))
+        case .move(let id, let folder): return playlist(String(id)) && playlist(String(folder))
+        case .deleteFolder(let folder): return playlist(String(folder))
+        case .unfavorite(let kind, let id): return keys.contains(.favorite(kind, id))
+        case .rule(let name, _): return keys.contains(.rule(name, 1)) || keys.contains(.rule(name, 2))
+        #endif
+        }
+    }
+}
+
+// Compare the actual mutation, independent of provider JSON spelling. Only
+// playlist appends, initial tracks and permutations preserve input order.
+enum MusicWriteFingerprint: Hashable {
+    case catalog(MusicToolAction, String, [String], Int?)
+    case create(String, String, [String])
+    case folder(String)
+    case append(String, [String])
+    case edit(String, MusicPlaylistEdit)
+    #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
+    case remove(MusicToolAction, [UInt64])
+    case album(UInt64)
+    case delete(UInt64)
+    case move(UInt64, UInt64)
+    case deleteFolder(UInt64)
+    case unfavorite(String, String)
+    case rule(String, Bool)
+    #endif
+}
+
+enum MusicToolError: LocalizedError {
+    case review, invalid(String), partial([String], String)
+
+    var errorDescription: String? {
+        switch self {
+        case .review: return "Use a read with review_action and the exact proposed write fields. Show the result in chat and wait for a new user reply or an answered user_ask before writing."
+        case .invalid(let message): return message
+        case .partial(_, let message): return message
+        }
+    }
+}
+
+enum MusicPlaylistEdit: Hashable {
+    case rename(String), details(String), remove([Int]), reorder([Int])
+
+    func order(count: Int) throws -> [Int] {
+        let indices = 0..<count
+        switch self {
+        case .rename, .details: return Array(indices)
+        case .remove(let positions):
+            let removed = Set(positions)
+            guard !removed.isEmpty, removed.count == positions.count,
+                  removed.allSatisfy(indices.contains) else { throw MusicProblem.changed }
+            return indices.filter { !removed.contains($0) }
+        case .reorder(let order):
+            guard order.count == count, Set(order) == Set(indices) else { throw MusicProblem.changed }
+            return order
+        }
+    }
+}
+
 enum MusicLibraryService {
+    @MainActor private static var cached: (expires: ContinuousClock.Instant, index: MusicImportIndex)?
+    @MainActor private static var collection: (expires: ContinuousClock.Instant, index: MusicCollectionIndex)?
+    @MainActor private static var resolved: (expires: ContinuousClock.Instant, input: [String], rows: [MusicImportLine])?
+    @MainActor private static var generation = 0
+
+    @MainActor static func invalidateIndex() {
+        generation &+= 1
+        cached = nil
+        collection = nil
+        resolved = nil
+    }
+
+    @MainActor static func previewCollection() async throws -> MusicCollectionIndex {
+        if let collection, collection.expires > .now { return collection.index }
+        let current = generation
+        let index = try await MusicCollectionIndex.load()
+        if generation == current && !MusicWriteCoordinator.busy {
+            collection = (.now + .seconds(30), index)
+        }
+        return index
+    }
+
+    // Following next_offset must not reissue every search in a long import.
+    @MainActor static func previewMatches(_ input: [String]) async throws -> [MusicImportLine] {
+        if let resolved, resolved.expires > .now, resolved.input == input { return resolved.rows }
+        let current = generation
+        let rows = try await MusicImportSource.resolveBatch(input, candidates: input.count > 1 ? 5 : 8)
+        if generation == current && !MusicWriteCoordinator.busy && rows.count <= 2000 {
+            resolved = (.now + .seconds(30), input, rows)
+        }
+        return rows
+    }
+
+    // Never use cached previews for commit-time selection or verification.
+    @MainActor static func previewIndex() async throws -> MusicImportIndex {
+        guard MusicAuthorization.currentStatus == .authorized else { throw MusicImportSource.Issue.access }
+        if let cached, cached.expires > .now { return cached.index }
+        let current = generation
+        let index = try await MusicImportIndex.read()
+        if generation == current && !MusicWriteCoordinator.busy {
+            cached = (.now + .seconds(30), index)
+        }
+        return index
+    }
+
     static func musicLink(_ url: URL?) -> URL? {
         guard let url, url.scheme?.lowercased() == "https", let host = url.host?.lowercased(),
               ["music.apple.com", "geo.music.apple.com"].contains(host),
@@ -422,6 +626,13 @@ struct MusicCollectionIndex {
     private static let versionSuffix = try? NSRegularExpression(
         pattern: #"(?i)\s*[\(\[（【\-–—]\s*[^()\[\]（）【】]*(?:live|remix|edit|version|acoustic|remaster|instrumental|现场|現場|伴奏|版|重制|重製)[^()\[\]（）【】]*[\)\]）】]?\s*$"#
     )
+
+    static func versionHint(_ title: String) -> String {
+        let range = NSRange(title.startIndex..., in: title)
+        guard let match = versionSuffix?.firstMatch(in: title, range: range),
+              let suffix = Range(match.range, in: title) else { return "" }
+        return String(title[suffix]).trimmingCharacters(in: .whitespaces)
+    }
 
     init(_ songs: [Song]) {
         self.songs = songs

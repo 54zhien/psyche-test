@@ -474,10 +474,12 @@ struct PsycheApp: App {
             // credential change that never bumped `authRevision`.
             ProviderRowCredentialCache.shared.invalidateAll()
 
-            // Unified audio re-assertion on foreground return: stop the background
-            // keep-alive track and re-apply the correct session category for the
-            // current intent (reply TTS / capture), fixing stale-category silence.
-            AudioSessionCoordinator.shared.reassertForForeground()
+            // A brief foreground transition must not dismantle the audio
+            // session before the manager's debounced stop gets to decide.
+            let keepAlive = BackgroundKeepAliveManager.shared
+            AudioSessionCoordinator.shared.reassertForForeground(
+                preserveKeepAlive: keepAlive.silentAudioActive || keepAlive.stopDebouncePending
+            )
 
             // [T-ios-scenephase-active-sigkill] ALL foreground-resume work is
             // deferred off the synchronous scenePhase→.active callback by one

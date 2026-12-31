@@ -275,7 +275,7 @@ enum ChatHeaderLayout {
 
 struct ChatHeaderFade: View {
     var body: some View {
-        ConversationEdgeFade(edge: .top)
+        ConversationEdgeFade(edge: .top, overlap: 28)
             .ignoresSafeArea(.container, edges: .top)
     }
 }

@@ -284,10 +284,14 @@ extension CollectionViewMessageListV3.Coordinator {
             transcriptHidden = !visible
             if !visible {
                 cancelBottomJump()
+                if replyOnly, let sessionID = vm?.sessionId {
+                    PsycheQuestionFocus.shared.updateVisibleInlineAsks(sessionID: sessionID, toolIDs: [])
+                }
             } else if viewController?.messageListLayout?.deferSelfSizing == true {
                 // A cancelled pop may have interrupted the drag-end callback.
                 scheduleIdleSettle()
             }
+            if visible { scheduleInlineAskVisibilityUpdate() }
         }
 
         // A touch may end without a drag. Cancelling momentum can also omit
@@ -338,5 +342,62 @@ extension CollectionViewMessageListV3.Coordinator {
             guard let vm else { return }
             let near = isNearBottom()
             if vm.isNearBottom != near { vm.isNearBottom = near }
+            syncVisibleInlineAsks()
+        }
+
+        func scrollViewDidChangeAdjustedContentInset(_ scrollView: UIScrollView) {
+            scheduleInlineAskVisibilityUpdate()
+        }
+
+        // This overlay covers the transcript without changing its scroll range.
+        // Weak keys keep the measurement local to each mounted conversation.
+        private static let approvalHeights = NSMapTable<CollectionViewMessageListV3.Coordinator, NSNumber>.weakToStrongObjects()
+
+        func updateInlineAskApprovalHeight(_ height: CGFloat) {
+            if height > 0 {
+                Self.approvalHeights.setObject(NSNumber(value: Double(height)), forKey: self)
+            } else {
+                Self.approvalHeights.removeObject(forKey: self)
+            }
+            scheduleInlineAskVisibilityUpdate()
+        }
+
+        // A snapshot can finish inside a SwiftUI update, before UIKit has
+        // measured the hosted rows. Read the settled layout on the next turn.
+        func scheduleInlineAskVisibilityUpdate() {
+            guard replyOnly, !transcriptHidden, let sessionID = vm?.sessionId,
+                  PsycheQuestionFocus.shared.pendingInlineAskToolIDs[sessionID] != nil else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.vm?.sessionId == sessionID else { return }
+                self.syncVisibleInlineAsks()
+            }
+        }
+
+        private func syncVisibleInlineAsks() {
+            guard replyOnly, !transcriptHidden, let vm, let sessionID = vm.sessionId,
+                  let pending = PsycheQuestionFocus.shared.pendingInlineAskToolIDs[sessionID],
+                  !vm.isLoadingSession, let cv = viewController?.collectionView, cv.window != nil,
+                  let ds = dataSource else { return }
+            var insets = cv.adjustedContentInset
+            if let height = Self.approvalHeights.object(forKey: self) {
+                insets.bottom += CGFloat(height.doubleValue)
+            }
+            let visibleRect = cv.bounds.inset(by: UIEdgeInsets(top: insets.top, left: 0, bottom: insets.bottom, right: 0))
+            var visible = Set<String>()
+            // Only mounted assistant blocks can intersect the viewport. Resolve
+            // them against the same snapshot that supplied their index paths.
+            if cv.bounds.height > insets.top + insets.bottom {
+                for ip in cv.indexPathsForVisibleItems {
+                    guard case let .assistantBlock(messageID, blockID)? = ds.itemIdentifier(for: ip),
+                          let index = messageIndex[messageID], snapshotMessages.indices.contains(index),
+                          snapshotMessages[index].id == messageID,
+                          let block = indexedBlock(blockID, in: snapshotMessages[index]),
+                          block.kind == .userAskTool, let toolID = block.toolUseId, pending.contains(toolID),
+                          let frame = cv.layoutAttributesForItem(at: ip)?.frame, frame.height > 0,
+                          frame.intersection(visibleRect).height >= min(frame.height * 0.35, 64) else { continue }
+                    visible.insert(toolID)
+                }
+            }
+            PsycheQuestionFocus.shared.updateVisibleInlineAsks(sessionID: sessionID, toolIDs: visible)
         }
 }

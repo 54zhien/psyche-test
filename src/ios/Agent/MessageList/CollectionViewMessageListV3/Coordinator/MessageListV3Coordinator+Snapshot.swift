@@ -226,6 +226,7 @@ extension CollectionViewMessageListV3.Coordinator {
                             tlog.warning("[AnswerCardLayout] sink fired but self gone")
                             return
                         }
+                        defer { self.scheduleInlineAskVisibilityUpdate() }
                         guard let blockId = notification.object as? UUID else {
                             tlog.warning("[AnswerCardLayout] notif object not UUID: \(String(describing: notification.object))")
                             return
@@ -1007,6 +1008,7 @@ extension CollectionViewMessageListV3.Coordinator {
             snapshotMessages = messages
             defer {
                 navigateToHistoryMessage()
+                scheduleInlineAskVisibilityUpdate()
                 if PsycheQuestionFocus.shared.target != nil {
                     DispatchQueue.main.async { [weak self] in self?.revealInboxQuestion() }
                 }

@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 /// A recovery notice owns its background suggestion, giving a single
@@ -71,7 +72,7 @@ struct BackgroundInterruptionBanner: View {
             }
         }
         .animation(PsycheMotion.resolved(PsycheMotion.quick, reduceMotion: reduceMotion), value: tracker.showBanner)
-        // Keep the presenter alive after tapping Enable hides the suggestion.
+        // Keep the settings presenter alive after the suggestion is dismissed.
         .sheet(isPresented: $showSettings) {
             NavigationStack {
                 EnhancedBackgroundSettingsView()
@@ -121,6 +122,19 @@ struct BackgroundInterruptionBanner: View {
                 showSettings = true
                 tracker.dismiss()
             } label: {
+                Label("Settings", systemImage: "gearshape")
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(PsycheColors.textSecondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            Button {
+                PsycheHaptics.play(.panel)
+                let keepAlive = BackgroundKeepAliveManager.shared
+                if !keepAlive.enhancedBackgroundEnabled { keepAlive.enhancedBackgroundEnabled = true }
+                if !keepAlive.backgroundSpeakEnabled { keepAlive.backgroundSpeakEnabled = true }
+                tracker.dismiss()
+            } label: {
                 Text("Enable")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Color.black)
@@ -133,7 +147,11 @@ struct BackgroundInterruptionBanner: View {
             .fixedSize(horizontal: true, vertical: false)
         }
         .buttonStyle(.plain)
-        .onAppear { tracker.startObservingIfNeeded() }
+        // The master alone can be on while Background Speak is still off.
+        .onReceive(BackgroundKeepAliveManager.shared.$enhancedBackgroundEnabled
+            .combineLatest(BackgroundKeepAliveManager.shared.$backgroundSpeakEnabled)) { enhanced, speech in
+            if enhanced && speech { tracker.dismiss() }
+        }
     }
 
     private var swipeToDismiss: some Gesture {

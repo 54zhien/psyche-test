@@ -27,7 +27,8 @@ func check(_ label: String, _ cond: Bool) {
 let iosRoot = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 func source(_ rel: String) -> String {
-    (try? String(contentsOf: iosRoot.appendingPathComponent(rel), encoding: .utf8)) ?? ""
+    ((try? String(contentsOf: iosRoot.appendingPathComponent(rel), encoding: .utf8)) ?? "")
+        .replacingOccurrences(of: "\r\n", with: "\n")
 }
 func between(_ s: String, _ a: String, _ b: String) -> String? {
     guard let r0 = s.range(of: a), let r1 = s.range(of: b, range: r0.upperBound..<s.endIndex) else { return nil }
@@ -45,11 +46,21 @@ let managerSplit = ["BackgroundKeepAliveManager.swift", "BackgroundKeepAliveMana
 let manager = managerSplit.map { source("Agent/Background/" + $0) }.joined(separator: "\n")
 let reporter = source("Diagnostics/CrashReporter.swift")
 let bgTask = source("Agent/Chat/AIChatViewModel+BackgroundTask.swift")
-guard let policy = between(manager, "// BEGIN SilentAudioWatchdog", "// END SilentAudioWatchdog"),
+guard let begin = between(bgTask, "func beginBackgroundProcessing() {", "    /// [T-bgnotif-outcome] This turn"),
+      let cycle = between(manager, "    private(set) var foregroundGeneration", "    // MARK: - Continued processing"),
+      let master = between(manager, "    private static func enabledByDefault", "    @Published var locationTrackingEnabled"),
+      let speech = between(manager, "    @Published var backgroundSpeakEnabled", "    /// When enabled, posts local notifications"),
+      let policy = between(manager, "// BEGIN SilentAudioWatchdog", "// END SilentAudioWatchdog"),
       let classifier = between(reporter, "// BEGIN BackgroundKillClassifier", "// END BackgroundKillClassifier") else {
     print("❌ SilentAudioWatchdog / BackgroundKillClassifier block not found"); exit(1)
 }
 
+// Use a deterministic monotonic clock and an isolated preferences domain.
+let grantCode = begin.replacingOccurrences(of: "ProcessInfo.processInfo.systemUptime", with: "UIApplication.shared.uptime")
+let preferences = ("private(set) var foregroundGeneration" + cycle + "private static func enabledByDefault" + master
+                   + "var backgroundSpeakEnabled" + speech)
+    .replacingOccurrences(of: "@Published ", with: "")
+    .replacingOccurrences(of: "UserDefaults.standard", with: "testDefaults")
 let harness = #"""
 import Foundation
 """# + policy + classifier + #"""
@@ -111,6 +122,151 @@ CHECK("the first tick after the engine died restarts it (18:00:30, 28 s before t
 CHECK("with the audio back, the 18:00:58 expiry re-arms", E.decide(continuedTaskRunning: false, keepAliveConfigured: true, silentAudioPlaying: engineRunning) == .rearm)
 CHECK("had the restart failed, the expiry suspends instead of dying on a 4 s grant",
       E.decide(continuedTaskRunning: false, keepAliveConfigured: true, silentAudioPlaying: false) == .suspend)
+print("[5] shipping grant handler with a controllable UIKit clock")
+struct Grant: Equatable {
+    let rawValue: Int
+    static let invalid = Grant(rawValue: -1)
+}
+class UIApplication {
+    static let shared = UIApplication()
+    let backgroundTimeRemaining = 5.0
+    var callbacks: [() -> Void] = []
+    var events: [String] = []
+    var refuse = false
+    var uptime = 0.0
+    func expireLatest(after seconds: Double = 1) {
+        uptime += seconds
+        callbacks.last?()
+    }
+    func beginBackgroundTask(withName: String, expiration: @escaping () -> Void) -> Grant {
+        if refuse { events.append("refused"); return .invalid }
+        callbacks.append(expiration)
+        events.append("begin\(callbacks.count)")
+        return Grant(rawValue: callbacks.count)
+    }
+    func endBackgroundTask(_ id: Grant) { events.append("end\(id.rawValue)") }
+}
+struct SessionActivityTracker { static let shared = Self(); let activeSessions = ["busy"] }
+struct Log { func info(_ s: String) {}; func warning(_ s: String) {} }
+let logger = Log()
+let suite = "KeepAliveAudioLostTests." + UUID().uuidString
+let testDefaults = UserDefaults(suiteName: suite)!
+class BackgroundKeepAliveManager {
+    static let shared = BackgroundKeepAliveManager()
+    var continuedTaskRunning = false, silentAudioIsPlaying = true
+    func stopSilentAudio(reason: String) {}
+    func evaluateContinuedProcessing(caller: String) {}
+    \#(preferences)
+}
+class BackgroundInterruptionTracker {
+    static let shared = BackgroundInterruptionTracker()
+    var count = 0
+    func recordInterruption() { count += 1 }
+}
+class Block {
+    enum Status { case running, streaming, done }
+    let toolStatus: Status, id: Int
+    var wasBackgroundSuspended = false
+    init(_ status: Status, _ id: Int) { toolStatus = status; self.id = id }
+}
+struct Message {
+    enum Role { case assistant }
+    let role = Role.assistant
+    let blocks = [Block(.running, 1), Block(.streaming, 2), Block(.done, 3)]
+}
+enum ContinuedRunHintStore { static var blockIds: Set = [1, 2, 3] }
+class AIChatViewModel {
+    var backgroundTaskID = Grant.invalid, backgroundTaskGeneration: UUID?
+    var backgroundSuspended = false, stops = 0
+    let messages = [Message()]
+    static var liveBackgroundTaskCount = 0
+    static func noteBackgroundTaskBegan() { liveBackgroundTaskCount += 1 }
+    static func noteBackgroundTaskEnded() { liveBackgroundTaskCount -= 1 }
+    func startBackgroundStatusTimer() {}
+    func stopForBackgroundExpiration() {
+        stops += 1
+        // Model the synchronous release in endBackgroundProcessing(expired).
+        guard backgroundTaskID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTaskID)
+        Self.noteBackgroundTaskEnded()
+        backgroundTaskID = .invalid
+        backgroundTaskGeneration = nil
+    }
+    func beginBackgroundProcessing() {
+    \#(grantCode)
+}
+let app = UIApplication.shared, vm = AIChatViewModel(), ka = BackgroundKeepAliveManager.shared
+ka.appIsInBackground = true
+vm.beginBackgroundProcessing()
+app.callbacks[0]()
+CHECK("release precedes re-arm, exactly one grant remains",
+      app.events == ["begin1", "end1", "begin2"] && AIChatViewModel.liveBackgroundTaskCount == 1)
+app.callbacks[0]()
+CHECK("stale expiry cannot end a replacement", vm.backgroundTaskID.rawValue == 2 && app.events.count == 3)
+ka.continuedTaskRunning = true
+app.callbacks[1]()
+app.callbacks[1]()
+CHECK("continued task wins over playing audio and releases only once",
+      app.events == ["begin1", "end1", "begin2", "end2"] && AIChatViewModel.liveBackgroundTaskCount == 0
+      && vm.backgroundTaskID == .invalid && vm.stops == 0 && BackgroundInterruptionTracker.shared.count == 0)
+ka.continuedTaskRunning = false
+vm.beginBackgroundProcessing()
+app.refuse = true
+app.callbacks[2]()
+CHECK("refused replacement never counted as live", app.events.suffix(2) == ["end3", "refused"]
+      && AIChatViewModel.liveBackgroundTaskCount == 0 && vm.backgroundTaskID == .invalid)
+app.refuse = false
+ka.silentAudioIsPlaying = false
+vm.beginBackgroundProcessing()
+app.callbacks[3]()
+CHECK("dead audio stops once and marks only in-flight blocks",
+      vm.stops == 1 && BackgroundInterruptionTracker.shared.count == 1
+      && vm.messages[0].blocks.map(\.wasBackgroundSuspended) == [true, true, false]
+      && ContinuedRunHintStore.blockIds == [3] && app.events.suffix(2) == ["begin4", "end4"])
+
+ka.silentAudioIsPlaying = true
+let rapid = AIChatViewModel()
+rapid.beginBackgroundProcessing()
+app.expireLatest()
+app.callbacks[4]() // stale generation must not affect the streak
+app.expireLatest()
+CHECK("two quick expirations can re-arm", rapid.stops == 0 && rapid.backgroundTaskID.rawValue == 7)
+app.expireLatest()
+app.expireLatest() // replay the stopped generation
+CHECK("third rapid expiry suspends once even with audio playing, releasing the last grant",
+      rapid.stops == 1 && rapid.backgroundTaskID == .invalid && rapid.backgroundTaskGeneration == nil
+      && app.events.suffix(6) == ["begin5", "end5", "begin6", "end6", "begin7", "end7"]
+      && BackgroundInterruptionTracker.shared.count == 2 && AIChatViewModel.liveBackgroundTaskCount == 0
+      && rapid.messages[0].blocks.map(\.wasBackgroundSuspended) == [true, true, false])
+
+let reset = AIChatViewModel()
+reset.beginBackgroundProcessing()
+app.expireLatest()
+app.expireLatest()
+app.expireLatest(after: 15)
+app.expireLatest()
+app.expireLatest()
+CHECK("a grant lasting at least 15s clears the streak", reset.stops == 0 && reset.backgroundTaskID != .invalid)
+ka.appIsInBackground = false
+ka.appIsInBackground = true
+app.expireLatest()
+app.expireLatest()
+CHECK("a foreground visit resets the previous cycle's streak", reset.stops == 0 && reset.backgroundTaskID != .invalid)
+ka.continuedTaskRunning = true
+app.expireLatest()
+CHECK("continued processing still wins on the third fast expiry",
+      reset.stops == 0 && reset.backgroundTaskID == .invalid && AIChatViewModel.liveBackgroundTaskCount == 0)
+
+ka.backgroundSpeakEnabled = false
+ka.setEnhancedBackgroundFromConfig(false)
+ka.setEnhancedBackgroundFromConfig(true)
+CHECK("config revert restores only the master and preserves explicit speech opt-out",
+      ka.enhancedBackgroundEnabled && !ka.backgroundSpeakEnabled && !BackgroundKeepAliveManager().backgroundSpeakEnabled
+      && testDefaults.object(forKey: "backgroundSpeakEnabled") as? Bool == false)
+ka.enhancedBackgroundEnabled = false
+ka.enhancedBackgroundEnabled = true
+CHECK("the Settings master still enables speech", ka.enhancedBackgroundEffective)
+testDefaults.removePersistentDomain(forName: suite)
 exit(fails == 0 ? 0 : 1)
 """#
 
@@ -119,7 +275,7 @@ try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: t
 defer { try? FileManager.default.removeItem(at: tmp) }
 let src = tmp.appendingPathComponent("main.swift"), bin = tmp.appendingPathComponent("h").path
 try? harness.write(to: src, atomically: true, encoding: .utf8)
-let (cc, ccOut) = run("/usr/bin/xcrun", ["swiftc", src.path, "-o", bin])
+let (cc, ccOut) = run("/usr/bin/env", ["swiftc", src.path, "-o", bin])
 check("both blocks compile standalone", cc == 0)
 if cc != 0 { print(ccOut) } else {
     let (status, out) = run(bin, [])
@@ -127,7 +283,7 @@ if cc != 0 { print(ccOut) } else {
     check("decision / classification checks all pass", status == 0 && !out.contains("FAIL "))
 }
 
-print("[5] source guards")
+print("[6] source guards")
 check("the 5 s background timer checks the audio before anything else",
       manager.contains("self?.reviveSilentAudioIfDead(source: \"watchdog\")\n                self?.updateLiveActivityIfNeeded(source: \"bgAudioTimer\")"))
 check("the engine's own stop signal is observed",
@@ -135,19 +291,48 @@ check("the engine's own stop signal is observed",
       && manager.contains("engine === self.audioEngine") && manager.contains("self?.reviveSilentAudioIfDead(source: \"engineConfigChange\")"))
 check("route change / secondary-audio hint still go through the same check",
       manager.contains("        reviveSilentAudioIfDead(source: source)\n    }"))
-let revive = between(manager, "func reviveSilentAudioIfDead(source: String) -> Bool {", "    /// Force-reset silent audio state") ?? ""
+let revive = between(manager, "func reviveSilentAudioIfDead(source: String) -> Bool {", "func handleAudioInterruptionEnded()") ?? ""
 check("revive is decided by SilentAudioWatchdog on the engine's real state",
       revive.contains("SilentAudioWatchdog.decide(wantsKeepAlive: wantsKeepAlive, markedActive: silentAudioActive,")
-      && revive.contains("engineRunning: audioEngine?.isRunning ?? false)")
+      && revive.contains("engineRunning: silentAudioIsPlaying)")
+      && manager.contains("audioEngine?.isRunning == true && silentPlayerNode?.isPlaying == true")
       && revive.contains("startSilentAudio(reason: \"\\(source)Reclaim\")"))
-check("the expiry handler re-arms on the audio really playing, not on the setting",
-      bgTask.contains("let expiryAction = BGTaskExpiryPolicy.decide(")
-      && bgTask.contains("silentAudioPlaying: keepAlive.silentAudioIsPlaying)")
-      && bgTask.contains("if expiryAction == .rearm {")
-      && !bgTask.contains("if BackgroundKeepAliveManager.shared.enhancedBackgroundEffective {\n                logger.info(\"[Background] Finite task expiring"))
-check("a lost-audio suspend is logged as such and counted as an interruption",
-      bgTask.contains("keep-alive audio is NOT playing (interrupted and not restored) — suspending agent loop instead of re-arming")
-      && bgTask.contains("if !keepAlive.enhancedBackgroundEffective || audioLost {"))
+let start = between(manager, "func startSilentAudio(reason:", "try engine.start()") ?? ""
+let wait = between(start, "await coordinator.beginAndAwait(.backgroundKeepAlive, timeout: 0.4)", "self.startSilentAudioEngine()") ?? ""
+let coordinator = source("Providers/Voice/AudioSessionCoordinator.swift")
+let asyncApply = between(coordinator, "func beginAndAwait(", "private func beginInternal(") ?? ""
+check("silent audio suspends without blocking the main actor and uses the queue's error snapshot",
+      !start.contains("beginAndWait(") && !asyncApply.contains(".wait(")
+      && asyncApply.contains("withCheckedContinuation") && asyncApply.contains("Self.sessionQueue.async")
+      && asyncApply.contains("let error = Self.lastApplyError") && asyncApply.contains(".now() + timeout"))
+let wanted = between(manager, "private var wantsSilentAudioStart:", "func startSilentAudio(reason:") ?? ""
+check("only the current, still-wanted generation can start the engine",
+      wait.contains("self.silentAudioActivation?.generation == generation")
+      && wait.contains("guard !Task.isCancelled, self.wantsSilentAudioStart")
+      && wanted.contains("isActive && enhancedBackgroundEffective && appIsInBackground")
+      && wanted.contains("silentAudioSuspendCount == 0") && wanted.contains("!pendingForegroundTransition")
+      && manager.contains("activation.task.cancel()"))
+check("timeouts and session failures retry before touching the engine",
+      wait.contains("guard result.applied, result.error == nil, !coordinator.isCapturing")
+      && wait.contains("self.scheduleSilentAudioActivationRetry()\n                return"))
+let config = source("Shared/Config/ConfigRegistry+Builtins.swift")
+check("the registry uses the independent master writer",
+      (between(config, "path: \"background.enhanced\"", "path: \"background.continuedProcessing\"") ?? "")
+        .contains("BackgroundKeepAliveManager.shared.setEnhancedBackgroundFromConfig(enabled)"))
+check("foreground reassertion respects the manager's debounce and mixed audio profile",
+      source("PsycheApp.swift").contains("preserveKeepAlive: keepAlive.silentAudioActive || keepAlive.stopDebouncePending")
+      && coordinator.contains("if !preserveKeepAlive { active.remove(.backgroundKeepAlive) }")
+      && coordinator.contains("return (.playback, .default, [.mixWithOthers])"))
+let retry = between(manager, "func scheduleSilentAudioActivationRetry()", "private func cancelSilentAudioActivation()") ?? ""
+check("failed starts release their intent and retain one recovery watchdog",
+      retry.contains("AudioSessionCoordinator.shared.end(.backgroundKeepAlive)")
+      && retry.contains("guard pendingAudioActivationRetry == nil")
+      && retry.contains("if audioUpdateTimer == nil { startAudioUpdateTimer() }")
+      && revive.contains("silentAudioActivationRetries >= Self.maxActivationRetries && source != \"watchdog\""))
+let status = between(bgTask, "func startBackgroundStatusTimer()", "func stopBackgroundStatusTimer()") ?? ""
+check("a re-arm keeps the same 5s timer even when time is unlimited",
+      status.contains("guard backgroundStatusTimer == nil") && status.contains("withTimeInterval: 5.0")
+      && !status.contains("self.backgroundStatusTimer = nil"))
 check("a continued task skipped in the background is asked for again in the foreground",
       manager.contains("continuedAwaitingForeground = true\n            return")
       && manager.contains("if self?.continuedAwaitingForeground == true {\n                    self?.evaluateContinuedProcessing(caller: \"didBecomeActive\")")

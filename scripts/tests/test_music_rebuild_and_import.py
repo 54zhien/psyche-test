@@ -73,6 +73,21 @@ struct MusicDataRequest {
     struct Error: Swift.Error { let status: Int }
     let urlRequest: URLRequest
     func response() async throws -> MusicDataResponse {
+        if urlRequest.url?.path == "/v1/me/library" {
+            let query = URLComponents(url: urlRequest.url!, resolvingAgainstBaseURL: false)!.queryItems!
+            precondition(urlRequest.httpMethod == "POST" && query.first?.name == "ids[songs]")
+            Fixture.posts += 1
+            if Fixture.outcome.hasPrefix("batch"), let status = Int(Fixture.outcome.dropFirst(5)) {
+                throw Error(status: status)
+            }
+            if Fixture.outcome == "partial" { throw Error(status: 400) }
+            for id in query[0].value!.split(separator: ",") {
+                if Fixture.outcome == "ignored202" && id == "B" { continue }
+                try await MusicLibrary.shared.add(Song(id: String(id)))
+            }
+            return MusicDataResponse(urlResponse: HTTPURLResponse(url: urlRequest.url!, statusCode: 202,
+                                                                   httpVersion: nil, headerFields: nil)!)
+        }
         guard case .recoverable(let log) = MusicRebuildJournal.read() else { fatalError() }
         precondition(log.issued && log.appendNotApplied == nil && urlRequest.httpMethod == "POST")
         Fixture.posts += 1
@@ -94,6 +109,10 @@ struct MusicDataRequest {
 enum MusicCloudLibrary {
 ''' + section(cloud, "    private static func endpoint(", "    static func children(") + section(
     cloud, "    struct AppendNotApplied:", "    static func verifyEmptyFolder(") + r'''
+    private static func linkedProducts(_ ids: [String], kind: String) async throws -> Set<String> {
+        fatalError("unexpected non-song lookup")
+    }
+''' + section(cloud, "    enum AdditionStatus:", "    static func appendTracks(") + r'''
     static func playlistOrder(id: String, name: String) async throws -> [String] {
         if case .recoverable(let log) = MusicRebuildJournal.read(), log.appendNotApplied == true {
             precondition(log.issued)
@@ -124,12 +143,22 @@ actor LocalMusicLibrary {
     rebuild, "    private func recordUnappliedAppend(", "#endif") + r'''
 
 typealias MusicItemID = String
+extension String { var rawValue: String { self } }
+enum MusicCatalogItem {
+    case song(Song)
+    var value: Song { switch self { case .song(let song): return song } }
+    var identifier: String { value.id }
+    var resource: String { "songs" }
+    var canAddToLibrary: Bool { true }
+    func add() async throws { try await MusicLibrary.shared.add(value) }
+}
 struct Song {
     let id: String
     let isrc: String? = nil, albumTitle: String? = nil, duration: Double? = nil
     let title = "", artistName = "", playParameters: Bool? = true
 }
 enum MusicImportSource {
+''' + section(source("MusicLibraryImport.swift"), "    static func httpStatus(", "    private static func songID(") + r'''
     static func normalized(_ input: String) -> String { input }
     static func authorize() async throws {}
 }
@@ -139,13 +168,14 @@ enum MusicLibraryService {
 enum MusicAuthorization { case denied, restricted, authorized; static let currentStatus = Self.authorized }
 struct MusicLibrary {
     static let shared = Self()
-    func add(_ song: Song) async throws {
+    @MainActor func add(_ song: Song) async throws {
         if Fixture.outcome == "partial" && song.id == "B" { throw MusicProblem.unavailable }
         Fixture.writes.append(song.id)
         Fixture.library.append(song)
     }
 }
-''' + section(source("MusicLibraryImport.swift"), "struct MusicImportLine:", "enum MusicImportSource") + (
+''' + section(source("Music/MusicLibraryService.swift"), "struct MusicSongIdentity", "struct MusicPlaylistSnapshot") + section(
+    source("MusicLibraryImport.swift"), "struct MusicImportLine:", "enum MusicImportSource") + (
     model.replace("private final class MusicImportModel: ObservableObject", "final class MusicImportModel")
     .replace("@Published ", "")) + r'''
 
@@ -177,6 +207,27 @@ let initial = MusicRebuildJournal(snapshot: snapshot, created: Date(timeInterval
         model.submit(confirmed: model.pending)
         while model.busy != nil { await Task.yield() }
         precondition(!ticket.committing)
+    }
+    if Fixture.outcome == "ignored202" {
+        try await preview()
+        await submit()
+        precondition(model.imported == ["A"] && model.pendingSync == ["B"] && model.failed.isEmpty)
+        precondition(!model.completed && !model.confirmed && model.canSubmit && model.pending.map(\.id) == ["B"])
+        precondition(Fixture.posts == 1 && Fixture.writes == ["A"])
+        Fixture.outcome = "ok"
+        await submit()
+        precondition(model.completed && model.confirmed && model.pendingSync.isEmpty)
+        precondition(Fixture.posts == 1 && Fixture.writes == ["A", "B"])
+        return
+    }
+    if Fixture.outcome.hasPrefix("batch") {
+        try await preview()
+        await submit()
+        precondition(Fixture.posts == (Fixture.outcome == "batch429" ? 3 : 1))
+        precondition(Fixture.writes.isEmpty && model.imported.isEmpty && !model.completed && !model.confirmed)
+        if Fixture.outcome == "batch500" { precondition(model.pendingSync == ["A", "B"]) }
+        else { precondition(model.failed == ["A", "B"]) }
+        return
     }
     if Fixture.outcome == "partial" || Fixture.outcome == "edit" {
         let editFirst = Fixture.outcome == "edit"
@@ -216,7 +267,7 @@ let initial = MusicRebuildJournal(snapshot: snapshot, created: Date(timeInterval
 }
 
 switch Fixture.outcome {
-case "expanded", "swapped", "shrunk", "partial", "edit":
+case "expanded", "swapped", "shrunk", "partial", "edit", "ignored202", "batch401", "batch403", "batch429", "batch500":
     try await checkImport()
 case "storage":
     precondition(MusicRebuildJournal.read() == .none)
@@ -307,6 +358,12 @@ class MusicRebuildAndImportTests(unittest.TestCase):
 
     def test_previous_additions_do_not_override_fresh_library(self):
         self.exercise("partial", "edit")
+
+    def test_202_with_silently_ignored_id_requires_review_and_only_retries_missing_song(self):
+        self.exercise("ignored202")
+
+    def test_auth_throttle_and_uncertain_batch_never_fan_out(self):
+        self.exercise("batch401", "batch403", "batch429", "batch500")
 
 
 if __name__ == "__main__":

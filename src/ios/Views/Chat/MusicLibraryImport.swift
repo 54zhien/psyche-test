@@ -29,12 +29,13 @@ struct MusicImportLine: Identifiable, Sendable {
 
 struct MusicImportIndex: Sendable {
     private var ids = Set<MusicItemID>()
+    private var products = Set<String>()
     private var recordings = Set<String>()
     private var metadata = Set<String>()
     private var untagged = Set<String>()
 
     func contains(_ song: Song) -> Bool {
-        if ids.contains(song.id) { return true }
+        if containsVersion(song) { return true }
         if let code = Self.recording(song) {
             if recordings.contains(code) { return true }
             return Self.metadataKey(song).map(untagged.contains) ?? false
@@ -42,8 +43,13 @@ struct MusicImportIndex: Sendable {
         return Self.metadataKey(song).map(metadata.contains) ?? false
     }
 
+    func containsVersion(_ song: Song) -> Bool {
+        ids.contains(song.id) || MusicSongIdentity(song).storeID.map(products.contains) == true
+    }
+
     mutating func insert(_ song: Song) {
         ids.insert(song.id)
+        if let id = MusicSongIdentity(song).storeID { products.insert(id) }
         let code = Self.recording(song)
         if let code { recordings.insert(code) }
         if let key = Self.metadataKey(song) {
@@ -128,7 +134,94 @@ enum MusicImportSource {
         return lines
     }
 
-    static func resolve(_ input: String) async throws -> [MusicImportLine] {
+    static func httpStatus(_ error: Error) -> Int? {
+        (error as? MusicDataRequest.Error)?.status ?? (error as? MusicCloudLibrary.ResponseError)?.status
+    }
+
+    static func stopBatch(_ error: Error) -> Bool {
+        guard let status = httpStatus(error) else { return false }
+        return [401, 403, 429].contains(status)
+    }
+
+    static func retryLimited<T>(_ operation: () async throws -> T) async throws -> T {
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            do { return try await operation() }
+            catch {
+                guard httpStatus(error) == 429, attempt < 2 else { throw error }
+                try await Task.sleep(for: .milliseconds((1_000 << attempt) + Int.random(in: 0...300)))
+                attempt += 1
+            }
+        }
+    }
+
+    private static func songID(_ line: String) -> String? {
+        guard let url = URLComponents(string: line), url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == "music.apple.com" else { return nil }
+        let parts = url.path.split(separator: "/")
+        let id = url.queryItems?.first { $0.name == "i" }?.value ?? (parts.contains("song") ? parts.last.map(String.init) : nil)
+        guard let id, let number = UInt64(id), number > 0, String(number) == id else { return nil }
+        return id
+    }
+
+    // One bounded pool for searches, album/playlist links and batches of song
+    // links. Fill slots by input line, never by completion order.
+    static func resolveBatch(_ lines: [String], candidates: Int = 8,
+                             progress: @escaping @MainActor (Double) throws -> Void = { _ in }) async throws -> [MusicImportLine] {
+        var jobs = [[Int]]()
+        var links = [Int]()
+        for index in lines.indices {
+            if songID(lines[index]) != nil { links.append(index) }
+            else { jobs.append([index]) }
+        }
+        for start in stride(from: 0, to: links.count, by: 100) {
+            jobs.append(Array(links.dropFirst(start).prefix(100)))
+        }
+        typealias Rows = [(Int, [MusicImportLine])]
+        return try await withThrowingTaskGroup(of: Rows.self) { group in
+            var slots = Array(repeating: [MusicImportLine](), count: lines.count)
+            var completed = 0
+            func enqueue(_ job: [Int]) {
+                group.addTask {
+                    do {
+                        let ids = job.compactMap { songID(lines[$0]) }
+                        if !ids.isEmpty {
+                            let items = try await MusicCloudLibrary.catalogItems(Array(Set(ids)), kind: .songs)
+                            let songs = Dictionary(uniqueKeysWithValues: items.compactMap { item -> (String, Song)? in
+                                guard case .song(let song) = item else { return nil }
+                                return (song.id.rawValue, song)
+                            })
+                            return zip(job, ids).map { index, id in
+                                let row = songs[id].map(exact) ?? MusicImportLine(input: lines[index], options: [],
+                                    selected: false, note: AppLocalized("No match"))
+                                return (index, [row])
+                            }
+                        }
+                        let index = job[0]
+                        let rows = try await retryLimited { try await resolve(lines[index], candidates: candidates) }
+                        return [(index, rows)]
+                    } catch {
+                        try Task.checkCancellation()
+                        if stopBatch(error) { throw error }
+                        return job.map { ($0, [MusicImportLine(input: lines[$0], options: [], selected: false,
+                                                              note: error.localizedDescription)]) }
+                    }
+                }
+            }
+            var pending = jobs.makeIterator()
+            for _ in 0..<6 { if let job = pending.next() { enqueue(job) } }
+            while let rows = try await group.next() {
+                for (index, entries) in rows { slots[index] = entries }
+                completed += rows.count
+                try await progress(Double(completed) / Double(lines.count))
+                if let job = pending.next() { enqueue(job) }
+            }
+            return slots.flatMap { $0 }
+        }
+    }
+
+    static func resolve(_ input: String, candidates: Int = 8) async throws -> [MusicImportLine] {
         if let url = URLComponents(string: input), url.scheme != nil, url.host != nil {
             guard url.scheme?.lowercased() == "https", url.host?.lowercased() == "music.apple.com" else {
                 throw Issue.badURL
@@ -138,18 +231,19 @@ enum MusicImportSource {
             let trackID = url.queryItems?.first(where: { $0.name == "i" })?.value
             if trackID == nil, path.contains("playlist"), last.hasPrefix("pl.") {
                 let request = MusicCatalogResourceRequest<Playlist>(matching: \.id, equalTo: MusicItemID(last))
-                guard let item = try await request.response().items.first else { throw Issue.noTracks }
+                let items = try await request.response().items
+                guard items.count == 1, let item = items.first, item.id.rawValue == last else { throw Issue.noTracks }
                 return try await tracks(item.with([.tracks]).tracks)
             }
             if trackID == nil, path.contains("album"), last.allSatisfy(\.isNumber) {
                 let request = MusicCatalogResourceRequest<Album>(matching: \.id, equalTo: MusicItemID(last))
-                guard let item = try await request.response().items.first else { throw Issue.noTracks }
+                let items = try await request.response().items
+                guard items.count == 1, let item = items.first, item.id.rawValue == last else { throw Issue.noTracks }
                 return try await tracks(item.with([.tracks]).tracks)
             }
-            guard let id = trackID ?? (path.contains("song") ? last : nil),
-                  !id.isEmpty, id.allSatisfy(\.isNumber) else { throw Issue.badURL }
-            let request = MusicCatalogResourceRequest<Song>(matching: \.id, equalTo: MusicItemID(id))
-            guard let song = try await request.response().items.first else { throw Issue.noTracks }
+            guard let id = songID(input) else { throw Issue.badURL }
+            let items = try await MusicCloudLibrary.catalogItems([id], kind: .songs)
+            guard case .song(let song) = items.first else { throw Issue.noTracks }
             return [exact(song)]
         }
 
@@ -160,7 +254,7 @@ enum MusicImportSource {
         let term = pieces.joined(separator: " ")
         guard !term.isEmpty else { throw Issue.empty }
         var search = MusicCatalogSearchRequest(term: term, types: [Song.self])
-        search.limit = 10
+        search.limit = min(10, max(5, candidates))
         let candidates = Array(try await search.response().songs)
         let parts = pieces.map(normalized)
         // Accept either common artist/title order. A bare title, live edit or

@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 
@@ -16,6 +17,36 @@ final class PsycheQuestionFocus: ObservableObject {
     }
     @Published private(set) var target: Target?
     @Published private(set) var highlighted: Target?
+    @Published private(set) var visibleInlineAskToolIDs: [String: Set<String>] = [:]
+
+    // Index live questions when the inbox changes. Scrolling a conversation
+    // with no questions only needs a dictionary lookup.
+    private(set) var pendingInlineAskToolIDs: [String: Set<String>] = [:]
+    private var askSubscription: AnyCancellable?
+
+    private init() {
+        askSubscription = UserAskCenter.shared.$asks
+            .map { asks in
+                var ids: [String: Set<String>] = [:]
+                for ask in asks.values where ask.state == .pending && !ask.questions.isEmpty {
+                    ids[ask.sessionId, default: []].insert(ask.toolCallId)
+                }
+                return ids
+            }
+            .removeDuplicates()
+            .sink { [weak self] ids in
+                guard let self else { return }
+                pendingInlineAskToolIDs = ids
+                for (sessionID, visible) in visibleInlineAskToolIDs {
+                    updateVisibleInlineAsks(sessionID: sessionID, toolIDs: visible.intersection(ids[sessionID] ?? []))
+                }
+            }
+    }
+
+    func updateVisibleInlineAsks(sessionID: String, toolIDs: Set<String>) {
+        guard (visibleInlineAskToolIDs[sessionID] ?? []) != toolIDs else { return }
+        visibleInlineAskToolIDs[sessionID] = toolIDs.isEmpty ? nil : toolIDs
+    }
 
     func open(_ ask: PendingAsk, roomID: String? = nil) {
         guard ask.state == .pending else { return }
@@ -87,6 +118,7 @@ struct PsychePendingQuestions: View {
     var dismissKeyboard: () -> Void
     @ObservedObject private var center = UserAskCenter.shared
     @ObservedObject private var focus = PsycheQuestionFocus.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var cursor: String?
     @State private var nextCandidate: String?
 
@@ -99,7 +131,11 @@ struct PsychePendingQuestions: View {
     }
 
     var body: some View {
-        let choices = pending
+        // Deep links must still resolve even if the requested card is on screen.
+        let allPending = pending
+        let choices = roomID == nil ? allPending.filter { ask in
+            focus.visibleInlineAskToolIDs[ask.sessionId]?.contains(ask.toolCallId) != true
+        } : allPending
         let link = focus.target
         Group {
             if !choices.isEmpty {
@@ -136,14 +172,16 @@ struct PsychePendingQuestions: View {
                 .buttonStyle(.plain)
                 .accessibilityHint(Text("Locate the next unanswered question"))
                 .padding(.bottom, PsycheSpacing.xs)
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
             }
         }
+        .animation(PsycheMotion.resolved(PsycheMotion.quick, reduceMotion: reduceMotion), value: choices.isEmpty)
         .task(id: link?.id) {
             guard let link, link.roomID == roomID, sessions.contains(link.sessionID),
                   Date().timeIntervalSince(link.created) < 15,
-                  let index = choices.firstIndex(where: { $0.requestId == link.requestID }) else { return }
+                  let index = allPending.firstIndex(where: { $0.requestId == link.requestID }) else { return }
             cursor = link.requestID
-            nextCandidate = choices.count > 1 ? choices[(index + 1) % choices.count].requestId : nil
+            nextCandidate = allPending.count > 1 ? allPending[(index + 1) % allPending.count].requestId : nil
             if roomID == nil {
                 // A snapshot normally resolves this immediately. A restored
                 // or paged-out question can still be answered from its live data.
@@ -156,8 +194,8 @@ struct PsychePendingQuestions: View {
         .onChange(of: focus.highlighted?.id) { _ in
             guard let settled = focus.highlighted, sessions.contains(settled.sessionID) else { return }
             cursor = settled.requestID
-            if let i = choices.firstIndex(where: { $0.requestId == settled.requestID }), choices.count > 1 {
-                nextCandidate = choices[(i + 1) % choices.count].requestId
+            if let i = allPending.firstIndex(where: { $0.requestId == settled.requestID }), allPending.count > 1 {
+                nextCandidate = allPending[(i + 1) % allPending.count].requestId
             }
         }
     }

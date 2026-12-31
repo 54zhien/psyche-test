@@ -41,7 +41,7 @@ struct LocalMusicCandidate: Hashable {
     }
 }
 
-struct LocalMusicSong: Identifiable, Equatable {
+struct LocalMusicSong: Identifiable, Hashable {
     let id: UInt64
     let albumID: UInt64
     let title: String
@@ -50,6 +50,17 @@ struct LocalMusicSong: Identifiable, Equatable {
     let storeID: String?
     let duration: Int
     let added: Date
+
+    var toolRow: MusicToolRow {
+        var row = MusicToolRow(["persistent_id": String(id), "album_persistent_id": String(albumID),
+                                "title": title, "artist": artist, "album": album,
+                                "version": MusicCollectionIndex.versionHint(title), "duration_seconds": duration])
+        if let storeID {
+            row.fields["store_id"] = storeID
+            row.keys.insert(.catalog("songs", storeID))
+        }
+        return row
+    }
 
     init(_ item: MPMediaItem) {
         id = item.persistentID
@@ -93,6 +104,17 @@ struct LocalMusicImpact: Equatable {
     let list: LocalMusicList
     let tracks: [UInt64]
     let affected: Int
+}
+
+struct LocalSongMembership: Hashable {
+    let id: UInt64
+    let name: String
+    let occurrences: Int
+    let favorite: Bool
+
+    var json: [String: Any] {
+        ["playlist_id": String(id), "name": name, "occurrences": occurrences, "favorites": favorite]
+    }
 }
 
 struct LocalMusicRow: Identifiable {
@@ -139,16 +161,30 @@ actor LocalMusicLibrary {
     static let shared = LocalMusicLibrary()
 
     func changeRule(_ change: LocalMusicRuleChange, ticket: LibraryReviewTicket) async throws -> Bool {
+        try await applyRule(change, ticket: ticket)
+    }
+
+    func headlessChangeRule(_ rule: PSLocalLibraryRule, enabled: Bool, reviewed: MusicReadSet) async throws {
+        try authorize()
+        guard let current = PSLocalReadRule(rule)?.int64Value else { throw MusicProblem.unsupported }
+        try reviewed.require(.rule(rule == .playlist ? "playlist" : "favorite", current))
+        guard current != (enabled ? 1 : 2) else { return }
+        let change = LocalMusicRuleChange(rule: rule, expected: current)
+        guard try await applyRule(change, ticket: nil) else { throw MusicProblem.uncertain }
+    }
+
+    private func applyRule(_ change: LocalMusicRuleChange, ticket: LibraryReviewTicket?) async throws -> Bool {
         try authorize()
         guard PSLocalCanChangeRule(change.rule),
               PSLocalReadRule(change.rule)?.int64Value == change.expected else { throw MusicProblem.changed }
-        try await ticket.consumeMusicConfirmation(change.id)
+        if let ticket { try await ticket.consumeMusicConfirmation(change.id) }
+        else { try await MusicWriteCoordinator.check() }
         try authorize()
         guard let operation = PSLocalChangeRule(change.rule, change.expected, change.desired) else { return false }
         for delay in [100, 200, 400, 800, 1500, 2500, 4000] {
             if operation.succeeded != nil { break }
             try await Task.sleep(for: .milliseconds(delay))
-            try await ticket.checkMusicAccess()
+            try await ticket?.checkMusicAccess()
         }
         guard operation.succeeded?.boolValue == true else { return false }
         return await observe {
@@ -262,27 +298,199 @@ actor LocalMusicLibrary {
         return found
     }
 
-    private func consequences(_ targets: [LocalMusicSong]) throws -> (lists: [LocalMusicImpact], favorites: Int?) {
+    func exactPlaylist(_ id: UInt64) throws -> MPMediaPlaylist {
+        let matches = try playlists().filter { $0.persistentID == id }
+        guard id != 0, matches.count == 1, let playlist = matches.first else { throw MusicProblem.changed }
+        return playlist
+    }
+
+    private func memberships(_ tracks: [LocalMusicSong], impacts: [LocalMusicImpact], favorites: LocalMusicImpact?)
+        -> [UInt64: [LocalSongMembership]] {
+        let selected = Set(tracks.map(\.id))
+        var result = [UInt64: [LocalSongMembership]]()
+        func include(_ list: LocalMusicList, _ ids: [UInt64], favorite: Bool) {
+            var counts = [UInt64: Int]()
+            for id in ids where selected.contains(id) { counts[id, default: 0] += 1 }
+            for (id, count) in counts {
+                result[id, default: []].append(.init(id: list.id, name: list.name,
+                                                     occurrences: count, favorite: favorite))
+            }
+        }
+        for impact in impacts { include(impact.list, impact.tracks, favorite: false) }
+        if let favorites { include(favorites.list, favorites.tracks, favorite: true) }
+        return result
+    }
+
+    func headlessSongs(query: String, ids: [UInt64], albumID: UInt64?, page: MusicToolPage,
+                       reviewAction: MusicToolAction?) throws -> MusicToolResult {
+        let search = MusicSearchTerms(query)
+        let targets = Set(ids)
+        let items = try songs().map(LocalMusicSong.init).filter { song in
+            (targets.isEmpty || targets.contains(song.id)) && (albumID == nil || albumID == song.albumID) &&
+                search.matches([song.title, song.artist, song.album].joined(separator: " "))
+        }.sorted { $0.id < $1.id }
+        guard Set(items.map(\.id)).count == items.count else { throw MusicProblem.incomplete }
+        let slice = Array(items.dropFirst(page.offset).prefix(page.limit))
+        let impacts = try consequences(slice, allowIncomplete: true)
+        let lists = memberships(slice, impacts: impacts.lists, favorites: impacts.favorites)
+        let rule = PSLocalReadRule(.favorite)?.int64Value
+        var result = page.rows(items, extra: ["favorites_known": impacts.favorites != nil,
+                                               "playlist_impacts_incomplete": impacts.incomplete]) { song in
+            let affected = lists[song.id] ?? []
+            var row = song.toolRow
+            row.fields["playlists"] = affected.map(\.json)
+            if !impacts.incomplete, let reviewAction, [.remove, .keep, .removeAlbum].contains(reviewAction) {
+                row.keys.insert(.song(reviewAction, song, affected, rule))
+            }
+            return row
+        }
+        if let albumID, query.isEmpty, !impacts.incomplete, reviewAction == .removeAlbum {
+            result.keys.insert(.albumCount(albumID, items.count))
+        }
+        return result
+    }
+
+    func headlessPlaylists(query: String, page: MusicToolPage) throws -> MusicToolResult {
+        let search = MusicSearchTerms(query)
+        // Browsing must include read-only, synced and system playlists too.
+        let all = try playlists()
+        let parents = Set(all.compactMap { PSLocalParent($0)?.uint64Value })
+        let lists = all.filter { search.matches($0.name ?? "") }.sorted { $0.persistentID < $1.persistentID }
+        guard Set(lists.map(\.persistentID)).count == lists.count else { throw MusicProblem.incomplete }
+        return page.rows(lists) { value in
+            let item = LocalMusicList(value)
+            let folder = PSLocalFolder(value)
+            let editable = !folder && eligible(value) && [PSLocalPlaylistAction.rename, .details, .removeEntries, .reorder]
+                .contains { PSLocalPlaylistAvailable(value, $0) }
+            let id = String(item.id)
+            var row = MusicToolRow(["playlist_id": id, "persistent_id": id, "name": item.name, "count": item.count,
+                                    "is_folder": folder, "can_edit": editable,
+                                    "can_delete": folder ? PSLocalCanDeleteFolder(value) && item.count == 0 && !parents.contains(item.id) :
+                                        PSLocalCanDeletePlaylist(value), "creator": item.creator],
+                                   keys: [.playlist(id, item.name)])
+            row.fields["cloud_id"] = PSLocalCloudID(value)
+            row.fields["parent_id"] = PSLocalParent(value)?.stringValue
+            return row
+        }
+    }
+
+    func appendSyncedPlaylist(_ id: UInt64, songs: [Song], reviewed: MusicReadSet) async throws -> Bool {
+        let playlist = try exactPlaylist(id)
+        guard !PSLocalFolder(playlist), let name = playlist.name else { throw MusicProblem.unsupported }
+        try reviewed.require(.playlist(String(id), name))
+        guard let cloudID = PSLocalCloudID(playlist), cloudID.hasPrefix("p.") else { return false }
+        guard try playlists().filter({ PSLocalCloudID($0) == cloudID }).count == 1 else { throw MusicProblem.changed }
+        let original = playlist.items.map(\.persistentID)
+        guard original.count == playlist.count else { throw MusicProblem.incomplete }
+        try await MusicCloudLibrary.appendTracks(songs, playlistID: cloudID)
+        let products = songs.map { $0.id.rawValue }
+        let verified = await observe {
+            let current = try exactPlaylist(id)
+            let entries = current.items
+            return PSLocalCloudID(current) == cloudID && entries.count == current.count &&
+                entries.count == original.count + products.count &&
+                entries.prefix(original.count).map(\.persistentID) == original &&
+                entries.suffix(products.count).map(\.playbackStoreID) == products
+        }
+        guard verified else { throw MusicProblem.uncertain }
+        return true
+    }
+
+    func headlessTracks(_ id: UInt64, query: String, page: MusicToolPage) throws -> MusicToolResult {
+        let value = try exactPlaylist(id)
+        guard !PSLocalFolder(value) else { throw MusicProblem.unsupported }
+        let list = LocalMusicList(value)
+        let items = value.items
+        guard items.count == list.count else { throw MusicProblem.incomplete }
+        let search = MusicSearchTerms(query)
+        let matches = items.enumerated().filter { _, item in
+            search.matches([item.title, item.artist, item.albumTitle].compactMap { $0 }.joined(separator: " "))
+        }
+        let extra: [String: Any] = ["playlist_id": String(id), "name": list.name, "count": list.count,
+                                    "description": value.descriptionText ?? ""]
+        var result = page.rows(matches, extra: extra) { index, item in
+            var row = LocalMusicSong(item).toolRow
+            row.fields["index"] = index
+            row.keys.insert(.entry(String(id), index, String(item.persistentID)))
+            return row
+        }
+        result.keys.insert(.playlist(String(id), list.name))
+        result.keys.insert(.entryCount(String(id), list.count))
+        return result
+    }
+
+    func headlessRemoveSongs(persistentIDs: [UInt64], keepPlaylists: Bool,
+                             reviewed: MusicReadSet) async throws -> LocalMusicPlan {
+        let ids = Set(persistentIDs)
+        guard !ids.isEmpty, !ids.contains(0), ids.count == persistentIDs.count else { throw MusicProblem.changed }
+        let targets = try songs().filter { ids.contains($0.persistentID) }.map(LocalMusicSong.init)
+        guard targets.count == ids.count else { throw MusicProblem.changed }
+        let plan = try review(keepPlaylists ? .keepPlaylists : .deviceSongs, tracks: targets, playlist: nil)
+        return try await removeReviewed(plan, reviewed: reviewed)
+    }
+
+    func headlessRemoveAlbum(albumID: UInt64, reviewed: MusicReadSet) async throws -> LocalMusicPlan {
+        let targets = try songs().filter { $0.albumPersistentID == albumID }.map(LocalMusicSong.init)
+        let plan = try review(.deviceAlbums, tracks: targets, playlist: nil)
+        return try await removeReviewed(plan, reviewed: reviewed)
+    }
+
+    private func removeReviewed(_ plan: LocalMusicPlan, reviewed: MusicReadSet) async throws -> LocalMusicPlan {
+        let favoriteList = PSLocalFavoriteSongs()
+        let favorites = favoriteList.flatMap { favoriteImpact($0, targets: Set(plan.tracks.map(\.id))) }
+        guard (favoriteList == nil || favorites != nil), favorites?.affected == plan.favoriteCount else {
+            throw MusicProblem.incomplete
+        }
+        let lists = memberships(plan.tracks, impacts: plan.impacts, favorites: favorites)
+        let action: MusicToolAction = plan.preserving ? .keep : (plan.section == .deviceAlbums ? .removeAlbum : .remove)
+        if let albumID = plan.albumIDs.first { try reviewed.require(.albumCount(albumID, plan.tracks.count)) }
+        for song in plan.tracks {
+            try reviewed.require(.song(action, song, lists[song.id] ?? [], plan.favoriteRule))
+        }
+        guard try await applyRemoval(plan, ticket: nil) else { throw MusicProblem.uncertain }
+        return plan
+    }
+
+    func headlessDeletePlaylist(persistentID: UInt64, reviewed: MusicReadSet) async throws -> LocalMusicPlan {
+        let original = LocalMusicList(try exactPlaylist(persistentID))
+        try reviewed.require(.playlist(String(persistentID), original.name))
+        let plan = try review(.devicePlaylists, tracks: [], playlist: original)
+        try reviewed.require(.entryCount(String(persistentID), plan.tracks.count))
+        for (index, item) in plan.tracks.enumerated() {
+            try reviewed.require(.entry(String(persistentID), index, String(item.id)))
+        }
+        guard try await applyRemoval(plan, ticket: nil) else { throw MusicProblem.uncertain }
+        return plan
+    }
+
+    private func favoriteImpact(_ list: MPMediaPlaylist, targets: Set<UInt64>) -> LocalMusicImpact? {
+        let ids = list.items.map(\.persistentID)
+        guard ids.count == list.count else { return nil }
+        return LocalMusicImpact(list: LocalMusicList(list), tracks: ids, affected: Set(ids).intersection(targets).count)
+    }
+
+    private func consequences(_ targets: [LocalMusicSong], allowIncomplete: Bool = false) throws
+        -> (lists: [LocalMusicImpact], favorites: LocalMusicImpact?, incomplete: Bool) {
         let selectedIDs = Set(targets.map(\.id))
         let favorites = PSLocalFavoriteSongs()
-        let favoriteCount = favorites.flatMap { list -> Int? in
-            let items = list.items
-            guard items.count == list.count else { return nil }
-            return Set(items.map(\.persistentID)).intersection(selectedIDs).count
-        }
+        let favorite = favorites.flatMap { favoriteImpact($0, targets: selectedIDs) }
+        var incomplete = favorites != nil && favorite == nil
+        if incomplete && !allowIncomplete { throw MusicProblem.incomplete }
         var result = [LocalMusicImpact]()
         for playlist in try playlists() {
             try Task.checkCancellation()
             if PSLocalFolder(playlist) || playlist.persistentID == favorites?.persistentID { continue }
-            let items = playlist.items
-            guard items.count == playlist.count else { throw MusicProblem.incomplete }
-            let ids = items.map(\.persistentID)
+            let ids = playlist.items.map(\.persistentID)
+            guard ids.count == playlist.count, !ids.contains(0) else {
+                guard allowIncomplete else { throw MusicProblem.incomplete }
+                incomplete = true
+                continue
+            }
             let affected = ids.lazy.filter(selectedIDs.contains).count
             guard affected > 0 else { continue }
-            guard !ids.contains(0) else { throw MusicProblem.incomplete }
             result.append(.init(list: LocalMusicList(playlist), tracks: ids, affected: affected))
         }
-        return (result.sorted { $0.list.id < $1.list.id }, favoriteCount)
+        return (result.sorted { $0.list.id < $1.list.id }, favorite, incomplete)
     }
 
     func review(_ page: MusicSection, tracks: [LocalMusicSong], playlist: LocalMusicList?) throws -> LocalMusicPlan {
@@ -301,11 +509,15 @@ actor LocalMusicLibrary {
         _ = try selected(tracks, albums: albums)
         let affected = try consequences(tracks)
         return LocalMusicPlan(section: page, tracks: tracks, playlist: nil,
-                              impacts: affected.lists, albumIDs: albums, favoriteCount: affected.favorites,
+                              impacts: affected.lists, albumIDs: albums, favoriteCount: affected.favorites?.affected,
                               favoriteRule: PSLocalReadRule(.favorite)?.int64Value)
     }
 
     func submit(_ plan: LocalMusicPlan, ticket: LibraryReviewTicket) async throws -> Bool {
+        try await applyRemoval(plan, ticket: ticket)
+    }
+
+    private func applyRemoval(_ plan: LocalMusicPlan, ticket: LibraryReviewTicket?) async throws -> Bool {
         guard let action = plan.section.localRemoval, (action == .removePlaylist) == (plan.playlist != nil),
               PSLocalMusicAvailable(action) else { throw MusicProblem.unsupported }
         let playlist: MPMediaPlaylist?
@@ -322,13 +534,14 @@ actor LocalMusicLibrary {
         } else {
             guard !plan.preserving || plan.missingStoreIDs == 0 else { throw MusicProblem.unavailable }
             let affected = try consequences(plan.tracks)
-            guard affected.lists == plan.impacts, affected.favorites == plan.favoriteCount,
+            guard affected.lists == plan.impacts, affected.favorites?.affected == plan.favoriteCount,
                   PSLocalReadRule(.favorite)?.int64Value == plan.favoriteRule else { throw MusicProblem.changed }
             (items, remaining) = try selected(plan.tracks, albums: plan.albumIDs)
             playlist = nil
         }
         let expected = plan.tracks.map { NSNumber(value: $0.id) }
-        try await ticket.consumeMusicConfirmation(plan.id)
+        if let ticket { try await ticket.consumeMusicConfirmation(plan.id) }
+        else { try await MusicWriteCoordinator.check() }
         try authorize()
         guard PSLocalMusicSubmit(action, items, playlist, expected) else { return false }
 

@@ -28,36 +28,49 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
     enum BackgroundSurvivalTier: Equatable {
         /// Only the standard iOS background grace window (~30 seconds).
         case short
-        /// Long-lived, via whichever legs are currently enabled:
-        /// location = enhanced background (coarse-location heartbeat, needs
-        /// permission); audio = background audio session (TTS / playback).
+        /// The flags identify the location and audio capabilities. Both are
+        /// false when only a running continued task holds the app.
         case extended(location: Bool, audio: Bool)
     }
 
-    /// Reactive: all inputs are @Published on this ObservableObject, so the
-    /// Settings row re-renders on toggle/permission changes automatically.
-    var survivalTier: BackgroundSurvivalTier {
-        let locationLeg = enhancedBackgroundEnabled
-            && (locationAuthStatus == .authorizedAlways || locationAuthStatus == .authorizedWhenInUse)
-        let audioLeg = backgroundSpeakEnabled
-        if locationLeg || audioLeg {
-            return .extended(location: locationLeg, audio: audioLeg)
-        }
-        return .short
+    var hasLocationPermission: Bool {
+        locationAuthStatus == .authorizedAlways || locationAuthStatus == .authorizedWhenInUse
     }
 
-    @Published var enhancedBackgroundEnabled: Bool = UserDefaults.standard.bool(forKey: "enhancedBackgroundExecution") {
+    /// Shared by the status row, the legacy timer and the iOS 17 session.
+    var locationKeepAliveEnabled: Bool {
+        enhancedBackgroundEnabled && locationTrackingEnabled && hasLocationPermission
+            && Self.locationKeepAliveUsed && !continuedReplacesLocation
+    }
+
+    var survivalTier: BackgroundSurvivalTier {
+        let locationLeg = locationKeepAliveEnabled && (!appIsInBackground || locationUpdating || liveUpdatesTask != nil)
+        let audioLeg = enhancedBackgroundEffective && (!appIsInBackground || silentAudioIsPlaying)
+        // Submission can be denied. Only count a continued task after delivery.
+        guard locationLeg || audioLeg || continuedTaskRunning else { return .short }
+        return .extended(location: locationLeg, audio: audioLeg)
+    }
+
+    private static func enabledByDefault(_ key: String) -> Bool {
+        let defaults = UserDefaults.standard
+        return defaults.object(forKey: key) == nil || defaults.bool(forKey: key)
+    }
+
+    // The configuration audit writes and reverts one preference at a time.
+    // Only the Settings switch and banner opt back into speech.
+    private var writingEnhancedFromConfig = false
+
+    func setEnhancedBackgroundFromConfig(_ enabled: Bool) {
+        writingEnhancedFromConfig = true
+        defer { writingEnhancedFromConfig = false }
+        enhancedBackgroundEnabled = enabled
+    }
+
+    @Published var enhancedBackgroundEnabled = BackgroundKeepAliveManager.enabledByDefault("enhancedBackgroundExecution") {
         didSet {
             UserDefaults.standard.set(enhancedBackgroundEnabled, forKey: "enhancedBackgroundExecution")
-            // Turning on the master switch also opts the user into
-            // Background Speak — without it, TTS narration cuts off the
-            // instant the app backgrounds, which defeats the typical
-            // "enable enhanced background so my long task can keep
-            // narrating" intent users have when flipping this from the
-            // interruption banner. Off → on only; flipping the master
-            // back off leaves Background Speak alone so the user's
-            // own choice isn't clobbered (T-enhanced-bg-auto-speak).
-            if enhancedBackgroundEnabled && !backgroundSpeakEnabled {
+            if !enhancedBackgroundEnabled { stopSilentAudio(reason: "enhancedDisabled") }
+            if !writingEnhancedFromConfig && !oldValue && enhancedBackgroundEnabled && !backgroundSpeakEnabled {
                 backgroundSpeakEnabled = true
             }
         }
@@ -81,7 +94,7 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
         }
     }
 
-    @Published var backgroundSpeakEnabled: Bool = UserDefaults.standard.bool(forKey: "backgroundSpeakEnabled") {
+    @Published var backgroundSpeakEnabled = BackgroundKeepAliveManager.enabledByDefault("backgroundSpeakEnabled") {
         didSet {
             UserDefaults.standard.set(backgroundSpeakEnabled, forKey: "backgroundSpeakEnabled")
             // Turning audio on mid-run ends the continued-task fallback; off starts it.
@@ -89,13 +102,8 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
         }
     }
 
-    /// True only when the configuration can actually keep the app alive in the
-    /// background. The master switch alone is not enough: silent-audio
-    /// keep-alive (the mechanism that prevents background-task expiry) only
-    /// plays when Background Speak is also on (see `evaluateSilentAudio`).
-    /// So "master on but Background Speak off" still gets interrupted — and
-    /// must be treated as "enhanced background NOT effective" everywhere we
-    /// decide whether to count interruptions / surface the reminder banner.
+    /// Configuration gate for silent audio. Runtime health is checked separately
+    /// so a transient interruption never opts the user into a system task card.
     var enhancedBackgroundEffective: Bool {
         enhancedBackgroundEnabled && backgroundSpeakEnabled
     }
@@ -133,12 +141,8 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
         }
     }
 
-    /// [T-bka-continued-setting] Settings › Background: "Prefer Continued
-    /// Background Processing (iOS 26+)". Off (default): the location keep-alive
-    /// refreshes the Live Activity, no continued task. On: every run started in
-    /// the foreground gets a BGContinuedProcessingTask, which keeps the Live
-    /// Activity refreshing instead of location (see continuedMode). Toggling
-    /// it mid-run completes / submits the task and re-evaluates location.
+    /// By default only runs without configured audio request a continued task.
+    /// When preferred, a running task replaces location and leaves audio alone.
     static let continuedPreferredKey = "continuedProcessingPreferred"
     @Published var continuedProcessingPreferred: Bool =
         (UserDefaults.standard.object(forKey: BackgroundKeepAliveManager.continuedPreferredKey) as? Bool) ?? false {
@@ -218,14 +222,21 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
     /// — i.e. into whatever thread first touches `.shared`. Created on first
     /// real use (from `configureLocationManager()` onward), never at init.
     lazy var locationManager = CLLocationManager()
-    var locationUpdating = false
+    @Published var locationUpdating = false
     var locationTimer: Timer?
-    var appIsInBackground = false
+    /// A grant may span a foreground visit. Its next expiry starts a fresh
+    /// streak even if the app has already moved back to the background.
+    private(set) var foregroundGeneration = 0
+    @Published var appIsInBackground = false {
+        didSet {
+            if oldValue && !appIsInBackground { foregroundGeneration &+= 1 }
+        }
+    }
 
     // MARK: - Continued processing (iOS 26+) [T-bka-continued-processing]
     /// The running BGContinuedProcessingTask (iOS 26+), as Any so the stored
     /// property needs no availability.
-    var continuedTask: Any?
+    @Published var continuedTask: Any?
     /// Identifier of a submitted request whose task has not started yet.
     var continuedPendingId: String?
     var continuedActiveId: String?
@@ -246,7 +257,7 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
 
     // MARK: - CLBackgroundActivitySession (iOS 17+)
     var bgActivitySession: Any?
-    var liveUpdatesTask: Task<Void, Never>?
+    @Published var liveUpdatesTask: Task<Void, Never>?
     var lastLocationLAUpdate: Date = .distantPast
 
     /// When the app last entered the background (diagnostics only).
@@ -275,7 +286,7 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
     // MARK: - Silent Audio Keep-Alive
     var audioEngine: AVAudioEngine?
     var silentPlayerNode: AVAudioPlayerNode?
-    var silentAudioActive = false
+    @Published var silentAudioActive = false
 
     /// Pending debounced stop of silent audio. When
     /// the app receives a transient `foreground` signal (e.g. a call ending →
@@ -289,9 +300,12 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
     /// Debounce window for a foreground-triggered stop while sessions are active.
     static let silentAudioStopDebounce: TimeInterval = 1.5
 
-    /// How many consecutive `setActive(true)` failures
-    /// we've retried for the current start attempt. Reset on success / when the
-    /// budget is exhausted.
+    /// A stopped or superseded activation must not touch the next intent.
+    var silentAudioActivation: (generation: UUID, task: Task<Void, Never>)?
+
+    /// One bounded burst per start. After the burst only the watchdog
+    /// and system recovery notifications may prompt a fresh attempt.
+    var pendingAudioActivationRetry: DispatchWorkItem?
     var silentAudioActivationRetries = 0
     static let maxActivationRetries = 3
     static let activationRetryDelay: TimeInterval = 0.5
@@ -327,7 +341,9 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
     var lastAudioInterruptionAt: Date?
 
     /// True if the keep-alive engine is genuinely running right now.
-    var silentAudioIsPlaying: Bool { audioEngine?.isRunning ?? false }
+    var silentAudioIsPlaying: Bool {
+        audioEngine?.isRunning == true && silentPlayerNode?.isPlaying == true
+    }
     /// True if the shared audio session currently holds an active route.
     var audioSessionIsActive: Bool { silentAudioActive }
     /// True if a debounced stop is queued.
@@ -372,7 +388,7 @@ final class BackgroundKeepAliveManager: NSObject, ObservableObject, CLLocationMa
         let before = silentAudioSuspendCount
         silentAudioSuspendCount += 1
         logger.info("[BackgroundKeepAlive] suspendSilentAudioForMedia: count \(before) → \(self.silentAudioSuspendCount) caller=\(caller)")
-        if silentAudioSuspendCount == 1 && silentAudioActive {
+        if silentAudioSuspendCount == 1 {
             stopSilentAudio()
         }
     }

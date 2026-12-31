@@ -74,10 +74,11 @@ check("the work stays on the tap path (only remeasureKeepingTop gained it, not c
       !body(v3, of: "func configureCell(").contains("invalidateHeight"))
 
 print("▶️  card estimates [T-user-ask-estimate]")
-check("the snapshot seed loop estimates user_ask and sub agent cards through estimateItemHeight",
+check("the snapshot seed loop estimates user_ask and sub agent cards through estimateRowHeight",
       v3.contains("case .userAskTool, .delegateTool:\n")
       && ordered(v3, ["case .userAskTool, .delegateTool:", "layout.setEstimatedHeight(",
-                      "Self.estimateItemHeight(item, messages: messages, width: effWidth), at: i)"]))
+                      "estimateRowHeight(item, messages: messages, width: effWidth), at: i)"])
+      && body(v3, of: "func estimateRowHeight(").contains("estimateItemHeight(item, messages: messages, width: width)"))
 check("an answered (collapsed) user_ask card is estimated at its measured 64pt, a pending one at 260",
       v3.contains("return block.content.isEmpty ? 260 : 64"))
 check("the sub agent card estimate is unchanged (58, control call 36)",
@@ -123,7 +124,7 @@ check("a stored height / Show more state comes back", has("stored=212.5|true") &
 check("bounded: a long session's leftovers are dropped, the newest entry is kept",
       has("bounded=300.0|0.0"))
 
-let pending = body(card, of: "private struct UserAskPendingCard: View {")
+let pending = body(card, of: "struct UserAskPendingCard: View {")
 check("the card seeds its @State from the cache for the question it shows",
       card.contains("_bodyHeight = State(initialValue: UserAskPendingLayoutCache.bodyHeight(key))")
       && card.contains("_questionExpanded = State(initialValue: UserAskPendingLayoutCache.isExpanded(key))")
@@ -136,7 +137,7 @@ check("Show more/less is remembered per question",
       ordered(card, ["questionExpanded.toggle()", "UserAskPendingLayoutCache.setExpanded(questionExpanded, layoutKey)"])
       && card.contains("questionExpanded = UserAskPendingLayoutCache.isExpanded(layoutKey)"))
 check("the cache is plain storage, not observable (reading it never re-renders)",
-      !card.contains("class UserAskPendingLayoutCache") && !pending.contains("@ObservedObject private var layoutCache"))
+      !pending.isEmpty && !card.contains("class UserAskPendingLayoutCache") && !pending.contains("@ObservedObject private var layoutCache"))
 
 print(failures == 0 ? "\n✅ ALL PASSED" : "\n❌ \(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

@@ -26,7 +26,7 @@ extension BackgroundKeepAliveManager {
             silentAudioSuspendCount = 0
         }
 
-        let shouldPlay = isActive && backgroundSpeakEnabled && appIsInBackground && silentAudioSuspendCount == 0
+        let shouldPlay = isActive && enhancedBackgroundEffective && appIsInBackground && silentAudioSuspendCount == 0
         let sessions = SessionActivityTracker.shared.busySessions.count
         let reason: String = {
             if !isActive { return "isActive=false" }
@@ -70,6 +70,7 @@ extension BackgroundKeepAliveManager {
             // blip that flipped back before its debounce fired. Make sure no
             // stale stop is still queued.
             cancelPendingSilentAudioStop(reason: "still shouldPlay")
+            if !silentAudioIsPlaying { reviveSilentAudioIfDead(source: caller) }
         } else if !shouldPlay && silentAudioActive {
             // [T-ios-bg-idle-grace] Split the single "should stop" branch by WHY.
             // Only the pure-idle transition (isActive went false while every other
@@ -81,7 +82,7 @@ extension BackgroundKeepAliveManager {
             // foreground debounce; the two windows never overlap because this
             // branch requires appIsInBackground && backgroundSpeakEnabled).
             let idleOnly = !isActive
-                && backgroundSpeakEnabled
+                && enhancedBackgroundEffective
                 && appIsInBackground
                 && silentAudioSuspendCount == 0
             if idleOnly {
@@ -89,8 +90,14 @@ extension BackgroundKeepAliveManager {
             } else {
                 // An explicit stop supersedes a grace window already in flight.
                 cancelIdleGrace(reason: "explicit stop (\(reason))")
-                requestStopSilentAudio(transientForeground: !appIsInBackground)
+                let foregroundOnly = !appIsInBackground && isActive && enhancedBackgroundEffective
+                    && silentAudioSuspendCount == 0
+                requestStopSilentAudio(transientForeground: foregroundOnly)
             }
+        } else {
+            // Activation might still be retrying with no engine to stop.
+            cancelSilentAudioActivation()
+            stopAudioUpdateTimer()
         }
     }
 
@@ -194,7 +201,7 @@ extension BackgroundKeepAliveManager {
             // Re-check the world at fire time: if we went back to background (or
             // any other reason now keeps it playing), do NOT stop.
             let stillForeground = !self.appIsInBackground
-            let stillActive = self.isActive && self.backgroundSpeakEnabled
+            let stillActive = self.isActive && self.enhancedBackgroundEffective
                 && self.silentAudioSuspendCount == 0
             if stillForeground || !stillActive {
                 logger.info("[BKA][Debounce] fired — proceeding to stop (sessions=\(nowSessions), foreground=\(stillForeground))")
@@ -220,34 +227,50 @@ extension BackgroundKeepAliveManager {
         recordBKAEvent("Debounce cancelled (\(reason))")
     }
 
+    private var wantsSilentAudioStart: Bool {
+        isActive && enhancedBackgroundEffective && appIsInBackground && !pendingForegroundTransition
+            && silentAudioSuspendCount == 0 && !SessionActivityTracker.shared.busySessions.isEmpty
+    }
+
     func startSilentAudio(reason: String = "evaluate") {
-        guard !silentAudioActive else { return }
+        guard wantsSilentAudioStart, !silentAudioActive, silentAudioActivation == nil,
+              pendingAudioActivationRetry == nil else { return }
         // Starting up means we definitely don't want any queued stop to fire.
         cancelPendingSilentAudioStop(reason: "startSilentAudio")
         cancelIdleGrace(reason: "startSilentAudio")
-        let attempt = silentAudioActivationRetries + 1
+        let attempt = min(silentAudioActivationRetries + 1, Self.maxActivationRetries)
         let sessions = SessionActivityTracker.shared.busySessions.count
         logger.info("[BKA][Start] reason=\(reason) sessions=\(sessions) attempt=\(attempt)/\(Self.maxActivationRetries)")
         recordBKAEvent("Start(reason=\(reason),attempt=\(attempt))")
 
-        // Activate the session, retrying on failure.
-        // After a stopSilentAudio() the session was deactivated with
-        // notifyOthersOnDeactivation; the system may briefly reject a
-        // re-activation while another app is still re-acquiring focus, or while
-        // a call/media session is releasing. A single sync attempt here closes
-        // the common case; on failure we schedule an async retry (0.5s apart,
-        // up to 3 total attempts) by re-invoking startSilentAudio, so we never
-        // block the main thread yet still recover from the transient rejection.
-        // The session category/active is owned by AudioSessionCoordinator. Declare
-        // the keep-alive intent (lowest priority) — the coordinator applies the
-        // .mixWithOthers profile ONLY when nothing higher (reply TTS / media /
-        // capture) is active, so the silent track no longer clobbers TTS's profile.
-        // The silent AVAudioEngine below plays regardless to keep the process alive.
-        MainActor.assumeIsolated {
-            AudioSessionCoordinator.shared.begin(.backgroundKeepAlive)
+        let generation = UUID()
+        let task = Task { @MainActor [weak self] in
+            guard let self, self.silentAudioActivation?.generation == generation else { return }
+            guard self.wantsSilentAudioStart else {
+                self.silentAudioActivation = nil
+                return
+            }
+            let coordinator = AudioSessionCoordinator.shared
+            let result = await coordinator.beginAndAwait(.backgroundKeepAlive, timeout: 0.4)
+            // Cancellation already balanced the old begin. Never end the
+            // shared intent on behalf of a superseded generation.
+            guard self.silentAudioActivation?.generation == generation else { return }
+            self.silentAudioActivation = nil
+            guard !Task.isCancelled, self.wantsSilentAudioStart else {
+                coordinator.end(.backgroundKeepAlive)
+                return
+            }
+            guard result.applied, result.error == nil, !coordinator.isCapturing else {
+                logger.warning("[BKA][Start] playback unavailable applied=\(result.applied) error=\(result.error?.localizedDescription ?? "none")")
+                self.scheduleSilentAudioActivationRetry()
+                return
+            }
+            self.startSilentAudioEngine()
         }
-        logger.info("[BKA][Start] begin(.backgroundKeepAlive) — acquiring engine")
+        silentAudioActivation = (generation, task)
+    }
 
+    private func startSilentAudioEngine() {
         let engine = AVAudioEngine()
         let player = AVAudioPlayerNode()
         engine.attach(player)
@@ -258,9 +281,7 @@ extension BackgroundKeepAliveManager {
         guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else {
             logger.error("[BackgroundKeepAlive] Failed to create silent audio buffer")
-            MainActor.assumeIsolated {
-                AudioSessionCoordinator.shared.end(.backgroundKeepAlive)
-            }
+            scheduleSilentAudioActivationRetry()
             return
         }
         buffer.frameLength = frameCount
@@ -281,40 +302,43 @@ extension BackgroundKeepAliveManager {
             logger.info("[BKA][Start] engine running — silent audio keep-alive ACTIVE")
         } catch {
             logger.error("[BKA][Start] engine.start() FAILED: \(error.localizedDescription)")
-            MainActor.assumeIsolated {
-                AudioSessionCoordinator.shared.end(.backgroundKeepAlive)
-            }
             scheduleSilentAudioActivationRetry()
         }
     }
 
-    /// Schedule a delayed re-attempt of
-    /// `startSilentAudio` after a `setActive(true)` rejection, up to
-    /// `maxActivationRetries` total attempts. At fire time we re-check that
-    /// keep-alive is still wanted (background + active + not suspended) so we
-    /// don't fight a state that has since changed.
+    /// Balance every failed begin, including a timed-out apply still in the
+    /// serial queue. Route notifications must not stack delayed attempts.
     func scheduleSilentAudioActivationRetry() {
-        silentAudioActivationRetries += 1
+        AudioSessionCoordinator.shared.end(.backgroundKeepAlive)
+        guard pendingAudioActivationRetry == nil else { return }
+        silentAudioActivationRetries = min(silentAudioActivationRetries + 1, Self.maxActivationRetries)
         guard silentAudioActivationRetries < Self.maxActivationRetries else {
-            logger.error("[BKA][Start] exhausted \(Self.maxActivationRetries) activation attempts — giving up")
+            logger.error("[BKA][Start] exhausted fast retries — waiting for audio recovery")
             recordBKAEvent("Start FAILED (exhausted retries)")
-            silentAudioActivationRetries = 0
+            // A call may end without an interruption-ended notification. Keep
+            // the single 5s watchdog until work stops or playback recovers.
+            if audioUpdateTimer == nil { startAudioUpdateTimer() }
             return
         }
         let attempt = silentAudioActivationRetries
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.activationRetryDelay) { [weak self] in
+        let retry = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            let stillWanted = self.isActive && self.backgroundSpeakEnabled
-                && self.appIsInBackground && self.silentAudioSuspendCount == 0
-                && !self.silentAudioActive
-            guard stillWanted else {
-                logger.info("[BKA][Start] activation retry #\(attempt) skipped — keep-alive no longer wanted")
-                self.silentAudioActivationRetries = 0
-                return
-            }
-            logger.info("[BKA][Start] activation retry #\(attempt) — re-attempting")
-            self.startSilentAudio(reason: "activationRetry#\(attempt)")
+            self.pendingAudioActivationRetry = nil
+            self.evaluateSilentAudio(caller: "activationRetry#\(attempt)")
         }
+        pendingAudioActivationRetry = retry
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.activationRetryDelay, execute: retry)
+    }
+
+    private func cancelSilentAudioActivation() {
+        if let activation = silentAudioActivation {
+            silentAudioActivation = nil
+            activation.task.cancel()
+            AudioSessionCoordinator.shared.end(.backgroundKeepAlive)
+        }
+        pendingAudioActivationRetry?.cancel()
+        pendingAudioActivationRetry = nil
+        silentAudioActivationRetries = 0
     }
 
     /// Called by SpeechFinishedDelegate when TTS completes, to restart silent audio if needed.
@@ -333,9 +357,8 @@ extension BackgroundKeepAliveManager {
     ///
     /// STRICTLY gated on `enhancedBackgroundEffective` (the user's
     /// enhancedBackgroundEnabled AND backgroundSpeakEnabled toggles both being
-    /// on). If the user hasn't opted into background keep-alive, this is a
-    /// no-op — we do NOT silently start background audio playback behind their
-    /// back. Returns `(armed, skipReason)` — a non-nil `skipReason` accompanies
+    /// on). If the user disabled either switch, this is a no-op.
+    /// Returns `(armed, skipReason)` — a non-nil `skipReason` accompanies
     /// `armed=false` so callers can log/persist WHY we skipped without having
     /// to reconstruct the gating logic.
     @MainActor
@@ -370,12 +393,12 @@ extension BackgroundKeepAliveManager {
         // the grace timer's own handler calls in here — clearing it first there
         // makes this a no-op rather than re-entrancy.
         cancelIdleGrace(reason: "stopSilentAudio called")
-        silentAudioActivationRetries = 0
+        cancelSilentAudioActivation()
+        stopAudioUpdateTimer()
         guard silentAudioActive else { return }
         let sessions = SessionActivityTracker.shared.busySessions.count
         logger.info("[BKA][Stop] reason=\(reason) sessions=\(sessions)")
         recordBKAEvent("Stop(reason=\(reason))")
-        stopAudioUpdateTimer()
         silentPlayerNode?.stop()
         audioEngine?.stop()
         silentPlayerNode = nil
@@ -384,9 +407,7 @@ extension BackgroundKeepAliveManager {
         // End the keep-alive intent — the coordinator re-applies the next-highest
         // intent's profile (reply TTS / capture) or deactivates the session,
         // letting other apps resume. (No direct setActive here anymore.)
-        MainActor.assumeIsolated {
-            AudioSessionCoordinator.shared.end(.backgroundKeepAlive)
-        }
+        AudioSessionCoordinator.shared.end(.backgroundKeepAlive)
         logger.info("[BKA][Stop] engine.stop() + end(.backgroundKeepAlive)")
     }
 

@@ -58,6 +58,12 @@ extension AIChatViewModel {
 
 
     func beginBackgroundProcessing() {
+        beginBackgroundProcessing(rapidExpirations: 0)
+    }
+
+    // Carry the streak only through replacements of this turn's grant.
+    // Capturing it in the handler keeps parallel conversations independent.
+    private func beginBackgroundProcessing(rapidExpirations: Int) {
         guard backgroundTaskID == .invalid else { return }
         let remaining = UIApplication.shared.backgroundTimeRemaining
         let remainingStr = remaining > 99999 ? "unlimited" : String(format: "%.1fs", remaining)
@@ -66,21 +72,43 @@ extension AIChatViewModel {
         backgroundSuspended = false
         let generation = UUID()
         backgroundTaskGeneration = generation
+        let foregroundGeneration = BackgroundKeepAliveManager.shared.foregroundGeneration
+        let grantStartedAt = ProcessInfo.processInfo.systemUptime
         backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "AgentLoop") { [weak self] in
             guard let self, self.backgroundTaskGeneration == generation,
                   self.backgroundTaskID != .invalid else { return }
             let keepAlive = BackgroundKeepAliveManager.shared
             logger.warning("[Background] Finite task expired id=\(self.backgroundTaskID.rawValue)")
-            if keepAlive.continuedTaskRunning ||
-                (keepAlive.enhancedBackgroundEffective && keepAlive.silentAudioIsPlaying) {
-                // Another active background mechanism still holds the run.
-                // End the expired grant without requesting another one.
+            var expiryAction = BGTaskExpiryPolicy.decide(
+                continuedTaskRunning: keepAlive.continuedTaskRunning,
+                keepAliveConfigured: keepAlive.enhancedBackgroundEffective,
+                silentAudioPlaying: keepAlive.silentAudioIsPlaying)
+            let lifetime = ProcessInfo.processInfo.systemUptime - grantStartedAt
+            let previous = foregroundGeneration == keepAlive.foregroundGeneration ? rapidExpirations : 0
+            let streak = lifetime < 15 ? previous + 1 : 0
+            if expiryAction == .rearm && streak >= 3 {
+                // UIKit may return a valid ID without granting more time,
+                // even when the engine still reports playback.
+                logger.warning("[BKA][BGTask] \(streak) consecutive grants expired in under 15s each — stopping turn")
+                expiryAction = .suspend
+            }
+            switch expiryAction {
+            case .endOnly, .rearm:
+                // Release exactly this grant. The turn, its notification and
+                // the 5s status timer belong to the run, not to this grant.
                 let expired = self.backgroundTaskID
                 self.backgroundTaskID = .invalid
                 self.backgroundTaskGeneration = nil
                 UIApplication.shared.endBackgroundTask(expired)
                 AIChatViewModel.noteBackgroundTaskEnded()
+                if expiryAction == .rearm {
+                    self.beginBackgroundProcessing(rapidExpirations: streak)
+                }
                 return
+            case .suspend:
+                if keepAlive.enhancedBackgroundEffective && !keepAlive.silentAudioIsPlaying {
+                    logger.warning("[BKA][BGTask] keep-alive audio lost — stopping expired turn")
+                }
             }
             BackgroundInterruptionTracker.shared.recordInterruption()
             for msg in self.messages where msg.role == .assistant {
@@ -169,7 +197,9 @@ extension AIChatViewModel {
             }
         }
 
-        guard backgroundTaskID != .invalid else { return }
+        // A continued task may have outlived the UIKit grant, or UIKit may
+        // have refused its replacement. Finish that turn exactly once too.
+        guard backgroundTaskID != .invalid || backgroundStatusTimer != nil else { return }
         stopBackgroundStatusTimer()
         let remaining = UIApplication.shared.backgroundTimeRemaining
         let remainingStr = remaining > 99999 ? "unlimited" : String(format: "%.1fs", remaining)
@@ -302,7 +332,7 @@ extension AIChatViewModel {
                 AgentLiveActivityManager.shared.captureReply(sessionID: sid, text: responseSummary)
             }
             let bgTaskID: UIBackgroundTaskIdentifier
-            if backgroundTimeExpired {
+            if backgroundTimeExpired && backgroundTaskID != .invalid {
                 UIApplication.shared.endBackgroundTask(backgroundTaskID)
                 AIChatViewModel.noteBackgroundTaskEnded()
                 bgTaskID = .invalid
@@ -392,20 +422,17 @@ extension AIChatViewModel {
     /// Starts a periodic timer that logs tool execution status while backgrounded.
     /// Only emits logs when the app is actually in the background.
     func startBackgroundStatusTimer() {
-        stopBackgroundStatusTimer()
+        guard backgroundStatusTimer == nil else { return }
         let timer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] timer in
             guard let self else { timer.invalidate(); return }
             // Only log when actually in background
             guard UIApplication.shared.applicationState != .active else { return }
             let remaining = UIApplication.shared.backgroundTimeRemaining
-            guard remaining < 99999 else {
-                // Background task ended — stop timer
-                timer.invalidate()
-                self.backgroundStatusTimer = nil
-                return
-            }
-            let remainingStr = String(format: "%.1fs", remaining)
-            let status = self.backgroundToolStatusSummary()
+            // Active audio can make remaining time unlimited. Keep observing
+            // so loss of audio later in this turn is visible on the next tick.
+            let remainingStr = remaining > 99999 ? "unlimited" : String(format: "%.1fs", remaining)
+            // This timer is installed on the main run loop.
+            let status = MainActor.assumeIsolated { self.backgroundToolStatusSummary() }
             // Escalate to WARN once we're inside the last 15s — past this
             // point iOS is liable to suspend the process at any moment, so
             // any subsequent log noise is ranked accordingly. Below 60s
@@ -569,18 +596,19 @@ extension AIChatViewModel {
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                guard let self else { return }
-                logger.info("[Background] Foreground notification — resuming agent loop")
-                self.backgroundSuspended = false
-                // Re-register a background task for the continued work
-                self.beginBackgroundProcessing()
-                if let c = self.foregroundContinuation {
+                // This observer runs on .main. Cancellation or the immediate
+                // resume below can already have consumed this wait.
+                MainActor.assumeIsolated {
+                    guard let self, let continuation = self.foregroundContinuation else { return }
                     self.foregroundContinuation = nil
-                    c.resume()
-                }
-                if let obs = self.foregroundObserver {
-                    NotificationCenter.default.removeObserver(obs)
-                    self.foregroundObserver = nil
+                    if let observer = self.foregroundObserver {
+                        NotificationCenter.default.removeObserver(observer)
+                        self.foregroundObserver = nil
+                    }
+                    logger.info("[Background] Foreground notification — resuming agent loop")
+                    self.backgroundSuspended = false
+                    self.beginBackgroundProcessing()
+                    continuation.resume()
                 }
             }
             // [T-ios-bgresume-registration-race] The `.active` early-return

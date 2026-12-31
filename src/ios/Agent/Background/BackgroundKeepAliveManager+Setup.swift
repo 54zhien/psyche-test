@@ -18,12 +18,6 @@ extension BackgroundKeepAliveManager {
         configureLocationManager()
         logger.info("[BackgroundKeepAlive] Setup: enabled=\(self.enhancedBackgroundEnabled), locationTracking=\(self.locationTrackingEnabled)")
 
-        if #available(iOS 17.0, *), !Self.debugAutoRetractDisabled {
-            let probe = CLBackgroundActivitySession()
-            probe.invalidate()
-            logger.info("[BKA] unconditional orphan-session retract on setup")
-        }
-
         // [T-ios-bgactivitysession-leak] A CLBackgroundActivitySession outlives
         // app termination by design: if the previous process was force-killed
         // without invalidating it, iOS keeps the system location indicator
@@ -201,6 +195,7 @@ extension BackgroundKeepAliveManager {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.evaluateLocationUpdates()
+                self?.evaluateBackgroundActivitySession()
             }
             .store(in: &cancellables)
 
@@ -348,10 +343,14 @@ extension BackgroundKeepAliveManager {
     @discardableResult
     func reviveSilentAudioIfDead(source: String) -> Bool {
         let sessionCount = SessionActivityTracker.shared.busySessions.count
-        let wantsKeepAlive = isActive && backgroundSpeakEnabled
+        // Failed setCategory/setActive calls can themselves emit route changes.
+        // Once fast retries are exhausted, only probe on the next watchdog tick
+        // or actual interruption end (handled separately below).
+        if silentAudioActivationRetries >= Self.maxActivationRetries && source != "watchdog" { return false }
+        let wantsKeepAlive = isActive && enhancedBackgroundEffective && pendingAudioActivationRetry == nil
             && appIsInBackground && silentAudioSuspendCount == 0 && sessionCount > 0
         switch SilentAudioWatchdog.decide(wantsKeepAlive: wantsKeepAlive, markedActive: silentAudioActive,
-                                          engineRunning: audioEngine?.isRunning ?? false) {
+                                          engineRunning: silentAudioIsPlaying) {
         case .none:
             return false
         case .restart:
@@ -359,12 +358,7 @@ extension BackgroundKeepAliveManager {
             // pulled the session out from under us. Tear down and restart.
             logger.warning("[BKA][\(source)] silentAudioActive but engine NOT running — session reclaimed, restarting")
             recordBKAEvent("Session reclaimed (\(source))")
-            silentPlayerNode?.stop()
-            audioEngine?.stop()
-            silentPlayerNode = nil
-            audioEngine = nil
-            silentAudioActive = false
-            cancelPendingSilentAudioStop(reason: "\(source) reclaim")
+            stopSilentAudio(reason: "\(source)Reclaim")
             startSilentAudio(reason: "\(source)Reclaim")
             return true
         case .evaluate:
@@ -377,32 +371,9 @@ extension BackgroundKeepAliveManager {
         }
     }
 
-    /// Force-reset silent audio state after an AVAudioSession interruption
-    /// ends. The engine may have been stopped silently by iOS while we still
-    /// believe `silentAudioActive == true`, which prevents `evaluateSilentAudio`
-    /// from restarting it.
+    /// A route callback or watchdog tick may have already restored playback.
+    /// Re-evaluate current intent, preserving any foreground debounce.
     func handleAudioInterruptionEnded() {
-        let sessionCount = SessionActivityTracker.shared.busySessions.count
-        logger.info("[BackgroundKeepAlive] Audio session interruption ended — bg=\(self.appIsInBackground) sessions=\(sessionCount) playing=\(self.silentAudioActive)")
-        // The engine may have been stopped silently by iOS while we still
-        // believe `silentAudioActive == true`, which would block
-        // `evaluateSilentAudio` from restarting it. Tear down the stale engine
-        // unconditionally so evaluate can cleanly re-start.
-        if silentAudioActive {
-            silentPlayerNode?.stop()
-            audioEngine?.stop()
-            silentPlayerNode = nil
-            audioEngine = nil
-            silentAudioActive = false
-        }
-        // An interruption ending mid-task (e.g. a
-        // WeChat/phone call finishing while a background agent task is still
-        // running) is exactly when we must re-acquire the session. If we're in
-        // background with active sessions, force a fresh start with retry rather
-        // than relying solely on evaluate (which is correct, but be explicit).
-        if appIsInBackground && sessionCount > 0 {
-            cancelPendingSilentAudioStop(reason: "interruption ended, sessions active")
-        }
         evaluateSilentAudio(caller: "interruptionEnded")
     }
 }

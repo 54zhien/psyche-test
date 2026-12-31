@@ -15,6 +15,7 @@ private final class MusicImportModel: ObservableObject {
     @Published var progress: Double?
     @Published var imported = Set<MusicItemID>()
     @Published var failed = Set<MusicItemID>()
+    @Published var pendingSync = Set<MusicItemID>()
     @Published var completed = false
     @Published var confirmed = false
     private var job: Task<Void, Never>?
@@ -34,7 +35,7 @@ private final class MusicImportModel: ObservableObject {
         }
     }
 
-    var pending: [Song] { selected.filter { !index.contains($0) } }
+    var pending: [Song] { selected.filter { pendingSync.contains($0.id) || !index.contains($0) } }
     var canSubmit: Bool {
         !completed && busy == nil && !pending.isEmpty
     }
@@ -64,22 +65,15 @@ private final class MusicImportModel: ObservableObject {
                   !model.ticket.closed, !model.ticket.cancelled else { throw MusicProblem.interrupted }
             try await MusicImportSource.authorize()
             try model.ticket.checkMusicAccess()
-            let library = try await MusicImportIndex.read()
-            try Task.checkCancellation()
-            model.index = library
+            async let library = MusicLibraryService.previewIndex()
             model.busy = AppLocalized("Matching songs…")
-            var result = [MusicImportLine]()
-            for (i, line) in lines.enumerated() {
+            let result = try await MusicImportSource.resolveBatch(lines) { progress in
                 try model.ticket.checkMusicAccess()
-                do {
-                    result += try await MusicImportSource.resolve(line)
-                } catch {
-                    try Task.checkCancellation()
-                    result.append(MusicImportLine(input: line, options: [], selected: false, note: error.localizedDescription))
-                }
-                try Task.checkCancellation()
-                model.progress = Double(i + 1) / Double(lines.count)
+                model.progress = progress
             }
+            let index = try await library
+            try model.ticket.checkMusicAccess()
+            model.index = index
             model.entries = result
             let matches = result.filter(\.isAvailable).count
             model.ticket.musicSummary("Matched \(matches) of \(result.count) rows for review. No changes.",
@@ -91,7 +85,7 @@ private final class MusicImportModel: ObservableObject {
         let unavailable = entries.filter { !$0.isAvailable }.count
         let failures = failed.count
         let result = confirmed ? "Confirmed selected changes." : "Some or all changes are unconfirmed."
-        ticket.record("\(result) \(entries.count) rows, \(unavailable) unavailable, \(added) confirmed library additions, \(failures) failed. Do not retry or infer other changes.", success: confirmed)
+        ticket.record("\(result) \(entries.count) rows, \(unavailable) unavailable, \(added) confirmed library additions, \(pendingSync.count) pending sync, \(failures) failed. Do not retry or infer other changes.", success: confirmed)
     }
 
     func submit(confirmed additions: [Song]) {
@@ -107,7 +101,10 @@ private final class MusicImportModel: ObservableObject {
             let fresh = try await MusicImportIndex.read()
             try model.ticket.checkMusicAccess()
             model.index = fresh
-            model.imported.formIntersection(model.entries.compactMap(\.song).filter(fresh.contains).map(\.id))
+            let verified = Set(model.entries.compactMap(\.song).filter(fresh.containsVersion).map(\.id))
+            model.imported.formIntersection(verified)
+            model.imported.formUnion(model.pendingSync.intersection(verified))
+            model.pendingSync.subtract(verified)
             guard Set(model.pending.map(\.id)) == confirmedIDs else {
                 model.message = AppLocalized("Your library changed. Review the updated selection. No songs were added.")
                 model.ticket.record("Library changed. Review the refreshed selection. No songs added.", success: false)
@@ -116,21 +113,31 @@ private final class MusicImportModel: ObservableObject {
             var confirmed = false
             var added = 0
             defer { model.record(confirmed: confirmed, added: added) }
-            for (i, song) in additions.enumerated() {
-                try model.ticket.checkMusicAccess()
-                do {
-                    try await MusicLibrary.shared.add(song)
+            let byID = Dictionary(uniqueKeysWithValues: additions.map { ($0.id, $0) })
+            try await MusicCloudLibrary.addToLibrary(additions.map(MusicCatalogItem.song),
+                                                      check: model.ticket.checkMusicAccess) { id, status in
+                switch status {
+                case .verified:
+                    guard let song = byID[id] else { return }
+                    model.pendingSync.remove(id)
                     model.index.insert(song)
                     model.imported.insert(song.id)
                     added += 1
-                } catch {
-                    try Task.checkCancellation()
-                    model.failed.insert(song.id)
+                case .pendingSync:
+                    model.pendingSync.insert(id)
+                case .failed:
+                    model.pendingSync.remove(id)
+                    model.failed.insert(id)
                 }
-                model.progress = Double(i + 1) / Double(max(1, additions.count))
+                model.progress = Double(added + model.failed.count + model.pendingSync.intersection(confirmedIDs).count)
+                    / Double(additions.count)
             }
             guard model.failed.isEmpty else {
                 model.message = String(format: AppLocalized("Added %ld. Failed %ld. You can retry the remaining songs."), added, model.failed.count)
+                return
+            }
+            guard added == additions.count, model.pendingSync.isDisjoint(with: confirmedIDs) else {
+                model.message = AppLocalized("Some songs are still syncing. Check Music before trying again.")
                 return
             }
             try model.ticket.checkMusicAccess()
@@ -146,6 +153,7 @@ private final class MusicImportModel: ObservableObject {
         message = nil
         imported.removeAll()
         failed.removeAll()
+        pendingSync.removeAll()
     }
 
     private func run(_ title: String, work: @escaping (MusicImportModel) async throws -> Void) {
@@ -384,6 +392,7 @@ struct MusicLibraryImportView: View {
     private func status(_ row: MusicImportLine) -> String? {
         guard let song = row.song else { return row.note }
         if model.failed.contains(song.id) { return AppLocalized("Could not add. Try again.") }
+        if model.pendingSync.contains(song.id) { return AppLocalized("Waiting for library sync") }
         if !row.isAvailable { return AppLocalized("Unavailable in your region") }
         if model.index.contains(song) {
             return model.imported.contains(song.id) ? AppLocalized("Added to library") : AppLocalized("Already in library")

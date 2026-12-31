@@ -67,9 +67,45 @@ final class AudioSessionCoordinator {
         Self.sessionQueue.async { sem.signal() }   // FIFO: runs after pending applies
         let hit = sem.wait(timeout: .now() + timeout) == .success
         if !hit {
-            logger.error("[AudioSession] beginAndWait(\(intent)) timed out after \(timeout)s — proceeding")
+            logger.error("[AudioSession] beginAndWait(\(intent)) timed out after \(timeout)s")
         }
         return hit
+    }
+
+    /// Queue completion and timeout race on the main actor. The late path
+    /// must never resume the same continuation a second time.
+    @MainActor
+    private final class ApplyWaiter {
+        var continuation: CheckedContinuation<(applied: Bool, error: Error?), Never>?
+
+        func finish(applied: Bool, error: Error?) {
+            guard let continuation else { return }
+            self.continuation = nil
+            continuation.resume(returning: (applied, error))
+        }
+    }
+
+    /// Suspend the caller while the serial queue applies the profile. Snapshot
+    /// the error on that queue, before another intent can overwrite it.
+    func beginAndAwait(_ intent: Intent, timeout: TimeInterval = 0.4) async -> (applied: Bool, error: Error?) {
+        guard !Task.isCancelled else { return (false, nil) }
+        beginInternal(intent)
+        let generation = applyGeneration
+        let result: (applied: Bool, error: Error?) = await withCheckedContinuation { continuation in
+            let waiter = ApplyWaiter()
+            waiter.continuation = continuation
+            Self.sessionQueue.async {
+                let error = Self.lastApplyError
+                DispatchQueue.main.async { waiter.finish(applied: error == nil, error: error) }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
+                waiter.finish(applied: false, error: nil)
+            }
+        }
+        // An interruption, foreground reassertion or higher-priority intent
+        // may have replaced the profile while the caller was suspended.
+        let current = generation == applyGeneration && sessionActive && active.contains(intent)
+        return (result.applied && current && !Task.isCancelled, result.error)
     }
 
     private func beginInternal(_ intent: Intent) {
@@ -94,16 +130,18 @@ final class AudioSessionCoordinator {
         apply(reason: "end(\(intent))")
     }
 
-    /// Re-assert the correct session on foreground return (the stale-category fix)
-    /// and stop the background keep-alive track (not needed in foreground).
-    func reassertForForeground() {
-        active.remove(.backgroundKeepAlive)
+    /// The manager owns the debounced end of a live keep-alive. Still repair
+    /// stale media, speech and capture profiles during that window.
+    func reassertForForeground(preserveKeepAlive: Bool = false) {
+        if !preserveKeepAlive { active.remove(.backgroundKeepAlive) }
+        if preserveKeepAlive && highest == .backgroundKeepAlive { return }
         apply(reason: "foreground")
     }
 
     // MARK: - Core (the ONLY setCategory/setActive site)
 
     private var sessionActive = false
+    private var applyGeneration = 0
 
     /// Error from the most recent `apply()`, or nil if it
     /// succeeded. Lets a caller that just ran `beginAndWait` tell "the session
@@ -174,6 +212,7 @@ final class AudioSessionCoordinator {
         // intended session state without waiting on the daemon round-trip.
         guard let top = highest else {
             if sessionActive {
+                applyGeneration &+= 1
                 sessionActive = false
                 logger.info("[AudioSession] \(reason) → idle, deactivating (async)")
                 Self.sessionQueue.async {
@@ -188,13 +227,18 @@ final class AudioSessionCoordinator {
         // FULL compare (category + mode + options), not just category — a partial
         // guard let BKA's `.mixWithOthers` profile poison reply TTS before.
         // These are plain property reads (no IPC), so they stay on the actor.
-        let needsReconfig = session.category != cat
+        // A queued switch may still replace the profile visible here. In
+        // that case enqueue the desired profile behind it, even if it matches now.
+        let needsReconfig = Self.pendingLock.withLock { Self.pendingApplies > 0 }
+            || session.category != cat
             || session.mode != mode
             || session.categoryOptions != opts
         let needsActivate = !sessionActive || needsReconfig
         guard needsReconfig || needsActivate else { return }
         if needsActivate { sessionActive = true }
 
+        applyGeneration &+= 1
+        let generation = applyGeneration
         let log = logger
         // Tracks queued-but-unapplied profile switches so `beginAndWait` knows
         // whether there is anything to wait for. Incremented here on the main
@@ -223,7 +267,10 @@ final class AudioSessionCoordinator {
                 Self.lastApplyLock.withLock { Self._lastApplyError = error }
                 // Roll back the optimistic flag so the next begin() retries the
                 // activation instead of assuming the session is already live.
-                Task { @MainActor in self.sessionActive = false }
+                Task { @MainActor in
+                    guard self.applyGeneration == generation else { return }
+                    self.sessionActive = false
+                }
             }
             Self.pendingLock.withLock { Self.pendingApplies -= 1 }
         }

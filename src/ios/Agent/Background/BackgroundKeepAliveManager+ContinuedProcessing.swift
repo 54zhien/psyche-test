@@ -12,31 +12,10 @@ private let logger = AppLogger(category: "BackgroundKeepAlive")
 
 // MARK: - Continued processing (iOS 26+) [T-bka-continued-processing]
 
-/// iOS 26's BGContinuedProcessingTask as the FALLBACK keep-alive.
-///
-/// [T-bka-continued-preferred-switch] Opt-in: the settings switch "Prefer
-/// Continued Background Processing (iOS 26+)" (continuedProcessingPreferred)
-/// is OFF by default.
-///   - Off: the usual scheme - silent audio keeps the app alive, the standing
-///     location session keeps the Live Activity rendering (see
-///     LocationLAMode; without it the Lock Screen freezes ~30s after
-///     backgrounding, iOS 26 and 27 alike). No continued task.
-///   - On: every run started in the foreground gets a continued task, and
-///     while it runs the location keep-alive stands down - the task keeps the
-///     Live Activity refreshing instead, with no location indicator. Silent
-///     audio is untouched (it keeps full background CPU, which the task alone
-///     does not get - about a fifth in the device bench). If the task cannot
-///     be submitted (a run started in the background) or ends early (system
-///     expiry, Stop on its card), location comes back for the rest of the run.
-///   The task shows the system's own task card with a Stop button, hence
-///   opt-in.
-///
-/// Modes under the switch (UserDefaults bka.continuedProcessingMode, DEBUG RPC
-/// debug.bka.setContinuedMode):
-///   - preferred (default): as above;
-///   - fallback: only for runs without the silent-audio keep-alive, and
-///     location is not suppressed (the T-bka-continued-fallback scheme);
-///   - off: never.
+/// iOS 26+ uses continued processing when silent audio is disabled. Preferring
+/// continued processing requests a system card for every run. Only a running
+/// preferred task displaces location. Audio remains available in either mode.
+/// A DEBUG override can force a mode, including disabling requests entirely.
 ///
 /// Requests must be submitted while the app is in the foreground. Progress
 /// represents completed busy sessions and is updated when their state changes.
@@ -46,14 +25,14 @@ extension BackgroundKeepAliveManager {
     static let continuedModeKey = "bka.continuedProcessingMode"
     static let continuedIdPrefix = "com.imzhien.psyche.continued."
 
-    /// The settings switch wins: off (the default) means never. When it is on,
-    /// a DEBUG override (bka.continuedProcessingMode) may pick another mode;
-    /// otherwise preferred. An unknown stored value (an older build's
-    /// replaceLocation / always / alongside) reads as preferred.
     static var continuedMode: ContinuedMode {
         let d = UserDefaults.standard
-        guard (d.object(forKey: continuedPreferredKey) as? Bool) ?? false else { return .off }
-        return ContinuedMode(rawValue: d.string(forKey: continuedModeKey) ?? "") ?? .preferred
+        #if DEBUG
+        if let raw = d.string(forKey: continuedModeKey), let override = ContinuedMode(rawValue: raw) {
+            return override
+        }
+        #endif
+        return d.bool(forKey: continuedPreferredKey) ? .preferred : .fallback
     }
 
     /// [T-bka-loc-pulse] How location keeps the Live Activity refreshing in
@@ -286,7 +265,11 @@ extension BackgroundKeepAliveManager {
     }
 
     func finishContinuedTask(success: Bool, reason: String) {
-        continuedPendingId = nil
+        continuedAwaitingForeground = false
+        if let pending = continuedPendingId {
+            continuedPendingId = nil
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: pending)
+        }
         continuedActiveId = nil
         continuedTrackedSessions = []
         guard #available(iOS 26.0, *), let task = continuedTask as? BGContinuedProcessingTask else { return }

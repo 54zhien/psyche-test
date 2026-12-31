@@ -167,7 +167,8 @@ struct EnhancedBackgroundSettingsView: View {
         switch (location, audio) {
         case (true, true): return AppLocalized("Extended (Location + Audio)", comment: "Keep-alive tier")
         case (true, false): return AppLocalized("Extended (Location)", comment: "Keep-alive tier")
-        default: return AppLocalized("Extended (Audio)", comment: "Keep-alive tier")
+        case (false, true): return AppLocalized("Extended (Audio)", comment: "Keep-alive tier")
+        case (false, false): return AppLocalized("Extended (Continued Task)", comment: "Keep-alive tier")
         }
     }
 

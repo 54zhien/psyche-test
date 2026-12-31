@@ -27,7 +27,7 @@ struct ConversationEdgeFade: View {
                 // Keep the solid accessibility background inside the bar.
                 PsycheColors.bgCanvas
             } else {
-                EdgeBlur(edge: edge)
+                EdgeBlur(edge: edge, overlap: overlap)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(edge == .top ? .bottom : .top, -overlap)
             }
@@ -38,9 +38,10 @@ struct ConversationEdgeFade: View {
 
     private struct EdgeBlur: UIViewRepresentable {
         let edge: Edge
+        let overlap: CGFloat
 
         func makeUIView(context: Context) -> PsycheVariableBlurView {
-            PsycheVariableBlurView(edge: edge)
+            PsycheVariableBlurView(edge: edge, overlap: overlap)
         }
 
         func updateUIView(_ view: PsycheVariableBlurView, context: Context) {}
@@ -280,20 +281,19 @@ final class ConversationScrollAnimator {
 
 /// A continuous blur profile applied by UIKit to the content behind this view.
 final class PsycheVariableBlurView: UIVisualEffectView {
-    // Draw the same clear-to-blurred profile from the content toward
-    // either screen edge. These two tiny images never depend on the scroll
-    // position, keyboard frame or the number of lines in the composer.
+    // The home header and composer fade across a fraction of their height.
     private static let headerMask = makeMask(edge: .top)
     private static let composerMask = makeMask(edge: .bottom)
 
-    private static func makeMask(edge: ConversationEdgeFade.Edge) -> UIImage {
-        let size = CGSize(width: 1, height: 512)
+    private static func makeMask(edge: ConversationEdgeFade.Edge, headerOverlap: CGFloat? = nil) -> UIImage {
+        // A chat header can grow with the safe area and banners. Stretch only
+        // the solid part, so text has fully faded by the bottom of the controls.
+        let size = CGSize(width: 1, height: headerOverlap.map { $0 + 2 } ?? 512)
         let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
+        if headerOverlap == nil { format.scale = 1 }
         format.opaque = false
-        return UIGraphicsImageRenderer(size: size, format: format).image { context in
-            // Smoothstep over the first 65% of the band. A flat tangent at
-            // the clear end avoids a visible seam against high-contrast text.
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            // Smoothstep keeps the clear edge free of a visible seam.
             let samples: [CGFloat] = (0...16).map { CGFloat($0) / 16 }
             let colors = samples.map { t in
                 UIColor(white: 0, alpha: t * t * (3 - 2 * t)).cgColor
@@ -301,22 +301,32 @@ final class PsycheVariableBlurView: UIVisualEffectView {
             guard let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
                                             colors: colors as CFArray, locations: samples) else { return }
             let startY = edge == .top ? size.height : 0
-            let distance = size.height * 0.65
+            let distance = headerOverlap ?? size.height * 0.65
             let endY = startY + (edge == .top ? -distance : distance)
             context.cgContext.drawLinearGradient(gradient, start: CGPoint(x: 0, y: startY),
                                                  end: CGPoint(x: 0, y: endY), options: .drawsAfterEndLocation)
         }
+        guard let headerOverlap else { return image }
+        return image.resizableImage(withCapInsets: UIEdgeInsets(top: 1, left: 0, bottom: headerOverlap, right: 0),
+                                    resizingMode: .stretch)
     }
 
     private let edgeMask: UIImageView
 
-    init(edge: ConversationEdgeFade.Edge) {
-        edgeMask = UIImageView(image: edge == .top ? Self.headerMask : Self.composerMask)
+    init(edge: ConversationEdgeFade.Edge, overlap: CGFloat = 0) {
+        let chatHeader = edge == .top && overlap > 0
+        let image = chatHeader ? Self.makeMask(edge: .top, headerOverlap: overlap)
+                               : (edge == .top ? Self.headerMask : Self.composerMask)
+        edgeMask = UIImageView(image: image)
         super.init(effect: UIBlurEffect(style: .systemUltraThinMaterial))
-        // Keep the material's gray tint off the dark canvas, inside the same fade mask.
+        // Cover the gaps between the glass controls as well as their labels.
         contentView.backgroundColor = UIColor { traits in
+            let canvas = PsycheUIColors.bgCanvas.resolvedColor(with: traits)
+            if chatHeader {
+                return canvas.withAlphaComponent(traits.userInterfaceStyle == .dark ? 0.98 : 0.90)
+            }
             guard traits.userInterfaceStyle == .dark else { return .clear }
-            return PsycheUIColors.bgCanvas.resolvedColor(with: traits).withAlphaComponent(0.94)
+            return canvas.withAlphaComponent(0.94)
         }
         isUserInteractionEnabled = false
         accessibilityElementsHidden = true
