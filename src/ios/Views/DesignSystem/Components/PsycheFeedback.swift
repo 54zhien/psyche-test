@@ -1,11 +1,10 @@
 import SwiftUI
-import UIKit
 
 /// The icon and title carry the meaning even when color is unavailable.
-enum PsycheTone: CaseIterable {
+enum PsycheTone {
     case neutral, info, success, warning, error
 
-    var icon: PsycheIcon {
+    fileprivate var icon: PsycheIcon {
         switch self {
         case .neutral: return .circle
         case .info: return .info
@@ -15,7 +14,7 @@ enum PsycheTone: CaseIterable {
         }
     }
 
-    var ink: Color {
+    fileprivate var ink: Color {
         switch self {
         case .neutral: return PsycheColors.iconSecondary
         case .info: return PsycheColors.iconPrimary
@@ -25,9 +24,9 @@ enum PsycheTone: CaseIterable {
         }
     }
 
-    var fill: Color {
+    fileprivate var fill: Color {
         switch self {
-        case .neutral, .info: return PsycheSettingsPalette.recess
+        case .neutral, .info: return PsycheColors.bgRecess
         case .success: return PsycheColors.statusSuccessBg
         case .warning: return PsycheColors.statusWarningBg
         case .error: return PsycheColors.statusErrorBg
@@ -45,7 +44,7 @@ struct PsycheStatusBadge: View {
         HStack(spacing: PsycheSpacing.xs) {
             PsycheIconView(icon ?? tone.icon, size: PsycheIconMetrics.inline)
                 .foregroundStyle(tone.ink).accessibilityHidden(true)
-            title.font(PsycheTypography.labelMedium)
+            title.font(PsycheTypography.captionBold)
                 .foregroundStyle(PsycheColors.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -105,7 +104,15 @@ struct PsycheNotice: View {
         .padding(.leading, PsycheSpacing.md)
         .padding(.trailing, dismiss == nil ? PsycheSpacing.md : PsycheSpacing.xs)
         .padding(.vertical, message == nil ? PsycheSpacing.xs : PsycheSpacing.md)
-        .background(tone.fill, in: RoundedRectangle(cornerRadius: PsycheComponentMetrics.noticeRadius, style: .continuous))
+        .modifier(PsycheFloatingGlassSurface(
+            shape: RoundedRectangle(
+                cornerRadius: PsycheRadius.concentric(inner: PsycheRadius.control, padding: PsycheSpacing.xs),
+                style: .continuous
+            ),
+            interactive: false,
+            tint: tone == .error ? PsycheColors.glassErrorTint : tone.fill.opacity(0.45),
+            opaqueFallback: tone == .neutral || tone == .info ? PsycheColors.bgElevatedPrimary : tone.fill
+        ))
         .accessibilityElement(children: .contain)
     }
 }
@@ -120,7 +127,10 @@ struct PsycheEmptyState: View {
     var body: some View {
         VStack(spacing: PsycheSpacing.md) {
             PsycheIconView(icon, size: PsycheIconMetrics.emptyState)
-                .foregroundStyle(PsycheColors.iconSecondary).accessibilityHidden(true)
+                .foregroundStyle(PsycheColors.iconSecondary)
+                .padding(PsycheSpacing.lg)
+                .background(PsycheColors.bgRecess, in: Circle())
+                .accessibilityHidden(true)
             title.font(PsycheTypography.titleLarge)
                 .foregroundStyle(PsycheColors.textPrimary).accessibilityAddTraits(.isHeader)
             if let message {
@@ -134,95 +144,5 @@ struct PsycheEmptyState: View {
         .fixedSize(horizontal: false, vertical: true)
         .padding(.vertical, PsycheSpacing.xxl)
         .frame(maxWidth: .infinity)
-    }
-}
-
-enum PsycheLoadPhase {
-    case loading
-    case empty
-    case failure(Text)
-    case ready
-}
-
-/// For initial loading. Refresh an existing list in place to preserve context.
-struct PsycheLoadable<Content: View>: View {
-    let phase: PsycheLoadPhase
-    let empty: PsycheEmptyState
-    var retry: (() -> Void)? = nil
-    @ViewBuilder var content: () -> Content
-
-    @ViewBuilder var body: some View {
-        switch phase {
-        case .loading:
-            VStack(spacing: PsycheSpacing.lg) {
-                ForEach(0..<3, id: \.self) { _ in
-                    HStack(spacing: PsycheSpacing.md) {
-                        PsycheSkeletonView(width: PsycheControlHeight.standard, height: PsycheControlHeight.standard,
-                                           cornerRadius: PsycheControlHeight.standard / 2)
-                        VStack(alignment: .leading, spacing: PsycheSpacing.sm) {
-                            PsycheSkeletonView()
-                            PsycheSkeletonView(height: PsycheSpacing.md).padding(.trailing, PsycheSpacing.xxxl)
-                        }
-                    }
-                }
-            }
-            .accessibilityElement(children: .ignore).accessibilityLabel(Text("Loading"))
-        case .empty:
-            empty
-        case .failure(let reason):
-            PsycheNotice(title: Text("Couldn’t load content"), message: reason,
-                         tone: .error, actionTitle: Text("Retry"), action: retry)
-        case .ready:
-            content()
-        }
-    }
-}
-
-struct PsycheTransientNotice: Identifiable {
-    let id = UUID()
-    let message: String
-    let tone: PsycheTone
-
-    init(_ title: String.LocalizationValue, tone: PsycheTone = .success) {
-        self.init(message: AppLocalized(title), tone: tone)
-    }
-
-    init(message: String, tone: PsycheTone = .success) {
-        self.message = message
-        self.tone = tone
-    }
-}
-
-private struct PsycheTransientNoticeHost: ViewModifier {
-    @Binding var notice: PsycheTransientNotice?
-    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
-    @Environment(\.psycheReduceMotion) private var reduceMotion
-
-    func body(content: Content) -> some View {
-        content.safeAreaInset(edge: .bottom, spacing: 0) {
-            if let current = notice {
-                PsycheNotice(title: Text(verbatim: current.message), tone: current.tone, dismiss: { notice = nil })
-                    .frame(maxWidth: PsycheComponentMetrics.pageWidth)
-                    .padding(.horizontal, PsycheSpacing.lg).padding(.vertical, PsycheSpacing.sm)
-                    .task(id: current.id) {
-                        if voiceOver {
-                            UIAccessibility.post(notification: .announcement, argument: current.message)
-                        }
-                        // A replacement gets its own full duration.
-                        do { try await Task.sleep(nanoseconds: voiceOver ? 7_000_000_000 : 2_800_000_000) }
-                        catch { return }
-                        guard notice?.id == current.id else { return }
-                        withAnimation(PsycheMotion.resolved(PsycheMotion.quick, reduceMotion: reduceMotion)) {
-                            notice = nil
-                        }
-                    }
-            }
-        }
-    }
-}
-
-extension View {
-    func psycheTransientNotice(_ notice: Binding<PsycheTransientNotice?>) -> some View {
-        modifier(PsycheTransientNoticeHost(notice: notice))
     }
 }

@@ -162,17 +162,11 @@ struct MCPFormSheet: View {
             // Full-width primary Save pinned to the bottom, above the keyboard.
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 0) {
-                    Divider()
-                        .overlay(PsycheColors.separator)
-                    Button(action: save) {
-                        Text("Save")
-                            .font(PsycheTypography.labelLarge)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(PsychePrimaryCapsuleButtonStyle())
-                    .disabled(!canSave)
-                    .padding(.horizontal, PsycheSpacing.lg)
-                    .padding(.vertical, PsycheSpacing.md)
+                    PsycheRule()
+                    PsycheActionButton(Text("Save"), action: save)
+                        .disabled(!canSave)
+                        .padding(.horizontal, PsycheSpacing.lg)
+                        .padding(.vertical, PsycheSpacing.md)
                 }
                 .background(PsycheColors.bgCanvas)
             }
@@ -308,54 +302,36 @@ struct MCPFormSheet: View {
                     .psycheSettingsFlatRow()
 
                 HStack(spacing: PsycheSpacing.sm) {
-                    if isAuthorized {
-                        PsycheStatusPill(
-                            localized: AppLocalized("Authorized"),
-                            tone: .success,
-                            dotColor: PsycheColors.connectionReady
-                        )
-                    } else {
-                        PsycheStatusPill(
-                            localized: AppLocalized("Not authorized"),
-                            tone: .neutral
-                        )
-                    }
+                    PsycheStatusBadge(
+                        title: Text(isAuthorized ? AppLocalized("Authorized") : AppLocalized("Not authorized")),
+                        tone: isAuthorized ? .success : .neutral
+                    )
                     Spacer()
                     if isAuthorized {
-                        Button(AppLocalized("Sign Out"), role: .destructive) {
+                        PsycheActionButton(
+                            Text(AppLocalized("Sign Out")),
+                            emphasis: .destructive,
+                            fillsWidth: false
+                        ) {
                             MCPOAuthController.signOut(server: name.trimmingCharacters(in: .whitespaces))
                             isAuthorized = false
                         }
-                        .font(PsycheTypography.bodyMedium)
-                        .foregroundStyle(PsycheColors.statusErrorText)
-                        .buttonStyle(.borderless)
                     }
-                    Button {
+                    PsycheActionButton(
+                        Text(isAuthorized ? AppLocalized("Re-authorize") : AppLocalized("Authorize…")),
+                        icon: isAuthorized ? .refresh : .shieldCheck,
+                        emphasis: .secondary,
+                        fillsWidth: false,
+                        busy: isAuthorizing
+                    ) {
                         Task { await runAuthorize() }
-                    } label: {
-                        Group {
-                            if isAuthorizing {
-                                ProgressView()
-                                    .tint(PsycheColors.interactivePrimaryLabel)
-                            } else {
-                                Text(isAuthorized ? AppLocalized("Re-authorize") : AppLocalized("Authorize…"))
-                                    .font(PsycheTypography.labelMedium)
-                            }
-                        }
-                        .foregroundStyle(PsycheColors.interactivePrimaryLabel)
-                        .padding(.horizontal, PsycheSpacing.md)
-                        .padding(.vertical, PsycheSpacing.xsPlus)
-                        .background(PsycheColors.interactivePrimaryBg, in: Capsule())
                     }
                     .disabled(isAuthorizing || !canSave || oauthClientId.trimmingCharacters(in: .whitespaces).isEmpty)
-                    .opacity(isAuthorizing || !canSave || oauthClientId.trimmingCharacters(in: .whitespaces).isEmpty ? PsycheMotion.disabledOpacity : 1)
-                    .buttonStyle(.borderless)
                 }
                 .psycheSettingsFlatRow()
                 if let oauthError {
-                    Text(oauthError)
-                        .foregroundStyle(PsycheColors.statusErrorText)
-                        .settingsSectionFooter()
+                    PsycheNotice(title: Text(oauthError), tone: .error)
+                        .psycheSettingsFlatRow()
                 }
             }
         } header: {
@@ -400,19 +376,10 @@ struct MCPFormSheet: View {
                         .font(PsycheTypography.labelSmall)
                         .foregroundStyle(PsycheColors.textTertiary)
                 }
-                Button {
+                PsycheActionButton(Text(AppLocalized("Continue")), fillsWidth: false, busy: isAuthorizing) {
                     Task { await continueBrowserAuthorize(outcome) }
-                } label: {
-                    if isAuthorizing {
-                        ProgressView()
-                            .tint(PsycheColors.interactivePrimaryLabel)
-                    } else {
-                        Text(AppLocalized("Continue"))
-                            .font(PsycheTypography.labelLarge)
-                    }
                 }
                 .disabled(isAuthorizing)
-                .buttonStyle(PsychePrimaryCapsuleButtonStyle())
             }
             .padding(.vertical, PsycheSpacing.xs)
         } else {
@@ -420,26 +387,15 @@ struct MCPFormSheet: View {
                 Text(AppLocalized("Psyche will find this service's sign-in page automatically. No Client ID needed."))
                     .font(PsycheTypography.bodySmall)
                     .foregroundStyle(PsycheColors.textSecondary)
-                Button {
+                PsycheActionButton(Text(AppLocalized("Connect…")), fillsWidth: false, busy: isAuthorizing) {
                     Task { await runDiscovery() }
-                } label: {
-                    if isAuthorizing {
-                        ProgressView()
-                            .tint(PsycheColors.interactivePrimaryLabel)
-                    } else {
-                        Text(AppLocalized("Connect…"))
-                            .font(PsycheTypography.labelLarge)
-                    }
                 }
                 .disabled(isAuthorizing || url.trimmingCharacters(in: .whitespaces).isEmpty)
-                .buttonStyle(PsychePrimaryCapsuleButtonStyle())
             }
             .padding(.vertical, PsycheSpacing.xs)
         }
         if let discoveryNote {
-            Text(discoveryNote)
-                .font(PsycheTypography.bodySmall)
-                .foregroundStyle(PsycheColors.textSecondary)
+            PsycheNotice(title: Text(discoveryNote), tone: .info)
         }
     }
 
@@ -584,10 +540,10 @@ struct MCPFormSheet: View {
     private func disabledReferenceWarning(in values: [String]) -> some View {
         let names = MCPEnvReferences.names(in: values).filter { disabledEnvKeys.contains($0) }
         if !names.isEmpty {
-            PsycheLabel(AppLocalized("\(names.map { "$$" + $0 }.joined(separator: ", ")) refers to a disabled environment variable and resolves to an empty value."),
-                        icon: .warningFilled, iconSize: 14)
-                .font(PsycheTypography.bodySmall)
-                .foregroundStyle(PsycheColors.statusWarningText)
+            PsycheNotice(
+                title: Text(AppLocalized("\(names.map { "$$" + $0 }.joined(separator: ", ")) refers to a disabled environment variable and resolves to an empty value.")),
+                tone: .warning
+            )
         }
     }
 
@@ -649,29 +605,19 @@ struct MCPFormSheet: View {
                     }
                     // Explicit per-row delete: empty rows go immediately; rows
                     // with content ask first (swipe-to-delete still works too).
-                    Button {
+                    PsycheIconButton(icon: .minusCircleFilled, label: Text("Delete row"), emphasis: .destructive) {
                         requestDelete(pair.wrappedValue, in: pairs)
-                    } label: {
-                        PsycheIconView(systemName: "minus.circle.fill")
-                            .foregroundStyle(PsycheColors.statusErrorText)
                     }
-                    .buttonStyle(.borderless)   // keep it tap-isolated inside the row
                     .frame(minWidth: PsycheControlHeight.standard, minHeight: PsycheControlHeight.standard, alignment: .trailing)
-                    .accessibilityLabel(Text("Delete row"))
                 }
                 .psycheSettingsFlatRow()
             }
             .onDelete { offsets in
                 pairs.wrappedValue.remove(atOffsets: offsets)
             }
-            Button {
+            PsycheActionButton(Text(AppLocalized("Add")), icon: .plus, emphasis: .secondary, fillsWidth: false) {
                 pairs.wrappedValue.append(KeyValue())
-            } label: {
-                PsycheLabel(AppLocalized("Add"), icon: .plusCircle, iconSize: 18)
-                    .font(PsycheTypography.bodyLarge)
-                    .foregroundStyle(PsycheColors.textAccent)
             }
-            .buttonStyle(PsychePressableButtonStyle())
             .psycheSettingsFlatRow()
         }
         .confirmationDialog(

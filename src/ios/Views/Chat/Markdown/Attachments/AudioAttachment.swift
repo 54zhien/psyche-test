@@ -64,8 +64,8 @@ final class AudioAttachment: NSTextAttachment {
         container.backgroundColor = .clear
 
         let bg = UIView(frame: CGRect(x: 0, y: 0, width: maxW, height: h))
-        bg.backgroundColor = .secondarySystemBackground
-        bg.layer.cornerRadius = 10
+        bg.backgroundColor = PsycheUIColors.bgSecondary
+        bg.layer.cornerRadius = PsycheRadius.control
         bg.clipsToBounds = true
         container.addSubview(bg)
 
@@ -74,28 +74,28 @@ final class AudioAttachment: NSTextAttachment {
 
         // Waveform icon + filename
         let waveIcon = UIImageView(image: PsycheIcon.uiImage(for: "waveform", pointSize: 17))
-        waveIcon.tintColor = .secondaryLabel
+        waveIcon.tintColor = PsycheUIColors.textSecondary
         waveIcon.frame = CGRect(x: 10, y: 8, width: 14, height: 14)
         bg.addSubview(waveIcon)
 
         let nameLabel = UILabel()
         nameLabel.text = filename
-        nameLabel.font = .systemFont(ofSize: 12)
-        nameLabel.textColor = .secondaryLabel
+        nameLabel.font = .preferredFont(forTextStyle: .caption1)
+        nameLabel.textColor = PsycheUIColors.textSecondary
         nameLabel.lineBreakMode = .byTruncatingMiddle
         nameLabel.frame = CGRect(x: 28, y: 8, width: maxW - 62, height: 16)
         bg.addSubview(nameLabel)
 
         // Play button
         let playBtn = UIButton(type: .system)
-        playBtn.setImage(PsycheIcon.uiImage(for: "play.circle.fill", pointSize: 22), for: .normal)
-        playBtn.tintColor = .systemOrange
+        playBtn.setImage(PsycheIcon.uiImage(for: "play.circle.fill", pointSize: PsycheIconMetrics.action), for: .normal)
+        playBtn.tintColor = PsycheUIColors.messageHighlight
         playBtn.frame = CGRect(x: 10, y: 30, width: 30, height: 30)
         bg.addSubview(playBtn)
 
         // Slider
         let slider = UISlider()
-        slider.minimumTrackTintColor = .systemOrange
+        slider.minimumTrackTintColor = PsycheUIColors.messageHighlight
         slider.frame = CGRect(x: 46, y: 34, width: maxW - 100, height: 22)
         slider.value = 0
         bg.addSubview(slider)
@@ -103,8 +103,8 @@ final class AudioAttachment: NSTextAttachment {
         // Duration label
         let durLabel = UILabel()
         durLabel.text = "--:--"
-        durLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        durLabel.textColor = .secondaryLabel
+        durLabel.font = .monospacedDigitSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .caption2).pointSize, weight: .regular)
+        durLabel.textColor = PsycheUIColors.textSecondary
         durLabel.textAlignment = .right
         durLabel.frame = CGRect(x: maxW - 50, y: 36, width: 40, height: 16)
         bg.addSubview(durLabel)
@@ -112,7 +112,7 @@ final class AudioAttachment: NSTextAttachment {
         // Expand button (top-right)
         let expandBtn = UIButton(type: .system)
         expandBtn.setImage(PsycheIcon.uiImage(for: "arrow.up.left.and.arrow.down.right", pointSize: 11), for: .normal)
-        expandBtn.tintColor = .secondaryLabel
+        expandBtn.tintColor = PsycheUIColors.textSecondary
         expandBtn.frame = CGRect(x: maxW - 28, y: 6, width: 22, height: 22)
         bg.addSubview(expandBtn)
 
@@ -192,7 +192,7 @@ private final class InlineAudioController: NSObject {
                     guard let self, let url = self.fileURL else { return }
                     let isActive = activeURL == url
                     let icon = isActive && playing ? "pause.circle.fill" : "play.circle.fill"
-                    self.playButton?.setImage(PsycheIcon.uiImage(for: icon, pointSize: 22), for: .normal)
+                    self.playButton?.setImage(PsycheIcon.uiImage(for: icon, pointSize: PsycheIconMetrics.action), for: .normal)
                 }
                 .store(in: &self.cancellables)
 

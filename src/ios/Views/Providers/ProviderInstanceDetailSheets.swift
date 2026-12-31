@@ -40,9 +40,7 @@ struct AddCustomModelSheet: View {
                         .psycheSectionHeaderText()
                 } footer: {
                     if let duplicateError {
-                        Text(duplicateError)
-                            .foregroundStyle(PsycheColors.statusErrorText)
-                            .settingsSectionFooter()
+                        PsycheNotice(title: Text(verbatim: duplicateError), tone: .error)
                     }
                 }
                 .listSectionSeparator(.hidden)
@@ -285,7 +283,7 @@ struct ModelEntryDetailSheet: View {
                             Text("Type")
                                 .foregroundStyle(PsycheColors.textSecondary)
                             Spacer()
-                            PsycheStatusPill("Custom", tone: .warning)
+                            PsycheStatusBadge(title: Text("Custom"), tone: .warning)
                         }
                         .settingsListCardRow()
                     }
@@ -294,9 +292,7 @@ struct ModelEntryDetailSheet: View {
                         .psycheSectionHeaderText()
                 } footer: {
                     if let duplicateError {
-                        Text(duplicateError)
-                            .foregroundStyle(PsycheColors.statusErrorText)
-                            .settingsSectionFooter()
+                        PsycheNotice(title: Text(verbatim: duplicateError), tone: .error)
                     }
                 }
                 .listSectionSeparator(.hidden)
@@ -344,7 +340,7 @@ struct ModelEntryDetailSheet: View {
                                 .foregroundStyle(PsycheColors.textSecondary)
                             Spacer()
                             if supportsThinking {
-                                PsycheStatusPill(localized: AppLocalized("Supported"), tone: .success, dotColor: PsycheColors.connectionReady)
+                                PsycheStatusBadge(title: Text(AppLocalized("Supported")), tone: .success)
                             } else if entry.baseModel.supportsReasoning == false {
                                 Text(AppLocalized("Not Supported"))
                                     .foregroundStyle(PsycheColors.textSecondary)
@@ -559,15 +555,9 @@ struct ModelEntryDetailSheet: View {
                     .frame(maxWidth: 120)
             }
             if maxTokensExceedsApiLimit, let apiMax = entry.baseModel.maxOutputTokens {
-                HStack(spacing: PsycheSpacing.xsPlus) {
-                    PsycheIconView(systemName: "exclamationmark.triangle.fill")
-                        .accessibilityHidden(true)
-                    Text(String(
-                        localized: "Above the provider's reported limit of \(apiMax) — the API may reject requests."
-                    ))
-                }
-                .font(PsycheTypography.bodySmall)
-                .foregroundStyle(PsycheColors.statusWarningText)
+                PsycheNotice(title: Text(String(
+                    localized: "Above the provider's reported limit of \(apiMax) — the API may reject requests."
+                )), tone: .warning)
             }
         }
     }

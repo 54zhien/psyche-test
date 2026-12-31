@@ -334,7 +334,7 @@ struct BackupHistoryDetailView: View {
         // sitting high against that stack instead of centred on the row.
         HStack(alignment: .center, spacing: 8) {
             PsycheInlineIcon(d.succeeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(d.succeeded ? .green : .orange)
+                .foregroundStyle(d.succeeded ? PsycheColors.statusSuccessText : PsycheColors.statusWarningText)
             VStack(alignment: .leading, spacing: 2) {
                 Text(d.name)
                 // The saved name alone
@@ -349,7 +349,7 @@ struct BackupHistoryDetailView: View {
                         .truncationMode(.middle)
                 }
                 if let detail = d.detail {
-                    Text(detail).font(.caption).foregroundStyle(.orange)
+                    Text(detail).font(PsycheTypography.bodySmall).foregroundStyle(PsycheColors.statusWarningText)
                 }
             }
         }
@@ -376,7 +376,7 @@ struct BackupHistoryDetailView: View {
                             .foregroundStyle(.tertiary)
                         Text(e.message)
                             .font(.caption)
-                            .foregroundStyle(e.isProblem ? .red : .secondary)
+                            .foregroundStyle(e.isProblem ? PsycheColors.statusErrorText : PsycheColors.textSecondary)
                     }
                 }
             }
@@ -489,7 +489,7 @@ struct BackupHistoryRow: View {
                 Text(record.startedAt.formatted(date: .abbreviated, time: .shortened))
                 Text(subtitle)
                     .font(.caption)
-                    .foregroundStyle(record.status == .failed ? .red : .secondary)
+                    .foregroundStyle(record.status == .failed ? PsycheColors.statusErrorText : PsycheColors.textSecondary)
                     .lineLimit(1)
             }
         }
@@ -531,10 +531,10 @@ struct BackupHistoryRow: View {
 
     static func statusColour(_ s: BackupHistory.Status) -> Color {
         switch s {
-        case .running: return .blue
-        case .succeeded: return .green
-        case .completedWithIssues: return .orange
-        case .failed: return .red
+        case .running: return PsycheCategoryTint.blue.color
+        case .succeeded: return PsycheCategoryTint.green.color
+        case .completedWithIssues: return PsycheCategoryTint.orange.color
+        case .failed: return PsycheCategoryTint.red.color
         }
     }
 

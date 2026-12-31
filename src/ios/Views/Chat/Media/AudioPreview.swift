@@ -15,7 +15,6 @@ struct PsycheAudioPreviewView: View {
     @State private var showShareSheet = false
     @State private var showSavePicker = false
     @State private var artworkImage: UIImage? = nil
-    @State private var dominantColor: Color = Color(UIColor.secondarySystemBackground)
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -25,14 +24,14 @@ struct PsycheAudioPreviewView: View {
                 topBar
                 Spacer()
                 artworkSection
-                    .padding(.horizontal, 32)
-                    .padding(.bottom, 24)
+                    .padding(.horizontal, PsycheSpacing.xxxl)
+                    .padding(.bottom, PsycheSpacing.xxl)
                 trackInfoRow
                 progressSection
-                    .padding(.horizontal, 32)
-                    .padding(.bottom, 24)
+                    .padding(.horizontal, PsycheSpacing.xxxl)
+                    .padding(.bottom, PsycheSpacing.xxl)
                 controlRow
-                    .padding(.bottom, 16)
+                    .padding(.bottom, PsycheSpacing.lg)
                 Spacer()
                 bottomBar
             }
@@ -59,25 +58,22 @@ struct PsycheAudioPreviewView: View {
 
     // MARK: - Background
 
-    @ViewBuilder
     private var backgroundLayer: some View {
-        if let img = artworkImage {
-            ZStack {
-                Image(uiImage: img)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .ignoresSafeArea()
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .ignoresSafeArea()
-                dominantColor
-                    .opacity(0.5)
-                    .ignoresSafeArea()
+        PsycheColors.bgCanvas
+            .overlay {
+                if let artworkImage {
+                    // Limit the artwork to a soft wash. Text and controls retain
+                    // the canvas contrast even on white album covers.
+                    Image(uiImage: artworkImage)
+                        .resizable()
+                        .scaledToFill()
+                        .blur(radius: PsycheSpacing.xxxl, opaque: true)
+                        .opacity(0.16)
+                }
             }
-        } else {
-            Color(UIColor.systemBackground)
-                .ignoresSafeArea()
-        }
+            .clipped()
+            .ignoresSafeArea()
+            .accessibilityHidden(true)
     }
 
     // MARK: - Top Bar
@@ -87,10 +83,9 @@ struct PsycheAudioPreviewView: View {
             Button {
                 dismiss()
             } label: {
-                PsycheIconView(systemName: "xmark")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(ChatColors.primaryText)
-                    .frame(width: 44, height: 44)
+                PsycheIconView(.close, size: PsycheIconMetrics.inline)
+                    .foregroundStyle(PsycheColors.textPrimary)
+                    .frame(width: PsycheControlHeight.standard, height: PsycheControlHeight.standard)
                     .contentShape(Circle())
                     .modifier(PsycheFloatingGlassSurface(shape: Circle()))
             }
@@ -101,10 +96,10 @@ struct PsycheAudioPreviewView: View {
             Button {
                 showSavePicker = true
             } label: {
-                PsycheIconView(.download, size: 18)
+                PsycheIconView(.download, size: PsycheIconMetrics.inline)
                     .offset(y: -1)
-                    .foregroundStyle(ChatColors.primaryText)
-                    .frame(width: 44, height: 44)
+                    .foregroundStyle(PsycheColors.textPrimary)
+                    .frame(width: PsycheControlHeight.standard, height: PsycheControlHeight.standard)
                     .contentShape(Circle())
                     .modifier(PsycheFloatingGlassSurface(shape: Circle()))
             }
@@ -113,19 +108,18 @@ struct PsycheAudioPreviewView: View {
             Button {
                 showShareSheet = true
             } label: {
-                PsycheIconView(systemName: "square.and.arrow.up")
+                PsycheIconView(systemName: "square.and.arrow.up", size: PsycheIconMetrics.inline)
                     .offset(y: -1)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(ChatColors.primaryText)
-                    .frame(width: 44, height: 44)
+                    .foregroundStyle(PsycheColors.textPrimary)
+                    .frame(width: PsycheControlHeight.standard, height: PsycheControlHeight.standard)
                     .contentShape(Circle())
                     .modifier(PsycheFloatingGlassSurface(shape: Circle()))
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, PsycheSpacing.md)
         .padding(.top, 13)
-        .padding(.bottom, 4)
+        .padding(.bottom, PsycheSpacing.xs)
     }
 
     // MARK: - Artwork
@@ -136,20 +130,19 @@ struct PsycheAudioPreviewView: View {
             Image(uiImage: img)
                 .resizable()
                 .aspectRatio(contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 20))
-                .shadow(color: .black.opacity(0.4), radius: 24, x: 0, y: 10)
+                .clipShape(RoundedRectangle(cornerRadius: PsycheRadius.card, style: .continuous))
+                .shadow(color: PsycheColors.borderHeavy, radius: PsycheSpacing.xl, y: PsycheSpacing.smPlus)
                 .frame(maxWidth: .infinity)
                 .aspectRatio(1, contentMode: .fit)
         } else {
             ZStack {
-                RoundedRectangle(cornerRadius: 20)
-                    .fill(Color(UIColor.secondarySystemBackground))
-                PsycheIconView(systemName: "waveform", size: 64)
-                    .foregroundStyle(Color.accentColor.opacity(0.8))
+                RoundedRectangle(cornerRadius: PsycheRadius.card, style: .continuous)
+                    .fill(PsycheColors.bgRecess)
+                PsycheIconView(systemName: "waveform", size: PsycheSpacing.s64)
+                    .foregroundStyle(PsycheColors.messageHighlight)
             }
             .frame(maxWidth: .infinity)
             .aspectRatio(1, contentMode: .fit)
-            .shadow(color: .black.opacity(0.1), radius: 12, x: 0, y: 4)
         }
     }
 
@@ -157,41 +150,41 @@ struct PsycheAudioPreviewView: View {
 
     private var trackInfoRow: some View {
         HStack {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: PsycheSpacing.xs) {
                 Text(displayTitle)
-                    .font(.title2.bold())
+                    .font(PsycheTypography.headlineSmall)
                     .lineLimit(1)
-                    .foregroundColor(artworkImage != nil ? .white : Color(UIColor.label))
+                    .foregroundStyle(PsycheColors.textPrimary)
                 Text(displaySubtitle)
-                    .font(.subheadline)
+                    .font(PsycheTypography.bodyMedium)
                     .lineLimit(1)
-                    .foregroundColor(artworkImage != nil ? .white.opacity(0.7) : Color(UIColor.secondaryLabel))
+                    .foregroundStyle(PsycheColors.textSecondary)
             }
             Spacer()
         }
-        .padding(.horizontal, 32)
-        .padding(.bottom, 20)
+        .padding(.horizontal, PsycheSpacing.xxxl)
+        .padding(.bottom, PsycheSpacing.xl)
     }
 
     // MARK: - Progress
 
     private var progressSection: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: PsycheSpacing.sm) {
             // Custom progress bar
             GeometryReader { geo in
                 let progress = player.duration > 0 ? player.currentTime / player.duration : 0
                 ZStack(alignment: .leading) {
                     // Background track
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(artworkImage != nil ? Color.white.opacity(0.3) : Color(UIColor.tertiarySystemFill))
+                    Capsule()
+                        .fill(PsycheColors.bgProgressTrack)
                         .frame(height: 5)
                     // Played portion
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(artworkImage != nil ? Color.white : Color.accentColor)
+                    Capsule()
+                        .fill(PsycheColors.messageHighlight)
                         .frame(width: max(0, geo.size.width * CGFloat(progress)), height: 5)
                     // Drag handle
                     Circle()
-                        .fill(artworkImage != nil ? Color.white : Color.accentColor)
+                        .fill(PsycheColors.messageHighlight)
                         .frame(width: 14, height: 14)
                         .offset(x: max(0, geo.size.width * CGFloat(progress) - 7))
                 }
@@ -213,35 +206,38 @@ struct PsycheAudioPreviewView: View {
                 Spacer()
                 Text(formatTime(player.duration))
             }
-            .font(.caption2.monospacedDigit())
-            .foregroundColor(artworkImage != nil ? .white.opacity(0.7) : Color(UIColor.secondaryLabel))
+            .font(PsycheTypography.micro.monospacedDigit())
+            .foregroundStyle(PsycheColors.textSecondary)
         }
     }
 
     // MARK: - Controls
 
     private var controlRow: some View {
-        HStack(spacing: 40) {
+        HStack(spacing: PsycheSpacing.xxl) {
             Button { player.skip(by: -10) } label: {
-                PsycheIconView(systemName: "gobackward.10", size: 28)
-                    .foregroundColor(artworkImage != nil ? .white : Color(UIColor.label))
+                PsycheIconView(systemName: "gobackward.10", size: PsycheIconMetrics.listIconColumn)
+                    .frame(width: PsycheControlHeight.standard, height: PsycheControlHeight.standard)
+                    .foregroundStyle(PsycheColors.textPrimary)
             }
             .buttonStyle(.plain)
 
             Button { player.togglePlayPause() } label: {
-                PsycheIconView(player.isPlaying ? .pause : .play, size: 44)
-                    .foregroundColor(artworkImage != nil ? .white : Color(UIColor.label))
+                PsycheIconView(player.isPlaying ? .pause : .play, size: PsycheIconMetrics.emptyState)
+                    .frame(width: PsycheSpacing.s64, height: PsycheSpacing.s64)
+                    .floatingGlassControl(in: Circle(), style: .selected)
             }
             .buttonStyle(.plain)
 
             Button { player.skip(by: 10) } label: {
-                PsycheIconView(systemName: "goforward.10", size: 28)
-                    .foregroundColor(artworkImage != nil ? .white : Color(UIColor.label))
+                PsycheIconView(systemName: "goforward.10", size: PsycheIconMetrics.listIconColumn)
+                    .frame(width: PsycheControlHeight.standard, height: PsycheControlHeight.standard)
+                    .foregroundStyle(PsycheColors.textPrimary)
             }
             .buttonStyle(.plain)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
+        .padding(.vertical, PsycheSpacing.sm)
     }
 
     // MARK: - Bottom Bar
@@ -262,22 +258,22 @@ struct PsycheAudioPreviewView: View {
                 ZStack(alignment: .topTrailing) {
                     Circle()
                         .fill(.clear)
-                        .frame(width: 44, height: 44)
+                        .frame(width: PsycheControlHeight.standard, height: PsycheControlHeight.standard)
                         .modifier(PsycheFloatingGlassSurface(shape: Circle()))
-                    PsycheIconView(.speedometer, size: 22)
-                        .foregroundColor(artworkImage != nil ? .white : Color(UIColor.label))
-                        .frame(width: 44, height: 44)
+                    PsycheIconView(.speedometer, size: PsycheIconMetrics.action)
+                        .foregroundStyle(PsycheColors.textPrimary)
+                        .frame(width: PsycheControlHeight.standard, height: PsycheControlHeight.standard)
                 }
                 .overlay(alignment: .topTrailing) {
                     Text(rateLabel(player.rate))
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(.primary)
-                        .padding(.horizontal, 3)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(Color.primary.opacity(0.14)))
+                        .font(PsycheTypography.micro.bold().monospacedDigit())
+                        .foregroundStyle(PsycheColors.glassButtonLabel)
+                        .padding(.horizontal, PsycheSpacing.glassRim)
+                        .padding(.vertical, PsycheSpacing.px)
+                        .background(PsycheColors.glassButtonGold, in: Capsule())
                         .offset(x: 4, y: -2)
                 }
-                .frame(width: 56, height: 56)
+                .frame(width: PsycheSpacing.s56, height: PsycheSpacing.s56)
                 .contentShape(Circle())
             }
 
@@ -289,10 +285,10 @@ struct PsycheAudioPreviewView: View {
                 ZStack {
                     Circle()
                         .fill(.clear)
-                        .frame(width: 44, height: 44)
+                        .frame(width: PsycheControlHeight.standard, height: PsycheControlHeight.standard)
                         .modifier(PsycheFloatingGlassSurface(shape: Circle()))
-                    PsycheIconView(.pictureInPicture, size: 18)
-                        .foregroundColor(artworkImage != nil ? .white : Color(UIColor.label))
+                    PsycheIconView(.pictureInPicture, size: PsycheIconMetrics.inline)
+                        .foregroundStyle(PsycheColors.textPrimary)
                 }
             }
             .buttonStyle(.plain)
@@ -350,7 +346,6 @@ struct PsycheAudioPreviewView: View {
             await MainActor.run {
                 if let img = artwork {
                     artworkImage = img
-                    dominantColor = img.dominantSwiftUIColor()
                 }
             }
         }
@@ -370,41 +365,6 @@ struct PsycheAudioPreviewView: View {
     private func rateDisplayLabel(_ r: Float) -> String {
         if r == Float(Int(r)) { return "Speed \(Int(r))x" }
         return String(format: "Speed %.2gx", r)
-    }
-}
-
-// MARK: - UIImage dominant color helper
-
-private extension UIImage {
-    /// Returns an approximate dominant color by sampling the image at low resolution.
-    func dominantSwiftUIColor() -> Color {
-        guard let resized = resized(to: CGSize(width: 50, height: 50)),
-              let cgImage = resized.cgImage else { return Color(UIColor.secondarySystemBackground) }
-        let width = cgImage.width
-        let height = cgImage.height
-        guard let data = cgImage.dataProvider?.data,
-              let ptr = CFDataGetBytePtr(data) else { return Color(UIColor.secondarySystemBackground) }
-        let bytesPerPixel = cgImage.bitsPerPixel / 8
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
-        let total = width * height
-        for y in 0..<height {
-            for x in 0..<width {
-                let offset = (y * cgImage.bytesPerRow) + (x * bytesPerPixel)
-                r += CGFloat(ptr[offset]) / 255.0
-                g += CGFloat(ptr[offset + 1]) / 255.0
-                b += CGFloat(ptr[offset + 2]) / 255.0
-            }
-        }
-        let count = CGFloat(total)
-        return Color(red: r / count, green: g / count, blue: b / count)
-    }
-
-    func resized(to size: CGSize) -> UIImage? {
-        UIGraphicsBeginImageContextWithOptions(size, false, 1.0)
-        draw(in: CGRect(origin: .zero, size: size))
-        let result = UIGraphicsGetImageFromCurrentImageContext()
-        UIGraphicsEndImageContext()
-        return result
     }
 }
 

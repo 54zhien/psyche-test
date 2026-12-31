@@ -42,7 +42,7 @@ function thinkingLibrary() {
     ${example('三档 · Psyche Reason','sampleEffort','低档缓慢呼吸。试试从「中」滑到「高」，观察字母变色和石块的亮度。')}
     ${example('五档 · Psyche Pro','samplePro','点按相邻档位，观察石纹逐步展开。松手后，石块会吸附到选中的位置。')}
     ${example('六档 · 完整范围','sampleSix','最高档持续发光。拖回低档时，细小的分支先合拢，主裂纹最后收起。')}
-    </div><p class="source-note">网页演示使用 Psyche 原版大理石纹理和裂纹路径。iOS 的触感与渲染效果请在原生展示中心体验。</p>`
+    </div><p class="source-note">网页演示使用 Psyche 原版大理石纹理和裂纹路径。iOS 的触感与渲染效果请在 iPhone 的对话输入栏体验。</p>`
 }
 function basicLibrary() {
   return `<p class="intro">相同的操作沿用同一套形状、文案和反馈。画面中的控件都可以点按。</p>

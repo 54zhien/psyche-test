@@ -3,6 +3,7 @@ import Foundation
 enum PsycheSpacing {
     static let px: CGFloat = 1
     static let xxs: CGFloat = 2
+    static let glassRim: CGFloat = 3
     static let xs: CGFloat = 4
     static let xsPlus: CGFloat = 6
     static let sm: CGFloat = 8
@@ -27,12 +28,17 @@ enum PsycheRadius {
     static let surface: CGFloat = 16
     static let card: CGFloat = 24
     static let pill: CGFloat = 999
+
+    static func concentric(inner: CGFloat, padding: CGFloat) -> CGFloat {
+        inner + padding
+    }
 }
 
 enum PsycheControlHeight {
     static let sm: CGFloat = 32
     static let compact: CGFloat = 36
     static let standard: CGFloat = 44
+    static let floatingSearch: CGFloat = 56
     static let settingsRow: CGFloat = 56
     static let settingsToggle: CGFloat = 63
     static let settingsNavMultiLine: CGFloat = 72

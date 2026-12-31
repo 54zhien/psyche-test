@@ -35,7 +35,11 @@ enum PsycheUIColors {
     static let bgGrouped = dynamic(light: 0xF2F2F7, dark: 0x16171B)
     static let bgGroupedSurface = dynamic(light: 0xFFFFFF, dark: 0x2C2C2E)
     static let bgListIcon = dynamic(light: 0xF9F9F9, dark: 0x181818)
-    static let bgUserBubble = dynamic(light: 0x000000, lightAlpha: 0.05, dark: 0xFFFFFF, darkAlpha: 0.13)
+    static let bgUserBubble = dynamic(light: 0x000000, dark: 0x3A3A3C)
+    static let bgRecess = dynamic(light: 0x242424, lightAlpha: 0.055, dark: 0xFFFFFF, darkAlpha: 0.075)
+    static let settingsCardFill = dynamic(light: 0xFFFFFF, dark: 0x1F1F1F)
+    static let mediaBadgeScrim = rgb(0x000000, alpha: 0.50)
+    static let scrollIndicator = UIColor.label.withAlphaComponent(0.48)
     static let bgCodeBlock = dynamic(light: 0xF8F8F8, dark: 0x212121)
     static let bgInlineCode = dynamic(light: 0xF2F2F7, dark: 0x3A3A3C)
     static let bgScrim = dynamic(light: 0xE3E3E3, lightAlpha: 0.50, dark: 0x0D0D0D, darkAlpha: 0.50)
@@ -43,6 +47,8 @@ enum PsycheUIColors {
 
     // MARK: - Borders and separators
 
+    static let hairline = dynamic(light: 0x000000, lightAlpha: 0.10, dark: 0xFFFFFF, darkAlpha: 0.14)
+    static let settingsDivider = dynamic(light: 0x000000, lightAlpha: 0.14, dark: 0xFFFFFF, darkAlpha: 0.18)
     static let borderLight = dynamic(light: 0x0D0D0D, lightAlpha: 0.05, dark: 0xFFFFFF, darkAlpha: 0.05)
     static let borderDefault = dynamic(light: 0x0D0D0D, lightAlpha: 0.10, dark: 0xFFFFFF, darkAlpha: 0.15)
     static let borderHeavy = dynamic(light: 0x0D0D0D, lightAlpha: 0.15, dark: 0xFFFFFF, darkAlpha: 0.20)
@@ -71,6 +77,7 @@ enum PsycheUIColors {
     static let messageHighlight = dynamic(light: 0x895B00, dark: 0xFDD017)
     static let glassButtonLabel = rgb(0x1B1B18, alpha: 1)
     static let glassAction = iconPrimary
+    static let roomAccent = dynamic(light: 0x6746D9, dark: 0xB6A5FF)
     static let interactivePrimaryBg = dynamic(light: 0x0D0D0D, dark: 0xFFFFFF)
     static let interactivePrimaryLabel = dynamic(light: 0xFFFFFF, dark: 0x0D0D0D)
     static let interactiveSecondaryBg = dynamic(light: 0xF3F3F3, dark: 0x303030)
@@ -100,7 +107,15 @@ enum PsycheUIColors {
     static let loadingBg = dynamic(light: 0xEFEFF0, dark: 0x303030)
     static let loadingFg = dynamic(light: 0xFFFFFF, dark: 0x424242)
 
+    // MARK: - Code and diffs
+
     static let syntaxDefault = PsycheSyntaxColors.defaultText
+    static let diffAddedBg = dynamic(light: 0xE5F8EB, dark: 0x123822)
+    static let diffAddedText = dynamic(light: 0x146534, dark: 0x9DE9B5)
+    static let diffRemovedBg = dynamic(light: 0xFFE9E9, dark: 0x461E25)
+    static let diffRemovedText = dynamic(light: 0xA51E30, dark: 0xFFADB5)
+    static let diffHunkBg = dynamic(light: 0xEAF1FC, dark: 0x202F46)
+    static let diffHunkText = dynamic(light: 0x304E7C, dark: 0xB8D4FF)
 }
 
 enum PsycheColors {
@@ -116,12 +131,17 @@ enum PsycheColors {
     static let bgGroupedSurface = Color(uiColor: PsycheUIColors.bgGroupedSurface)
     static let bgListIcon = Color(uiColor: PsycheUIColors.bgListIcon)
     static let bgUserBubble = Color(uiColor: PsycheUIColors.bgUserBubble)
+    static let bgRecess = Color(uiColor: PsycheUIColors.bgRecess)
+    static let settingsCardFill = Color(uiColor: PsycheUIColors.settingsCardFill)
     static let bgCodeBlock = Color(uiColor: PsycheUIColors.bgCodeBlock)
+    static let bgInlineCode = Color(uiColor: PsycheUIColors.bgInlineCode)
     static let bgScrim = Color(uiColor: PsycheUIColors.bgScrim)
     static let bgProgressTrack = Color(uiColor: PsycheUIColors.bgProgressTrack)
 
     // MARK: - Borders and separators
 
+    static let hairline = Color(uiColor: PsycheUIColors.hairline)
+    static let settingsDivider = Color(uiColor: PsycheUIColors.settingsDivider)
     static let borderLight = Color(uiColor: PsycheUIColors.borderLight)
     static let borderDefault = Color(uiColor: PsycheUIColors.borderDefault)
     static let borderHeavy = Color(uiColor: PsycheUIColors.borderHeavy)
@@ -148,6 +168,7 @@ enum PsycheColors {
     static let messageHighlight = Color(uiColor: PsycheUIColors.messageHighlight)
     static let glassButtonLabel = Color(uiColor: PsycheUIColors.glassButtonLabel)
     static let glassAction = Color(uiColor: PsycheUIColors.glassAction)
+    static let roomAccent = Color(uiColor: PsycheUIColors.roomAccent)
     static let interactivePrimaryBg = Color(uiColor: PsycheUIColors.interactivePrimaryBg)
     static let interactivePrimaryLabel = Color(uiColor: PsycheUIColors.interactivePrimaryLabel)
     static let interactiveSecondaryBg = Color(uiColor: PsycheUIColors.interactiveSecondaryBg)
@@ -167,11 +188,22 @@ enum PsycheColors {
     static let statusWarningText = Color(uiColor: PsycheUIColors.statusWarningText)
     static let connectionReady = Color(uiColor: PsycheUIColors.connectionReady)
     static let streamingHighlight = Color(uiColor: PsycheUIColors.streamingHighlight)
+    static let thinkingNeutral = Color(uiColor: PsycheUIColors.thinkingNeutral)
 
     // MARK: - Loading
 
     static let loadingBg = Color(uiColor: PsycheUIColors.loadingBg)
     static let loadingFg = Color(uiColor: PsycheUIColors.loadingFg)
+
+    // MARK: - Code and diffs
+
+    static let syntaxDefault = Color(uiColor: PsycheUIColors.syntaxDefault)
+    static let diffAddedBg = Color(uiColor: PsycheUIColors.diffAddedBg)
+    static let diffAddedText = Color(uiColor: PsycheUIColors.diffAddedText)
+    static let diffRemovedBg = Color(uiColor: PsycheUIColors.diffRemovedBg)
+    static let diffRemovedText = Color(uiColor: PsycheUIColors.diffRemovedText)
+    static let diffHunkBg = Color(uiColor: PsycheUIColors.diffHunkBg)
+    static let diffHunkText = Color(uiColor: PsycheUIColors.diffHunkText)
 }
 
 enum PsycheSyntaxColors {

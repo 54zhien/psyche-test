@@ -6,8 +6,8 @@
 //   A. Status-bar scroll-to-top — ab61013a0 turned it OFF on the message list,
 //      65acd11e3 turned it back ON (T-chat-statusbar-scrolltotop-mistap). The
 //      settled contract: the message list stays eligible, every code-block
-//      scroll view opts out, and the "..." mis-tap is handled by padding the
-//      button's hit area (HitPaddedButton), not by disabling the gesture.
+//      scroll view opts out, and the "..." menu keeps a 44pt touch target
+//      while the scroll-to-top gesture stays enabled.
 //   B. FloatingToolBar index math — 271633fb9 (T-toolbar-published-read-uaf)
 //      moved it onto a plain `BlockFacts` snapshot and made `displayedBlock`
 //      bounds-checked, because `displayedIdx` is -1 for an empty list.
@@ -62,7 +62,7 @@ func slice(_ src: String, from start: String, maxLen: Int = 3000) -> String {
 }
 /// Strip `//` comments so a pin cannot be satisfied (or tripped) by prose.
 func code(_ s: String) -> String {
-    s.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
+    s.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
         if let r = line.range(of: "//") { return String(line[..<r.lowerBound]) }
         return String(line)
     }.joined(separator: "\n")
@@ -99,22 +99,12 @@ check("the message list does NOT opt out of scrollsToTop",
 let codeBlockMake = slice(markdown, from: "final class CodeBlockAttachment", maxLen: 12000)
 check("the code-block scroll view opts out (keeps the list the sole candidate)",
       codeBlockMake.contains("scrollView.scrollsToTop = false"))
-check("the \"...\" button is a HitPaddedButton",
-      chatView.contains("let button = HitPaddedButton(type: .system)"))
-
-// Model of HitPaddedButton.point(inside:) — grows the hit box, never shrinks it.
-func hitRect(w: Double, h: Double, min m: Double = 44) -> (x: Double, y: Double, w: Double, h: Double) {
-    let dx = Swift.min(0, (w - m) / 2), dy = Swift.min(0, (h - m) / 2)
-    return (dx, dy, w - 2 * dx, h - 2 * dy)
-}
-let small = hitRect(w: 14, h: 4)
-check("a 14x4 glyph gets a 44x44 target", small.w == 44 && small.h == 44)
-let big = hitRect(w: 60, h: 50)
-check("a target already over 44pt is not shrunk", big.w == 60 && big.h == 50 && big.x == 0 && big.y == 0)
-let padded = slice(chatView, from: "final class HitPaddedButton", maxLen: 600)
-check("shipped padding uses min(0, …) so it only ever grows",
-      padded.contains("min(0, (bounds.width - Self.minimumTouchSize) / 2)")
-      && padded.contains("min(0, (bounds.height - Self.minimumTouchSize) / 2)"))
+let menu = slice(chatView, from: "trailingMenuButton(speed: speed)", maxLen: 300)
+check("the menu has a 44pt target independent of the ellipsis image",
+      menu.contains(".frame(width: 44, height: 44)") && menu.contains(".accessibilityIdentifier(\"chat.menu\")"))
+check("the menu keeps the interactive glass surface and UIKit menu action",
+      menu.contains("PsycheFloatingGlassSurface(shape: Circle(), interactive: true)")
+      && chatView.contains("button.showsMenuAsPrimaryAction = true"))
 
 // MARK: - C. transcript sheet dismissal
 

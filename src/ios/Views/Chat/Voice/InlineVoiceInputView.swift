@@ -859,7 +859,7 @@ struct InlineVoiceInputView: View {
             }
             .padding(.horizontal, PsycheSpacing.smPlus)
             .frame(minHeight: PsycheControlHeight.compact)
-            .background(Capsule(style: .continuous).fill(PsycheColors.bgUserBubble))
+            .background(Capsule(style: .continuous).fill(PsycheColors.bgRecess))
             .contentShape(Capsule())
         }
         .buttonStyle(PsychePressableButtonStyle())

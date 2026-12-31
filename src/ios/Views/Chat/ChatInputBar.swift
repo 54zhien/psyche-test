@@ -23,27 +23,22 @@ struct SwipeToSendHint: View {
             let capsuleStart = max(0, armFraction - 0.4)
             let capsuleSpan = max(0.0001, armFraction - capsuleStart)
             let capsuleAlpha = max(0, min(1, (progress - capsuleStart) / capsuleSpan))
-            // `ChatColors.sendButton == UIColor.label` (auto-inverts:
-            // black in light, white in dark). For this floating hint we
-            // need a clearly-contrasting *glyph on top of the circle* and
-            // *text on top of the capsule* — both must use the inverse
-            // (`UIColor.systemBackground`), otherwise dark mode renders
-            // white-on-white and the indicator vanishes (bug 2026-05-18).
-            let chipBg = ChatColors.sendButton
-            let chipFg = Color(UIColor.systemBackground)
-            HStack(spacing: 8) {
+            // Both the glyph and the hint must contrast with the adaptive fill.
+            let chipBg = PsycheColors.interactivePrimaryBg
+            let chipFg = PsycheColors.interactivePrimaryLabel
+            HStack(spacing: PsycheSpacing.sm) {
                 PsycheIconView(.composerSend, size: PsycheIconMetrics.prominent)
                     .foregroundStyle(chipFg)
                     .frame(width: 34, height: 34)
                     .background(chipBg, in: Circle())
-                    .shadow(color: Color.black.opacity(0.18), radius: 6, y: 2)
+                    .shadow(color: Color(uiColor: PsycheUIColors.mediaBadgeScrim).opacity(0.36), radius: 6, y: 2)
                 Text(AppLocalized("Release to send"))
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(PsycheTypography.sectionHeader.weight(.semibold))
                     .foregroundStyle(chipFg)
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, PsycheSpacing.mdPlus)
                     .frame(height: 34)
                     .background(Capsule().fill(chipBg))
-                    .shadow(color: Color.black.opacity(0.15), radius: 5, y: 2)
+                    .shadow(color: Color(uiColor: PsycheUIColors.mediaBadgeScrim).opacity(0.30), radius: 5, y: 2)
                     .opacity(Double(capsuleAlpha))
             }
             .opacity(Double(min(1, progress * 1.4)))
@@ -262,10 +257,10 @@ private struct ComposerAttachmentRemoveButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: "xmark")
-                .font(.system(size: 9, weight: .heavy, design: .rounded))
+                .font(PsycheTypography.micro.weight(.heavy))
                 .foregroundStyle(.white)
                 .frame(width: 20, height: 20)
-                .background(.black.opacity(0.42), in: Circle())
+                .background(Color(uiColor: PsycheUIColors.mediaBadgeScrim), in: Circle())
                 .padding([.top, .trailing], PsycheSpacing.xsPlus)
                 .frame(width: 40, height: 40, alignment: .topTrailing)
                 .contentShape(Rectangle())
@@ -277,7 +272,7 @@ private struct ComposerAttachmentRemoveButton: View {
 
 private struct VideoLoadingChip: View {
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: PsycheSpacing.xs) {
             ProgressView()
                 .controlSize(.small)
 
@@ -366,7 +361,7 @@ struct AttachmentChip: View {
     /// Tappable × removes just this one; successfully-loaded siblings are kept.
     private var failedChip: some View {
         ZStack(alignment: .topTrailing) {
-            VStack(spacing: 4) {
+            VStack(spacing: PsycheSpacing.xs) {
                 PsycheIconView(systemName: "exclamationmark.triangle.fill", size: PsycheIconMetrics.inline)
                     .foregroundStyle(PsycheColors.statusWarningText)
                 Text("Failed")
@@ -392,10 +387,10 @@ struct AttachmentChip: View {
                 .modifier(ComposerAttachmentTileSurface())
                 .overlay(alignment: .bottomLeading) {
                     if isVideo {
-                        PsycheIconView(.play, size: 12)
+                        PsycheIconView(.play, size: PsycheIconMetrics.badge)
                             .foregroundStyle(.white)
                             .padding(PsycheSpacing.xs)
-                            .background(.black.opacity(0.42), in: Circle())
+                            .background(Color(uiColor: PsycheUIColors.mediaBadgeScrim), in: Circle())
                             .padding(PsycheSpacing.xsPlus)
                     }
                 }
@@ -466,7 +461,7 @@ struct PastedTextChipRow: View {
         HStack(spacing: ComposerTile.inset) {
             ForEach(pastedTexts) { entry in
                 ZStack(alignment: .topTrailing) {
-                    VStack(spacing: 2) {
+                    VStack(spacing: PsycheSpacing.xxs) {
                         PsycheIconView(systemName: "doc.text", size: PsycheIconMetrics.file)
                             .foregroundStyle(PsycheColors.iconSecondary)
                             .frame(maxHeight: .infinity, alignment: .bottom)
@@ -481,8 +476,8 @@ struct PastedTextChipRow: View {
                             .minimumScaleFactor(0.7)
                             .frame(maxHeight: .infinity, alignment: .top)
                     }
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 6)
+                    .padding(.horizontal, PsycheSpacing.xs)
+                    .padding(.vertical, PsycheSpacing.xsPlus)
                     .modifier(ComposerAttachmentTileSurface())
                     .contentShape(ComposerTile.shape)
                     .onTapGesture { previewEntry = entry }
@@ -760,27 +755,27 @@ struct UserAttachmentList: View {
         Button {
             if let url = URL(string: meta.psycheURL) { openURL(url) }
         } label: {
-            VStack(spacing: 2) {
+            VStack(spacing: PsycheSpacing.xxs) {
                 PsycheIconView(systemName: "doc.text", size: PsycheIconMetrics.file)
-                    .foregroundStyle(ChatColors.secondaryText)
+                    .foregroundStyle(PsycheColors.textSecondary)
                     .frame(maxHeight: .infinity, alignment: .bottom)
 
                 Text("#\(meta.pastedId ?? 0)")
-                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(ChatColors.primaryText)
+                    .font(PsycheTypography.micro.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(PsycheColors.textPrimary)
                 Text(String(format: AppLocalized("%d chars"), meta.pastedCharCount ?? meta.size))
-                    .font(.system(size: 8))
-                    .foregroundStyle(ChatColors.secondaryText)
+                    .font(PsycheTypography.micro)
+                    .foregroundStyle(PsycheColors.textSecondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                     .frame(maxHeight: .infinity, alignment: .top)
             }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 6)
+            .padding(.horizontal, PsycheSpacing.xs)
+            .padding(.vertical, PsycheSpacing.xsPlus)
             .frame(width: tileSize, height: tileSize)
-            .background(ChatColors.secondaryBg)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.gray.opacity(0.4), lineWidth: 0.5))
+            .background(PsycheColors.bgSecondary)
+            .clipShape(RoundedRectangle(cornerRadius: PsycheRadius.md, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: PsycheRadius.md, style: .continuous).stroke(PsycheColors.hairline, lineWidth: 0.5))
         }
         .buttonStyle(.plain)
     }
@@ -789,24 +784,24 @@ struct UserAttachmentList: View {
         Button {
             if let url = URL(string: meta.psycheURL) { openURL(url) }
         } label: {
-            VStack(spacing: 2) {
+            VStack(spacing: PsycheSpacing.xxs) {
                 PsycheFileTypeIconView(fileName: meta.fileName)
                     .frame(maxHeight: .infinity, alignment: .bottom)
                     .accessibilityHidden(true)
 
                 SearchHighlightText(meta.fileName, key: searchKey)
-                    .font(.system(size: 9))
-                    .foregroundStyle(ChatColors.primaryText)
+                    .font(PsycheTypography.micro)
+                    .foregroundStyle(PsycheColors.textPrimary)
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
                     .truncationMode(.middle)
                     .frame(maxHeight: .infinity, alignment: .top)
             }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 6)
+            .padding(.horizontal, PsycheSpacing.xs)
+            .padding(.vertical, PsycheSpacing.xsPlus)
             .frame(width: tileSize, height: tileSize)
-            .background(ChatColors.secondaryBg)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .background(PsycheColors.bgSecondary)
+            .clipShape(RoundedRectangle(cornerRadius: PsycheRadius.md, style: .continuous))
         }
         .buttonStyle(.plain)
         // WebApp entry point — only for .html / .htm. Long-press → context
@@ -885,17 +880,16 @@ struct QueuedAttachmentPreview: View {
     }
 
     private func placeholderTile(icon: PsycheFileTypeIcon, fileName: String) -> some View {
-        VStack(spacing: 4) {
+        VStack(spacing: PsycheSpacing.xs) {
             PsycheFileTypeIconView(icon)
                 .accessibilityHidden(true)
             Text(fileName)
-                .font(.system(size: 8))
-                .foregroundStyle(.tertiary)
+                .font(PsycheTypography.micro)
+                .foregroundStyle(PsycheColors.textTertiary)
                 .lineLimit(1)
         }
         .frame(width: tileSize, height: tileSize)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(.systemGray5)))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .background(PsycheColors.bgSecondary, in: RoundedRectangle(cornerRadius: PsycheRadius.md, style: .continuous))
         .opacity(0.7)
     }
 }

@@ -191,7 +191,7 @@ struct RcloneAddServerView: View {
                         }
                         Spacer()
                         if backend?.type == b.type {
-                            PsycheIconView(systemName: "checkmark").foregroundStyle(.blue)
+                            PsycheIconView(systemName: "checkmark").foregroundStyle(PsycheColors.iconAccent)
                         }
                     }
                 }
@@ -327,9 +327,7 @@ struct RcloneAddServerView: View {
                     }
                 }
                 if allowInsecureTLS {
-                    Text("The connection stays encrypted, but its identity isn't verified. Only do this on a network and server you trust.")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
+                    PsycheNotice(title: Text("The connection stays encrypted, but its identity isn't verified. Only do this on a network and server you trust."), tone: .warning)
                 }
             }
         }
@@ -392,9 +390,9 @@ struct RcloneAddServerView: View {
                             .font(PsycheTypography.bodyLarge)
                             .foregroundStyle(.primary)
                             .lineLimit(1)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Color(.secondarySystemFill), in: Capsule())
+                            .padding(.horizontal, PsycheSpacing.smPlus)
+                            .padding(.vertical, PsycheSpacing.xs)
+                            .background(PsycheColors.bgRecess, in: Capsule())
                     }
                 }
                 .buttonStyle(.plain)

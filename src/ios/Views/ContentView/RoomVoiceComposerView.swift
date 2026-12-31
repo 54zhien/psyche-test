@@ -19,7 +19,7 @@ struct VoiceInputFeedback: View {
     var draft: Binding<String>? = nil
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: PsycheSpacing.sm) {
             if let failed = viewModel.retryPrompt {
                 Image(systemName: "waveform.slash")
                     .accessibilityHidden(true)
@@ -31,20 +31,16 @@ struct VoiceInputFeedback: View {
                     viewModel.retryFailedUtterance(id: failed.id, draft: draft)
                 } label: {
                     Text(AppLocalized("Retry"))
-                        .frame(minWidth: 44, minHeight: 32)
+                        .frame(minWidth: PsycheControlHeight.standard, minHeight: PsycheControlHeight.sm)
                         .contentShape(Rectangle())
                 }
                 .foregroundStyle(PsycheColors.textAccent)
                 .disabled(viewModel.isEditingTranscript)
                 .fixedSize()
-                Button {
+                PsycheIconButton(icon: .close, label: Text("Discard"), emphasis: .plain,
+                                 side: PsycheControlHeight.sm, iconSize: PsycheIconMetrics.compact) {
                     viewModel.discardFailedUtterance(id: failed.id)
-                } label: {
-                    Image(systemName: "xmark")
-                        .frame(width: 32, height: 32)
-                        .contentShape(Rectangle())
                 }
-                .accessibilityLabel(Text("Discard"))
             } else if let notice = viewModel.notice {
                 Image(systemName: notice.symbol)
                     .accessibilityHidden(true)
@@ -60,9 +56,9 @@ struct VoiceInputFeedback: View {
         .buttonStyle(.plain)
         .font(PsycheTypography.bodySmall)
         .foregroundStyle(PsycheColors.textSecondary)
-        .padding(.leading, 18)
-        .padding(.trailing, 8)
-        .padding(.top, 8)
+        .padding(.leading, PsycheSpacing.lg)
+        .padding(.trailing, PsycheSpacing.sm)
+        .padding(.top, PsycheSpacing.sm)
     }
 }
 
@@ -94,7 +90,7 @@ struct ComposerVoiceField: ViewModifier {
                 if !showing, inputText.isEmpty, let emptyPlaceholder {
                     Text(verbatim: emptyPlaceholder)
                         .font(PsycheTypography.bodyLarge)
-                        .foregroundStyle(Color(uiColor: .placeholderText))
+                        .foregroundStyle(PsycheColors.textTertiary)
                         .lineLimit(1)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
@@ -103,7 +99,7 @@ struct ComposerVoiceField: ViewModifier {
             .accessibilityHidden(showing)
             .overlay {
                 if showing {
-                    HStack(spacing: 8) {
+                    HStack(spacing: PsycheSpacing.sm) {
                         if !holding, viewModel.inlineListening { options }
                         if holding || viewModel.inlineListening {
                             DictationMeter(state: holding ? speechManager.waveformState : viewModel.waveformState)
@@ -134,7 +130,7 @@ struct ComposerVoiceField: ViewModifier {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    .padding(.horizontal, 3)
+                    .padding(.horizontal, PsycheSpacing.glassRim)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle())
                     .transition(.opacity)
@@ -174,11 +170,11 @@ struct ComposerVoiceField: ViewModifier {
             }
         } label: {
             Text(verbatim: locale.shortLabel)
-                .font(.system(size: 12, weight: .semibold))
+                .font(PsycheTypography.labelMedium)
                 .foregroundStyle(PsycheColors.textSecondary)
                 .lineLimit(1)
                 .frame(minWidth: 28, minHeight: 24)
-                .background(Capsule().fill(Color.primary.opacity(0.075)))
+                .background(Capsule().fill(PsycheColors.bgRecess))
                 .contentShape(Rectangle().inset(by: -5))
         }
         .accessibilityLabel(Text("Recognition language: \(locale.label)"))
@@ -232,8 +228,9 @@ private struct DictationMeter: UIViewRepresentable {
         func update(_ next: [Float], dark: Bool, animate: Bool) {
             if self.dark != dark {
                 self.dark = dark
-                let gold = dark ? UIColor(red: 1, green: 0.84, blue: 0.41, alpha: 1)
-                                : UIColor(red: 0.70, green: 0.44, blue: 0.05, alpha: 1)
+                let gold = PsycheUIColors.messageHighlight.resolvedColor(
+                    with: UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+                )
                 let edge = gold.withAlphaComponent(0.5).cgColor
                 gradient.colors = [edge, gold.cgColor, gold.cgColor, edge]
             }

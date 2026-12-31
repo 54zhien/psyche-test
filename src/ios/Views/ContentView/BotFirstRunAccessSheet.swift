@@ -37,46 +37,45 @@ struct BotFirstRunAccessSheet: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    .frame(minHeight: 52)
+                    .frame(minHeight: PsycheControlHeight.settingsRow)
                     if let instance {
-                        PsycheSettingsDivider(leadingInset: 0)
+                        PsycheRule()
                         LabeledContent(AppLocalized("Data destination")) {
                             Text(verbatim: destination(for: instance))
                                 .multilineTextAlignment(.trailing)
                                 .textSelection(.enabled)
                         }
-                        .frame(minHeight: 52)
+                        .frame(minHeight: PsycheControlHeight.settingsRow)
                         Text(AppLocalized("Conversation content, attachments and tool results may be sent to this provider."))
-                            .font(.footnote).foregroundStyle(.secondary)
+                            .font(PsycheTypography.sectionHeader).foregroundStyle(PsycheColors.textSecondary)
                     } else {
-                        Text(AppLocalized("Configure a provider in Settings to select a model."))
-                            .font(.footnote).foregroundStyle(.secondary)
+                        PsycheNotice(title: Text(AppLocalized("Configure a provider in Settings to select a model.")), tone: .info)
                     }
                 }
                 PsycheSettingsSection("Approval mode") {
                     accessButton(.ask, title: AppLocalized("Ask every time"),
                                  detail: AppLocalized("Ask before actions except safe reads of the Bot's own files."))
-                    PsycheSettingsDivider(leadingInset: 0)
+                    PsycheRule()
                     accessButton(.full, title: AppLocalized("Full access"),
                                  detail: AppLocalized("Automatically approve tool calls, including writes, destructive commands and network sends."))
                 }
                 PsycheSettingsSection("Tools") {
                     Toggle(AppLocalized("Shell"), isOn: $tools.shellEnabled)
-                        .frame(minHeight: 52)
-                    PsycheSettingsDivider(leadingInset: 0)
+                        .frame(minHeight: PsycheControlHeight.settingsRow)
+                    PsycheRule()
                     Toggle(AppLocalized("Browser"), isOn: $tools.browserEnabled)
-                        .frame(minHeight: 52)
-                    PsycheSettingsDivider(leadingInset: 0)
+                        .frame(minHeight: PsycheControlHeight.settingsRow)
+                    PsycheRule()
                     Toggle(AppLocalized("Memory"), isOn: $tools.memoryEnabled)
-                        .frame(minHeight: 52)
-                    PsycheSettingsDivider(leadingInset: 0)
+                        .frame(minHeight: PsycheControlHeight.settingsRow)
+                    PsycheRule()
                     Toggle(AppLocalized("Sub Agents"), isOn: $tools.subAgentsEnabled)
-                        .frame(minHeight: 52)
+                        .frame(minHeight: PsycheControlHeight.settingsRow)
                     Text(AppLocalized("Other tools follow the configured tool and skill settings. Shell access can run commands and access files within its permissions."))
                         .settingsFooter()
                 }
                 PsycheSettingsSection {
-                    Button {
+                    PsycheActionButton(Text(AppLocalized("Save and continue")), emphasis: .accent, busy: saving) {
                         guard let access, let entry else { return }
                         saving = true
                         Task { @MainActor in
@@ -86,13 +85,8 @@ struct BotFirstRunAccessSheet: View {
                             PsycheHaptics.play(saved ? .success : .error)
                             if saved { dismiss() } else { failed = true }
                         }
-                    } label: {
-                        Text(AppLocalized("Save and continue"))
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .modifier(PsycheFloatingGlassSurface(shape: Capsule()))
                     }
-                    .buttonStyle(.plain)
-                    .disabled(access == nil || entry == nil || saving)
+                    .disabled(access == nil || entry == nil)
                 }
             }
             .navigationTitle(AppLocalized("Main Bot access"))
@@ -119,11 +113,11 @@ struct BotFirstRunAccessSheet: View {
             access = value
             PsycheHaptics.play(.selection)
         } label: {
-            HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: .top, spacing: PsycheSpacing.md) {
                 PsycheInlineIcon(access == value ? "largecircle.fill.circle" : "circle", size: PsycheIconMetrics.menu)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: title).foregroundStyle(.primary)
-                    Text(verbatim: detail).font(.footnote).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: PsycheSpacing.xs) {
+                    Text(verbatim: title).font(PsycheTypography.titleSmall).foregroundStyle(PsycheColors.textPrimary)
+                    Text(verbatim: detail).font(PsycheTypography.sectionHeader).foregroundStyle(PsycheColors.textSecondary)
                 }
             }
             .padding(.vertical, PsycheSpacing.sm)

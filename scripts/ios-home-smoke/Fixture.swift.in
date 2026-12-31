@@ -52,6 +52,7 @@ private struct ConversationScrollFixture: View {
     // More than four viewports while keeping XCTest snapshots fast.
     private let rows = (0..<56).map { Row(id: $0) }
     @State private var indicator = ChatScrollIndicator.Source()
+    @StateObject private var panel = ComposerAttachmentPanel()
     @State private var away = false
     @State private var jump = 0
     @State private var startOffset: CGFloat?
@@ -90,7 +91,8 @@ private struct ConversationScrollFixture: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             RoomTranscript(rows: rows, style: 0, top: 60, bottom: 80, jump: jump,
-                           indicator: indicator, away: $away) { row in
+                           indicator: indicator, composerPanel: panel, away: $away,
+                           atLatestPage: true, isBotReply: { _ in false }) { row in
                 Text("Message \(row.id)")
                     .frame(maxWidth: .infinity)
                     .frame(height: 72)
@@ -157,11 +159,19 @@ final class SessionBadgeStore: ObservableObject {
 enum PerfTrace {
     static func measure<T>(_ name: String, _ build: () -> T) -> T { build() }
 }
-struct ChatSession {
-    let id: String
-    let botId: String?
-    let isChild = false
-    let isArchivedBotSegment = false
+final class HomeSessionIndex {
+    static let empty = HomeSessionIndex()
+    let byID = [String: DirectPreview]()
+    let sessionIDsByBot = [String: Set<String>]()
+    struct DirectPreview {
+        let sessionID: String
+        let text: String
+        let updatedAt: Date
+    }
+}
+final class ProviderConfigStore: ObservableObject {
+    static let shared = ProviderConfigStore()
+    let instances: [String] = []
 }
 struct ChatStore {
     static let shared = ChatStore()
@@ -181,7 +191,6 @@ private struct Fixture: View {
     @State private var openedHistoryId: String?
     @State private var searchFocused = false
     @State private var keyboardTop: CGFloat?
-    @State private var homeDockClearance: CGFloat = 0
     let concentricEdgeInset: CGFloat = 24
     let restingInset: CGFloat = 24
     let reduceMotion = false
@@ -216,17 +225,15 @@ private struct Fixture: View {
     var home: some View {
         let topSafeArea: CGFloat = 59
         let topHeight: CGFloat = 115
-        return HomeBotListScrollBody(
-            didInitialLoad: true, controls: homeControls,
-            roomLastMessagePreviews: [:], sessions: [],
-            topInset: topHeight, bottomInset: max(homeDockClearance, 80) + 20,
-            botPreviewText: { _ in nil }, botTimestamp: { $0.updatedAt },
+        let actions = HomeListActions(
             onOpenBot: { _ in }, onEditBot: { _ in }, onNewBot: { _ in presentNewBot() },
             onTogglePin: { _ in }, onDeleteBot: { _ in }, onOpenRoom: { _ in },
             onToggleRoomPin: { _ in }, onDeleteRoom: { _ in },
             onRoomSettings: { _ in }, onOpenSession: { _ in },
             onOpenHistory: { openedHistoryId = $0.messageId }
         )
+        return HomeBotListScrollBody(controls: homeControls, homeSessions: .empty,
+                                     topInset: topHeight, bottomInset: 34, actions: actions)
         // OVERLAYS
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { note in
             keyboardTop = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect)?.minY

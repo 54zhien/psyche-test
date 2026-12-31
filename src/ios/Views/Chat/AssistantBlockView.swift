@@ -33,8 +33,8 @@ struct AssistantBlockView: View {
                 textBlockView
                     .padding(.vertical, 2)
                     .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(ChatColors.accent.opacity(isHighlighted ? 0.10 : 0))
+                        RoundedRectangle(cornerRadius: PsycheRadius.md, style: .continuous)
+                            .fill(PsycheColors.textPrimary.opacity(isHighlighted ? 0.10 : 0))
                     )
             }
         case .thinking:
@@ -358,7 +358,7 @@ struct ToolCapsuleView: View {
                 // pill list stays clean.
                 if let dur = durationText {
                     Text(dur)
-                        .font(.system(size: 11, weight: .regular, design: .monospaced))
+                        .font(PsycheTypography.monoMeta)
                         .foregroundStyle(PsycheColors.textSecondary)
                 }
 
@@ -371,7 +371,7 @@ struct ToolCapsuleView: View {
                         // 24×24 via an expanded contentShape, while the negative
                         // padding pins the *layout* footprint back to 18×18 so the
                         // capsule width/height is identical to before.
-                        RoundedRectangle(cornerRadius: 2)
+                        RoundedRectangle(cornerRadius: PsycheRadius.xs, style: .continuous)
                             .fill(PsycheColors.statusErrorText)
                             .frame(width: 10, height: 10)
                             .frame(width: 24, height: 24)
@@ -473,7 +473,7 @@ struct ToolCapsuleView: View {
                     showBgHintAlert = true
                 } label: {
                     PsycheIconView(.infoCircleFilled, size: 15)
-                        .foregroundStyle(.yellow)
+                        .foregroundStyle(PsycheColors.messageHighlight)
                 }
                 .buttonStyle(.plain)
                 .padding(.leading, 6)
@@ -622,15 +622,15 @@ struct ToolGroupRowView: View {
                 }
                 if failedCount > 0 {
                     Text(verbatim: "·")
-                    Text(failedText).foregroundStyle(.red)
+                    Text(failedText).foregroundStyle(PsycheColors.destructiveLabel)
                 }
                 if cancelledCount > 0 {
                     Text(verbatim: "·")
                     Text(cancelledText)
                 }
             }
-            .font(.system(size: 13))
-            .foregroundStyle(ChatColors.secondaryText)
+            .font(PsycheTypography.sectionHeader)
+            .foregroundStyle(PsycheColors.textSecondary)
             .lineLimit(1)
             .padding(.horizontal, 4)
             .frame(height: Self.rowHeight)
@@ -772,7 +772,7 @@ struct BotActivityLabel: View {
         let status = activity.replyStatus
         Text(verbatim: status)
             .font(.footnote)
-            .foregroundStyle(PsycheColors.textPrimary.opacity(contrast == .increased ? 0.78 : 0.5))
+            .foregroundStyle(contrast == .increased ? PsycheColors.textPrimary.opacity(0.78) : PsycheColors.thinkingNeutral)
             .lineLimit(1)
             .contentTransition(.opacity)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: status)

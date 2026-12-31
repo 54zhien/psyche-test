@@ -43,7 +43,7 @@ struct HomeInboxView: View {
 
     var body: some View {
         let allItems = items
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: PsycheSpacing.smPlus) {
             if allItems.isEmpty {
                 emptyState
             } else {
@@ -54,7 +54,7 @@ struct HomeInboxView: View {
                         ForEach(section) { item in
                             inboxRow(item)
                             if item.id != section.last?.id {
-                                Divider().padding(.leading, 46)
+                                PsycheRule(inset: Self.textInset)
                             }
                         }
                     }
@@ -76,35 +76,26 @@ struct HomeInboxView: View {
 
     // MARK: - Sections
 
+    private static let textInset = PsycheControlHeight.compact + PsycheSpacing.md
+
     private var emptyState: some View {
-        VStack(spacing: PsycheSpacing.smPlus) {
-            PsycheIconView(systemName: "checkmark.circle", size: 32)
-                .foregroundStyle(PsycheColors.iconPrimary)
-                .accessibilityHidden(true)
-            Text("You're All Caught Up")
-                .font(PsycheTypography.titleMedium)
-                .foregroundStyle(PsycheColors.textPrimary)
-                .multilineTextAlignment(.center)
-            Text("Bots that need a reply, approval, or hit an error will show up here.")
-                .font(PsycheTypography.bodySmall)
-                .foregroundStyle(PsycheColors.textSecondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.vertical, 20)
-        .frame(maxWidth: .infinity)
+        PsycheEmptyState(
+            icon: .checkCircle,
+            title: Text("You're All Caught Up"),
+            message: Text("Bots that need a reply, approval, or hit an error will show up here.")
+        )
     }
 
     private func sectionHeader(_ kind: HomeInboxItemKind) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: PsycheSpacing.xsPlus) {
             PsycheIconView(systemName: kind.iconName, size: PsycheIconMetrics.badge)
                 .foregroundStyle(kind.tint)
                 .accessibilityHidden(true)
             Text(kind.sectionTitle)
-                .font(.subheadline.weight(.semibold))
+                .font(PsycheTypography.labelLarge)
                 .foregroundStyle(PsycheColors.textSecondary)
         }
-        .padding(.top, 8)
+        .padding(.top, PsycheSpacing.sm)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
@@ -113,20 +104,20 @@ struct HomeInboxView: View {
     // MARK: - Rows
 
     private func inboxRow(_ item: HomeInboxItem) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: PsycheSpacing.smPlus) {
             Button {
                 open(item)
             } label: {
-                HStack(alignment: .top, spacing: 12) {
+                HStack(alignment: .top, spacing: PsycheSpacing.md) {
                     PsycheIconView(systemName: item.kind.iconName, size: PsycheIconMetrics.action)
-                        .foregroundStyle(PsycheColors.iconPrimary)
-                        .frame(width: 34, height: 34)
+                        .foregroundStyle(item.kind.tint)
+                        .frame(width: PsycheControlHeight.compact, height: PsycheControlHeight.compact)
                         .accessibilityHidden(true)
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    VStack(alignment: .leading, spacing: PsycheSpacing.xs) {
+                        HStack(alignment: .firstTextBaseline, spacing: PsycheSpacing.sm) {
                             Text(verbatim: item.title)
-                                .font(.system(size: 16, weight: .semibold))
+                                .font(PsycheTypography.titleMedium)
                                 .foregroundStyle(PsycheColors.textPrimary)
                                 .lineLimit(1)
                             Spacer(minLength: 0)
@@ -139,7 +130,7 @@ struct HomeInboxView: View {
                         }
                         if let code = item.codeDetail, !code.isEmpty {
                             Text(verbatim: code)
-                                .font(PsycheTypography.code)
+                                .font(PsycheTypography.monoCode)
                                 .foregroundStyle(PsycheColors.textSecondary)
                                 .lineLimit(3)
                                 .truncationMode(.middle)
@@ -157,9 +148,10 @@ struct HomeInboxView: View {
 
                     PsycheIconView(.chevronRight)
                         .foregroundStyle(PsycheColors.textTertiary)
-                        .padding(.top, 3)
+                        .padding(.top, PsycheSpacing.xs)
                         .accessibilityHidden(true)
                 }
+                .frame(minHeight: PsycheControlHeight.standard)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -169,41 +161,20 @@ struct HomeInboxView: View {
                 approvalButtons(approvalId: approvalId)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, PsycheSpacing.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func approvalButtons(approvalId: String) -> some View {
-        HStack(spacing: 10) {
-            Button {
+        HStack(spacing: PsycheSpacing.smPlus) {
+            PsycheActionButton("Deny", emphasis: .destructive, fillsWidth: false, feedback: .tap) {
                 approvalCenter.deny(id: approvalId)
-                PsycheHaptics.play(.tap)
-            } label: {
-                Text("Deny")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(PsycheColors.statusErrorText)
-                    .padding(.horizontal, 16)
-                    .frame(height: 36)
-                    .background(Capsule().fill(PsycheColors.statusErrorBg))
             }
-            .buttonStyle(PsychePressableButtonStyle())
-
-            Button {
+            PsycheActionButton("Allow", emphasis: .accent, fillsWidth: false, feedback: .snap) {
                 approvalCenter.approve(id: approvalId)
-                PsycheHaptics.play(.snap)
-            } label: {
-                Text("Allow")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(PsycheColors.glassButtonLabel)
-                    .padding(.horizontal, 18)
-                    .frame(height: 36)
-                    .background(Capsule().fill(HomeGold.accent))
             }
-            .buttonStyle(PsychePressableButtonStyle())
-
-            Spacer(minLength: 0)
         }
-        .padding(.leading, 46)
+        .padding(.leading, Self.textInset)
     }
 
     // MARK: - Navigation

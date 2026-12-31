@@ -29,18 +29,11 @@ struct BotApprovalInboxView: View {
 
                 if requests.isEmpty {
                     Section {
-                        VStack(alignment: .leading, spacing: PsycheSpacing.sm) {
-                            if showAllBots {
-                                Text("No pending approvals")
-                            } else {
-                                Text("No pending approvals for this Bot")
-                            }
-                            Text("When a Bot needs your permission to run a tool, the request waits here until you allow or deny it.")
-                                .font(PsycheTypography.bodySmall)
-                                .foregroundStyle(PsycheColors.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(.vertical, PsycheSpacing.sm)
+                        PsycheEmptyState(
+                            icon: .shieldCheck,
+                            title: showAllBots ? Text("No pending approvals") : Text("No pending approvals for this Bot"),
+                            message: Text("When a Bot needs your permission to run a tool, the request waits here until you allow or deny it.")
+                        )
                     }
                     .settingsOutlinedListRows()
                 } else {
@@ -71,7 +64,7 @@ struct BotApprovalInboxView: View {
     private func requestRow(_ request: BotApprovalRequest) -> some View {
         VStack(alignment: .leading, spacing: PsycheSpacing.xsPlus) {
             HStack(alignment: .firstTextBaseline, spacing: PsycheSpacing.xs) {
-                PsycheIconView(systemName: "hand.raised.fill", size: 12)
+                PsycheIconView(systemName: "hand.raised.fill", size: PsycheIconMetrics.badge)
                     .foregroundStyle(PsycheColors.statusWarningText)
                 Text(verbatim: request.toolName)
                     .font(PsycheTypography.code)
@@ -105,21 +98,14 @@ struct BotApprovalInboxView: View {
             }
 
             HStack(spacing: PsycheSpacing.sm) {
-                Button("Deny") {
+                PsycheActionButton("Deny", emphasis: .destructive, fillsWidth: false, feedback: .tap) {
                     center.deny(id: request.id)
-                    PsycheHaptics.play(.tap)
                 }
-                .buttonStyle(PsycheSecondaryActionStyle(destructive: true))
-
-                Button("Allow") {
+                PsycheActionButton("Allow", emphasis: .accent, fillsWidth: false, feedback: .snap) {
                     center.approve(id: request.id)
-                    PsycheHaptics.play(.snap)
                 }
-                .buttonStyle(PsychePrimaryCapsuleButtonStyle())
-
                 Spacer(minLength: 0)
             }
-            .font(PsycheTypography.labelSmall)
             .padding(.top, PsycheSpacing.xxs)
         }
         .padding(.vertical, PsycheSpacing.xxs)

@@ -148,12 +148,12 @@ struct AgentCallbackCellView: View {
         // done, yellow cancelled/timeout, red otherwise), so the two kinds
         // never collide — a scheduled firing carries `status: "running"`, which
         // would otherwise have painted it the same blue as a running agent.
-        if callback.kind == .scheduled { return .orange }
+        if callback.kind == .scheduled { return PsycheColors.statusWarningText }
         switch callback.status {
-        case "running": return HelperAccent.color
-        case "done": return .green
-        case "cancelled", "timeout": return .yellow
-        default: return .red
+        case "running": return PsycheColors.roomAccent
+        case "done": return PsycheColors.statusSuccessText
+        case "cancelled", "timeout": return PsycheColors.statusWarningText
+        default: return PsycheColors.statusErrorText
         }
     }
 
@@ -274,34 +274,38 @@ struct AgentCallbackCellView: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
+        let shape = RoundedRectangle(cornerRadius: PsycheRadius.control, style: .continuous)
+        HStack(spacing: PsycheSpacing.smPlus) {
             ZStack {
-                Circle().fill(accent.opacity(0.15))
-                PsycheIconView(systemName: icon, size: 14)
+                Circle().fill(accent.opacity(0.12))
+                PsycheIconView(systemName: icon, size: PsycheIconMetrics.badge)
                     .foregroundStyle(accent)
             }
             .frame(width: 30, height: 30)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: PsycheSpacing.xxs) {
                 SearchHighlightText(headline,
                                     key: searchMessageId.map { ChatSearchUnitKey(messageId: $0, blockId: nil, field: .title) },
                                     searchOffset: ChatSearchDisplayText.callbackHeadline(callback).titleOffset)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(ChatColors.primaryText)
+                    .font(PsycheTypography.labelLarge)
+                    .foregroundStyle(PsycheColors.textPrimary)
                     .lineLimit(1)
                 Text(subline)
-                    .font(.system(size: 12))
-                    .foregroundStyle(ChatColors.secondaryText)
+                    .font(PsycheTypography.bodySmall)
+                    .foregroundStyle(PsycheColors.textSecondary)
                     .lineLimit(1)
             }
-            Spacer(minLength: 4)
+            Spacer(minLength: PsycheSpacing.xs)
             PsycheIconView(systemName: "chevron.right", size: PsycheIconMetrics.badge)
-                .foregroundStyle(ChatColors.tertiaryText)
+                .foregroundStyle(PsycheColors.textTertiary)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, PsycheSpacing.md)
         .frame(height: Self.cardHeight)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color(UIColor.secondarySystemBackground)))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(accent.opacity(0.25), lineWidth: 1))
+        .background(PsycheColors.bgRecess, in: shape)
+        .overlay {
+            shape.strokeBorder(PsycheColors.borderLight, lineWidth: PsycheMetrics.AgentCard.borderWidth)
+                .allowsHitTesting(false)
+        }
         .contentShape(Rectangle())
         .onTapGesture {
             var info: [String: Any] = ["callback": callback]
@@ -339,7 +343,7 @@ struct AgentCallbackCellView: View {
         // ChatMessageViews. Applying it inside the 900pt content cap made the
         // card 868pt while the delegate-tool card beside it, whose cell pads
         // outside the cap, measured the full 900.
-        .padding(.vertical, 4)
+        .padding(.vertical, PsycheSpacing.xs)
         .accessibilityIdentifier("agentCallback")
     }
 }

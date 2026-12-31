@@ -5,16 +5,16 @@ import SwiftUI
 import UIKit
 
 enum HomeDockMetrics {
-    static let pillHeight: CGFloat = 56
-    static let topBarControlSize: CGFloat = 44
-    static let topBarInsetHeight: CGFloat = 56
-    static let toolbarInset: CGFloat = 16
-    static let rowInset: CGFloat = 20
+    static let pillHeight = PsycheControlHeight.floatingSearch
+    static let topBarControlSize = PsycheControlHeight.standard
+    static let topBarInsetHeight = topBarControlSize + 2 * PsycheSpacing.xsPlus
+    static let toolbarInset = PsycheSpacing.lg
+    static let rowInset = PsycheSpacing.xl
     static let rowAvatarSize: CGFloat = 46
-    static let rowGap: CGFloat = 12
-    static let starAvatarSize: CGFloat = 64
+    static let rowGap = PsycheSpacing.md
+    static let starAvatarSize = PsycheSpacing.s64
     static let starTileWidth: CGFloat = 78
-    static let starTileSpacing: CGFloat = 12
+    static let starTileSpacing = PsycheSpacing.md
 
     static func avatarRingWidth(for size: CGFloat) -> CGFloat {
         max(2, min(4, size * 0.09))
@@ -33,8 +33,9 @@ private struct HomeCreationMenuLabel: View {
             Text(title)
         } icon: {
             if let mark = icon.uiImage() {
-                Image(uiImage: mark.withTintColor(colorScheme == .dark ? .white : .black,
-                                                  renderingMode: .alwaysOriginal))
+                let traits = UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light)
+                let ink = PsycheUIColors.iconPrimary.resolvedColor(with: traits)
+                Image(uiImage: mark.withTintColor(ink, renderingMode: .alwaysOriginal))
                     .renderingMode(.original)
             } else {
                 Image(systemName: icon == .bot ? "person.badge.plus" : "person.2")
@@ -129,13 +130,13 @@ extension ContentView {
             .background { ConversationBottomFade() }
         }
         .background {
-            Color(uiColor: HomeGold.canvasUI)
+            PsycheColors.bgCanvas
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
         .overlay(alignment: .top) {
-            HStack(spacing: 10) {
+            HStack(spacing: PsycheSpacing.smPlus) {
                 homeProfileButton
                 Spacer()
                 homeNewBotButton
@@ -364,7 +365,7 @@ private struct HomeBotListScrollBody: View {
                                 onDeleteRoom: actions.onDeleteRoom, onToggleRoomPin: actions.onToggleRoomPin
                             )
                             .anchorPreference(key: HomeTempleStarBounds.self, value: .bounds) { $0 }
-                            .padding(.bottom, result.rows.isEmpty ? 0 : 8)
+                            .padding(.bottom, result.rows.isEmpty ? 0 : PsycheSpacing.sm)
                             .zIndex(1)
                         }
                         ForEach(result.rows) { item in
@@ -414,6 +415,7 @@ private struct HomeBotListScrollBody: View {
                     let bottom = proxy.size.height - proxy.safeAreaInsets.bottom
                     if bottom > top {
                         Text("Nothing here yet")
+                            .font(PsycheTypography.bodyMedium)
                             .foregroundStyle(PsycheColors.textSecondary)
                             .position(x: proxy.size.width / 2, y: (top + bottom) / 2)
                             .accessibilityIdentifier("home.filter.empty")
@@ -483,52 +485,21 @@ private struct HomeBotListScrollBody: View {
     // MARK: - Persistence Banner
 
     private func persistenceWarningBanner(_ message: String) -> some View {
-        let shape = RoundedRectangle(cornerRadius: PsycheRadius.card, style: .continuous)
-        return HStack(spacing: PsycheSpacing.sm) {
-            PsycheIconView(systemName: "exclamationmark.triangle.fill", size: PsycheIconMetrics.compact)
-                .foregroundStyle(PsycheColors.statusWarningText)
-                .accessibilityHidden(true)
-
-            Text(verbatim: message)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(PsycheColors.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            Button("Retry") {
+        PsycheNotice(
+            title: Text(verbatim: message),
+            tone: .warning,
+            actionTitle: Text("Retry"),
+            action: {
                 Task { @MainActor in
                     await BotStore.shared.reload()
                     await BotStore.shared.rebootstrapIfEmpty()
                 }
-            }
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(PsycheColors.textAccent)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Capsule().fill(PsycheColors.textAccent.opacity(0.12)))
-            .buttonStyle(.plain)
-
-            Button {
-                BotStore.shared.clearPersistenceError()
-            } label: {
-                PsycheIconView(systemName: "xmark", size: PsycheIconMetrics.badge)
-                    .foregroundStyle(PsycheColors.textTertiary)
-                    .frame(width: 26, height: 26)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("Dismiss"))
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(shape.fill(PsycheSettingsHairline.cardFill))
-        .overlay {
-            shape.strokeBorder(PsycheColors.statusWarningText.opacity(0.35), lineWidth: 1)
-                .allowsHitTesting(false)
-        }
+            },
+            dismiss: { BotStore.shared.clearPersistenceError() }
+        )
         .padding(.horizontal, PsycheSpacing.mdPlus)
-        .padding(.top, 6)
-        .padding(.bottom, 8)
+        .padding(.top, PsycheSpacing.xsPlus)
+        .padding(.bottom, PsycheSpacing.sm)
     }
 }
 
@@ -536,7 +507,7 @@ private struct HomeBotListScrollBody: View {
 
 private struct HomeBottomSearchDock: View {
     enum Layout {
-        static let gap: CGFloat = 10
+        static let gap = PsycheSpacing.smPlus
     }
 
     let concentricEdgeInset: CGFloat
@@ -617,7 +588,7 @@ private struct HomeBottomSearchDock: View {
                 }
 
             TextField(AppLocalized("Search"), text: $controls.searchText)
-                .font(.system(size: 19, weight: .semibold))
+                .font(PsycheTypography.titleMedium)
                 .foregroundStyle(HomeGold.ink)
                 .tint(HomeGold.onGlass)
                 .focused($fieldFocused)
@@ -640,7 +611,7 @@ private struct HomeBottomSearchDock: View {
                 .transition(.opacity)
             }
         }
-        .padding(.leading, 16)
+        .padding(.leading, PsycheSpacing.lg)
         .padding(.trailing, isSearchExpanded ? 2 : 14)
         .frame(maxWidth: .infinity)
         .frame(height: HomeDockMetrics.pillHeight)

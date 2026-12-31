@@ -29,15 +29,8 @@ struct AppLockOverlay: View {
                                     .font(PsycheTypography.bodyMedium)
                                     .foregroundStyle(PsycheColors.textSecondary)
 
-                                Button {
-                                    authenticate()
-                                } label: {
-                                    Text("Unlock")
-                                        .font(PsycheTypography.titleMedium)
-                                        .padding(.horizontal, PsycheSpacing.lg)
-                                }
-                                .buttonStyle(PsychePrimaryCapsuleButtonStyle())
-                                .disabled(isAuthenticating)
+                                PsycheActionButton("Unlock", fillsWidth: false, busy: isAuthenticating,
+                                                   action: authenticate)
                             }
                             .padding(PsycheSpacing.xxl)
                             .multilineTextAlignment(.center)

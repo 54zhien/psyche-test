@@ -58,7 +58,7 @@ struct QuotaSectionHeaderBadge: View {
                 Button {
                     onTap?()
                 } label: {
-                    HStack(spacing: 3) {
+                    HStack(spacing: PsycheSpacing.glassRim) {
                         Text(text)
                             .lineLimit(1)
                         if onTap != nil {
@@ -66,10 +66,10 @@ struct QuotaSectionHeaderBadge: View {
                                 .accessibilityHidden(true)
                         }
                     }
-                    .font(.caption2.weight(.medium).monospacedDigit())
+                    .font(PsycheTypography.labelSmall.weight(.medium).monospacedDigit())
                     .foregroundStyle(QuotaTagStyle.foreground(level, normal: tone.color))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
+                    .padding(.horizontal, PsycheSpacing.xsPlus)
+                    .padding(.vertical, PsycheSpacing.px)
                     .background(QuotaTagStyle.background(level), in: Capsule())
                     .contentShape(Capsule())
                 }
@@ -108,14 +108,14 @@ struct ModelQuotaHintView: View {
     private func content(_ hint: QuotaPickerHintRules.Hint) -> some View {
         switch hint {
         case .modelSpecific(let status, let detail, let isManual):
-            HStack(spacing: 2) {
-                PsycheIconView(systemName: QuotaHintStyle.icon(status), size: 9)
+            HStack(spacing: PsycheSpacing.xxs) {
+                PsycheIconView(systemName: QuotaHintStyle.icon(status), size: PsycheIconMetrics.badge)
                     .accessibilityHidden(true)
                 Text(detail ?? QuotaHintStyle.word(status))
-                    .font(.system(size: 9, weight: .medium).monospacedDigit())
+                    .font(PsycheTypography.labelSmall.weight(.medium).monospacedDigit())
                 if isManual {
                     Text("(manual)", comment: "Picker quota hint: the pool comes from the user's manual mapping")
-                        .font(.system(size: 9))
+                        .font(PsycheTypography.labelSmall)
                 }
             }
             .foregroundStyle(QuotaHintStyle.color(status))
@@ -141,17 +141,17 @@ extension ModelQuotaHintView {
 enum QuotaTagStyle {
     static func background(_ level: QuotaLevel) -> Color {
         switch level {
-        case .normal: return Color(UIColor.tertiarySystemFill)
-        case .low: return .yellow
-        case .depleted: return .red
+        case .normal: return PsycheColors.bgRecess
+        case .low: return PsycheColors.statusWarningBg
+        case .depleted: return PsycheColors.statusErrorBg
         }
     }
 
     static func foreground(_ level: QuotaLevel, normal: Color) -> Color {
         switch level {
         case .normal: return normal
-        case .low: return .black
-        case .depleted: return .white
+        case .low: return PsycheColors.statusWarningText
+        case .depleted: return PsycheColors.statusErrorText
         }
     }
 }

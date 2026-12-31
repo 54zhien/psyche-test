@@ -128,11 +128,7 @@ struct BridgedAssistantFooterV3: View {
                             }
                         }
                     } preview: {
-                        // Opaque preview
-                        // for the footer's zero-size Color.clear contextMenu overlay.
-                        MessageContextMenuPreview(text: message.blocks
-                            .filter { if case .text = $0.kind { return true }; return false }
-                            .map(\.content).joined(separator: "\n\n"))
+                        MessageContextMenuPreview(assistantBlocks: message.blocks)
                     }
             }
         }

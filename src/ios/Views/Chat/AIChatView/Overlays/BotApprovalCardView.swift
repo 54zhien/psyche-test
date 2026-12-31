@@ -73,42 +73,42 @@ struct BotApprovalCardView: View {
         VStack(alignment: .leading, spacing: PsycheSpacing.md) {
             HStack(spacing: PsycheSpacing.smPlus) {
                 BloubAvatar(name: botDisplayName, size: 34, botID: bot?.id, activity: .alert)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: PsycheSpacing.xxs) {
                     Text(verbatim: botDisplayName)
-                        .font(.headline)
+                        .font(PsycheTypography.titleMedium)
                         .foregroundStyle(PsycheColors.textPrimary)
                         .lineLimit(1)
                     Text("Permission needed")
-                        .font(.subheadline)
+                        .font(PsycheTypography.bodyMedium)
                         .foregroundStyle(PsycheColors.textSecondary)
                 }
                 Spacer(minLength: 0)
                 if remaining > 0 {
                     Text(verbatim: "+\(remaining)")
-                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .font(PsycheTypography.bodySmall.weight(.semibold).monospacedDigit())
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
-                        .background(PsycheSettingsPalette.recess, in: Capsule())
+                        .background(PsycheColors.bgRecess, in: Capsule())
                         .accessibilityLabel(Text("More pending approvals"))
                         .accessibilityValue(Text(verbatim: "\(remaining)"))
                 }
             }
-            .padding(.horizontal, 6)
-            .padding(.top, 4)
+            .padding(.horizontal, PsycheSpacing.xsPlus)
+            .padding(.top, PsycheSpacing.xs)
 
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: PsycheSpacing.sm) {
+                HStack(spacing: PsycheSpacing.xsPlus) {
                     PsycheIconView(request.toolName == "shell_execute" ? .terminal : .command, size: 16)
                         .accessibilityHidden(true)
                     Text(verbatim: request.toolName)
-                        .font(.system(.footnote, design: .monospaced).weight(.semibold))
+                        .font(PsycheTypography.monoCode.weight(.semibold))
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .foregroundStyle(PsycheColors.textSecondary)
                 let text = arguments
                 if !text.isEmpty {
                     Text(verbatim: text)
-                        .font(.system(.footnote, design: .monospaced))
+                        .font(PsycheTypography.monoCode)
                         .foregroundStyle(PsycheColors.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
@@ -116,20 +116,20 @@ struct BotApprovalCardView: View {
             }
             .padding(PsycheSpacing.md)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(PsycheSettingsPalette.recess, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .background(PsycheColors.bgRecess, in: RoundedRectangle(cornerRadius: PsycheRadius.surface, style: .continuous))
         }
     }
 
     private var actions: some View {
         let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
+            ? AnyLayout(VStackLayout(spacing: PsycheSpacing.sm)) : AnyLayout(HStackLayout(spacing: PsycheSpacing.smPlus))
         return layout {
             Button(role: .cancel) {
                 onDeny()
                 PsycheHaptics.play(.tap)
             } label: {
                 Text("Deny")
-                    .font(.headline)
+                    .font(PsycheTypography.titleMedium)
                     .foregroundStyle(PsycheColors.textPrimary)
                     .frame(maxWidth: .infinity, minHeight: PsycheControlHeight.standard)
                     .floatingGlassControl(in: Capsule())
@@ -142,7 +142,7 @@ struct BotApprovalCardView: View {
                 PsycheHaptics.play(.snap)
             } label: {
                 Text("Allow once")
-                    .font(.headline)
+                    .font(PsycheTypography.titleMedium)
                     .frame(maxWidth: .infinity, minHeight: PsycheControlHeight.standard)
                     .floatingGlassControl(in: Capsule(), style: .selected)
             }

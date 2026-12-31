@@ -55,27 +55,22 @@ struct SkillsManagementView: View {
         List {
             if store.skills.isEmpty {
                 Section {
-                    PsycheEmptyStateCard(
-                        systemImage: "doc.text",
-                        title: "No skills installed",
-                        subtitle: "No skills installed. Tap + to import a SKILL.md from GitHub or paste one manually."
-                    ) {
-                        Button {
-                            showImportSheet = true
-                        } label: {
-                            PsycheLabel(AppLocalized("Import Skill"), icon: .download, iconSize: 15)
-                                .font(PsycheTypography.labelLarge)
-                        }
-                        .buttonStyle(PsychePrimaryCapsuleButtonStyle())
-                    }
+                    PsycheEmptyState(
+                        icon: .doc,
+                        title: Text("No skills installed"),
+                        message: Text(AppLocalized("No skills installed. Tap + to import a SKILL.md from GitHub or paste one manually.")),
+                        actionTitle: Text("Import Skill")
+                    ) { showImportSheet = true }
                     .psycheSettingsFlatRow()
                 }
                 .listSectionSeparator(.hidden)
             } else if filteredSkills.isEmpty {
                 Section {
-                    Text(AppLocalized("No skills match \"\(searchQuery)\"."))
-                        .font(PsycheTypography.bodyMedium)
-                        .settingsSectionFooter()
+                    PsycheEmptyState(
+                        icon: .search,
+                        title: Text(AppLocalized("No skills match \"\(searchQuery)\"."))
+                    )
+                    .psycheSettingsFlatRow()
                 }
                 .listSectionSeparator(.hidden)
             }
@@ -120,9 +115,15 @@ struct SkillsManagementView: View {
             }
         }
         .psycheSettingsFlatListCanvas()
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !store.skills.isEmpty {
+                PsycheSearchField(query: $searchQuery, prompt: Text(AppLocalized("Search skills")))
+                    .padding(.horizontal, PsycheSpacing.lg)
+                    .padding(.vertical, PsycheSpacing.sm)
+                    .background(PsycheColors.bgCanvas)
+            }
+        }
         .navigationTitle("Skills")
-        .searchable(text: $searchQuery, placement: .navigationBarDrawer(displayMode: .always),
-                    prompt: Text(AppLocalized("Search skills")))
         .onAppear { store.reload() }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -287,12 +288,9 @@ private struct ImportSkillSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Picker("Import Method", selection: $importMode) {
-                    ForEach(ImportMode.allCases, id: \.self) { mode in
-                        Text(mode.rawValue).tag(mode)
-                    }
+                PsycheSegments(label: Text("Import Method"), options: ImportMode.allCases, selection: $importMode) { mode in
+                    Text(mode.rawValue)
                 }
-                .pickerStyle(.segmented)
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
                 .padding(.horizontal, PsycheSpacing.lg)
@@ -316,13 +314,14 @@ private struct ImportSkillSheet: View {
 
                 case .paste:
                     Section {
-                        TextEditor(text: $pastedContent)
-                            .font(PsycheTypography.code)
-                            .foregroundStyle(PsycheColors.textPrimary)
-                            .scrollContentBackground(.hidden)
-                            .background(PsycheSettingsPalette.recess, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .frame(minHeight: 200)
-                            .psycheSettingsFlatRow()
+                        PsycheCard(surface: .inset, padding: PsycheSpacing.xs, spacing: 0) {
+                            TextEditor(text: $pastedContent)
+                                .font(PsycheTypography.code)
+                                .foregroundStyle(PsycheColors.textPrimary)
+                                .scrollContentBackground(.hidden)
+                                .frame(minHeight: 200)
+                        }
+                        .psycheSettingsFlatRow()
                     } header: {
                         Text("SKILL.md Content")
                             .settingsSectionHeading()
@@ -331,12 +330,14 @@ private struct ImportSkillSheet: View {
 
                 case .file:
                     Section {
-                        Button(AppLocalized("Choose File…")) {
+                        PsycheActionButton(
+                            Text(AppLocalized("Choose File…")),
+                            icon: .folder,
+                            emphasis: .secondary,
+                            fillsWidth: false
+                        ) {
                             showFilePicker = true
                         }
-                        .font(PsycheTypography.bodyLarge)
-                        .foregroundStyle(PsycheColors.textAccent)
-                        .buttonStyle(PsychePressableButtonStyle())
                         .psycheSettingsFlatRow()
                     } footer: {
                         Text(AppLocalized("Supports SKILL.md, .skill, and .zip files."))
@@ -347,9 +348,8 @@ private struct ImportSkillSheet: View {
 
                 if let errorMessage {
                     Section {
-                        Text(errorMessage)
-                            .foregroundStyle(PsycheColors.statusErrorText)
-                            .settingsSectionFooter()
+                        PsycheNotice(title: Text(errorMessage), tone: .error)
+                            .psycheSettingsFlatRow()
                     }
                     .listSectionSeparator(.hidden)
                 }
@@ -641,7 +641,10 @@ private struct SkillDetailView: View {
                     })
                     LabeledContent(AppLocalized("Usage")) {
                         let freq = store.usageFrequency(for: skill.id)
-                        PsycheStatusPill(localized: usageFrequencyLabel(freq), tone: usageFrequencyTone(freq))
+                        PsycheStatusBadge(
+                            title: Text(verbatim: usageFrequencyLabel(freq)),
+                            tone: usageFrequencyTone(freq)
+                        )
                     }
                     .psycheSettingsFlatRow()
                 }
@@ -783,9 +786,8 @@ private struct SkillDetailView: View {
 
                 if let updateError {
                     Section {
-                        Text(updateError)
-                            .foregroundStyle(PsycheColors.statusErrorText)
-                            .settingsSectionFooter()
+                        PsycheNotice(title: Text(updateError), tone: .error)
+                            .psycheSettingsFlatRow()
                     }
                     .listSectionSeparator(.hidden)
                 }
@@ -818,8 +820,8 @@ private struct SkillDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button { shareSkill() } label: {
-                    PsycheIconView(.share, size: 17)
+                PsycheIconButton(icon: .share, label: Text(AppLocalized("Share")), emphasis: .plain) {
+                    shareSkill()
                 }
                 .disabled(skill == nil)
             }
@@ -868,10 +870,10 @@ private struct SkillDetailView: View {
         }
     }
 
-    private func usageFrequencyTone(_ freq: SkillStore.UsageFrequency) -> PsycheStatusPill.Tone {
+    private func usageFrequencyTone(_ freq: SkillStore.UsageFrequency) -> PsycheTone {
         switch freq {
         case .never:   return .neutral
-        case .low:     return .accent
+        case .low:     return .info
         case .regular: return .warning
         case .high:    return .success
         }
@@ -1032,12 +1034,7 @@ private struct SkillFileDetailView: View {
             .onChange(of: content) { _ in hasChanges = true }
             .overlay(alignment: .bottom) {
                 if let saveError {
-                    let shape = RoundedRectangle(cornerRadius: PsycheRadius.md, style: .continuous)
-                    Text(saveError)
-                        .foregroundStyle(PsycheColors.statusErrorText)
-                        .font(PsycheTypography.bodySmall)
-                        .padding(PsycheSpacing.sm)
-                        .modifier(PsycheFloatingGlassSurface(shape: shape, interactive: false))
+                    PsycheNotice(title: Text(saveError), tone: .error)
                         .padding(PsycheSpacing.lg)
                 }
             }

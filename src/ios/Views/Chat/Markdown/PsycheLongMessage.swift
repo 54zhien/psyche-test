@@ -78,7 +78,7 @@ struct PsycheLongMessage: View {
                             .font(.caption).monospacedDigit()
                         PsycheIconView(systemName: "chevron.right", size: 11)
                     }
-                    .foregroundStyle(outgoing ? Color.white : ChatColors.accent)
+                    .foregroundStyle(outgoing ? Color.white : PsycheColors.textPrimary)
                     .frame(minHeight: 32)
                     .contentShape(Rectangle())
                 }

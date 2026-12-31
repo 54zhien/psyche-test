@@ -53,7 +53,7 @@ struct ChatScrollIndicator: UIViewRepresentable {
             super.init(frame: frame)
             isUserInteractionEnabled = false
             accessibilityElementsHidden = true
-            thumb.backgroundColor = UIColor.label.withAlphaComponent(0.48)
+            thumb.backgroundColor = PsycheUIColors.scrollIndicator
             thumb.layer.cornerRadius = 1.5
             thumb.alpha = 0
             addSubview(thumb)

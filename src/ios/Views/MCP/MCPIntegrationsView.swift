@@ -16,34 +16,46 @@ struct MCPIntegrationsView: View {
     @State private var editingServer: MCPServerConfig?
     @State private var showAddForm = false
     @State private var showJSONImport = false
+    @State private var searchQuery = ""
     /// [T-mcp-tools-refresh] Server whose tools sheet is presented.
     @State private var toolsServer: MCPServerConfig?
     /// One-shot consumption of initialEditServerId.
     @State private var consumedInitialEdit = false
 
+    private var filteredServers: [MCPServerConfig] {
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return store.servers }
+        return store.servers.filter {
+            $0.id.localizedCaseInsensitiveContains(query)
+                || $0.transportSummary.localizedCaseInsensitiveContains(query)
+        }
+    }
+
     var body: some View {
         List {
             if store.servers.isEmpty {
                 Section {
-                    PsycheEmptyStateCard(
-                        systemImage: "square.stack.3d.up",
-                        title: "No MCP Servers",
-                        subtitle: "Add an MCP server to give the agent extra tools. Tap + to add one manually or import a JSON config."
-                    ) {
-                        Button {
-                            showAddForm = true
-                        } label: {
-                            PsycheLabel(AppLocalized("Add Server"), icon: .plus, iconSize: 15)
-                                .font(PsycheTypography.labelLarge)
-                        }
-                        .buttonStyle(PsychePrimaryCapsuleButtonStyle())
-                    }
+                    PsycheEmptyState(
+                        icon: .mcp,
+                        title: Text("No MCP Servers"),
+                        message: Text(AppLocalized("Add an MCP server to give the agent extra tools. Tap + to add one manually or import a JSON config.")),
+                        actionTitle: Text("Add Server")
+                    ) { showAddForm = true }
+                    .psycheSettingsFlatRow()
+                }
+                .listSectionSeparator(.hidden)
+            } else if filteredServers.isEmpty {
+                Section {
+                    PsycheEmptyState(
+                        icon: .search,
+                        title: Text(AppLocalized("No MCP servers match \"\(searchQuery)\"."))
+                    )
                     .psycheSettingsFlatRow()
                 }
                 .listSectionSeparator(.hidden)
             } else {
                 Section {
-                    ForEach(store.servers) { server in
+                    ForEach(filteredServers) { server in
                         Button {
                             editingServer = server
                         } label: {
@@ -70,7 +82,7 @@ struct MCPIntegrationsView: View {
                         }
                     }
                     .onDelete { offsets in
-                        let ids = offsets.map { store.servers[$0].id }
+                        let ids = offsets.map { filteredServers[$0].id }
                         for id in ids { store.delete(id: id) }
                     }
                 }
@@ -78,6 +90,14 @@ struct MCPIntegrationsView: View {
             }
         }
         .psycheSettingsFlatListCanvas()
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !store.servers.isEmpty {
+                PsycheSearchField(query: $searchQuery, prompt: Text(AppLocalized("Search MCP servers")))
+                    .padding(.horizontal, PsycheSpacing.lg)
+                    .padding(.vertical, PsycheSpacing.sm)
+                    .background(PsycheColors.bgCanvas)
+            }
+        }
         .navigationTitle(Text("MCP Integrations"))
         .navigationBarTitleDisplayMode(.inline)
         // Re-read servers.json on appear so a
@@ -151,9 +171,9 @@ struct MCPIntegrationsView: View {
                     Text(server.id)
                         .font(PsycheTypography.bodyLarge)
                         .foregroundStyle(PsycheColors.textPrimary)
-                    PsycheStatusPill(
-                        localized: server.isHTTP ? "HTTP" : (server.isSTDIO ? "STDIO" : "—"),
-                        tone: server.enabled ? .accent : .neutral
+                    PsycheStatusBadge(
+                        title: Text(verbatim: server.isHTTP ? "HTTP" : (server.isSTDIO ? "STDIO" : "—")),
+                        tone: server.enabled ? .info : .neutral
                     )
                 }
                 Text(server.transportSummary)
@@ -200,21 +220,21 @@ struct MCPToolsSheet: View {
                     .psycheSettingsFlatRow()
                 } else if let errorText {
                     Section {
-                        HStack(alignment: .top, spacing: PsycheSpacing.sm) {
-                            PsycheIconView(.warningCircle, size: 17)
-                                .foregroundStyle(PsycheColors.statusWarningText)
-                                .accessibilityHidden(true)
-                            Text(errorText)
-                                .font(PsycheTypography.bodyMedium)
-                                .foregroundStyle(PsycheColors.textPrimary)
-                        }
+                        PsycheNotice(
+                            title: Text(errorText),
+                            tone: .error,
+                            actionTitle: Text(AppLocalized("Retry")),
+                            action: { Task { await refresh() } }
+                        )
                         .psycheSettingsFlatRow()
                     }
                     .listSectionSeparator(.hidden)
                 } else if tools.isEmpty {
-                    Text("The server reported no tools.")
-                        .font(PsycheTypography.bodyMedium)
-                        .settingsSectionFooter()
+                    PsycheEmptyState(
+                        icon: .mcp,
+                        title: Text(AppLocalized("The server reported no tools."))
+                    )
+                    .psycheSettingsFlatRow()
                 } else {
                     Section {
                         ForEach(tools) { tool in
@@ -244,13 +264,10 @@ struct MCPToolsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button {
+                    PsycheIconButton(icon: .refresh, label: Text(AppLocalized("Refresh Tools")), emphasis: .plain) {
                         Task { await refresh() }
-                    } label: {
-                        PsycheIconView(.refresh, size: 17)
                     }
                     .disabled(isLoading)
-                    .accessibilityLabel(Text("Refresh tools"))
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(AppLocalized("Done")) { dismiss() }

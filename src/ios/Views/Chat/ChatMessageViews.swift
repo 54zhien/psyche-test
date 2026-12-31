@@ -2,106 +2,71 @@ import SwiftUI
 
 // MARK: - Context-menu preview
 
-/// Opaque, scrollable platter shown during a message's long press.
 struct MessageContextMenuPreview: View {
-    let text: String
-    var isUserMessage = false
-    var neighbors = BubbleNeighbors()
-
-    /// Width is now a CAP, not a fixed
-    /// size. A short user bubble ("ok") previously lifted into a full 360pt
-    /// platter; the platter now hugs the laid-out text width (measured by the
-    /// same GeometryReader that already measured height) and only long lines
-    /// wrap at this cap, iMessage-style.
-    private let maxCardWidth: CGFloat = 360
-    /// Long messages cap the platter to this fraction of screen height and
-    /// scroll inside; short messages size to content (min of the two).
-    private var maxCardHeight: CGFloat { UIScreen.main.bounds.height * 0.55 }
-
-    @State private var contentSize: CGSize = .zero
-
-    /// Hard cap on the characters handed to
-    /// the preview's `Text`.
-    ///
-    /// This platter is a lift-to-peek preview: it is capped to 55% of screen
-    /// height and scrolls, so only the first screenful is ever readable. But
-    /// the `Text` was given the WHOLE reply, and the `GeometryReader` below
-    /// forces SwiftUI to typeset all of it through CoreText — on the main
-    /// thread — just to produce `contentSize`. Cost is super-linear in length.
-    /// Measured at this exact font (16.5pt) and wrap width (360 - 2*16 = 328pt):
-    ///
-    ///      4,000 chars   0.25s
-    ///      8,000 chars   0.98s
-    ///     12,000 chars   1.63s
-    ///     20,000 chars   4.50s
-    ///     24,000 chars   6.48s     <- the reported 5591ms hang lands here
-    ///     30,000 chars  10.14s
-    ///     40,000 chars  17.96s
-    ///
-    /// which is the issue #284 foreground SIGKILL: a long reply, a main-thread
-    /// hang of 5591ms in CTLineCreateWithAttributedString ->
-    /// ResolvedStyledText.draw, watchdog kill, memory normal (not an OOM).
-    ///
-    /// Note the cost is driven by LENGTH, not by LaTeX: raw LaTeX source
-    /// measured FASTER than prose at equal length (40,000 chars of formula
-    /// source = 0.178s), because its long unspaced backslash runs produce far
-    /// fewer line-break opportunities than CJK, where nearly every character is
-    /// a break candidate. The reporter's LaTeX-heavy reply was simply a long
-    /// one. Capping the string keeps this flat at ~0.06s for any input size.
+    // Bound typesetting before the first layout pass. Long replies previously
+    // stalled CoreText long enough to trigger the watchdog (#284).
     private static let maxPreviewChars = 2000
+    private var maxCardHeight: CGFloat { UIScreen.main.bounds.height * 0.55 }
+    private let text: String
+    private let isUserMessage: Bool
+
+    init(text: String, isUserMessage: Bool = false) {
+        self.text = String(text.prefix(Self.maxPreviewChars))
+        self.isUserMessage = isUserMessage
+    }
+
+    init(assistantBlocks: [AssistantBlock]) {
+        // Stop reading text blocks as soon as the preview is full. Copy actions
+        // still use the complete reply.
+        let characters = assistantBlocks.lazy
+            .filter { $0.kind == .text }
+            .map(\.content)
+            .joined(separator: [Character]("\n\n"))
+        text = String(characters.prefix(Self.maxPreviewChars))
+        isUserMessage = false
+    }
 
     var body: some View {
-        let shown = text.isEmpty ? " " : String(text.prefix(Self.maxPreviewChars))
-        ScrollView(.vertical, showsIndicators: true) {
-            // No `.frame(maxWidth: .infinity)` here — the Text must report its
-            // NATURAL width so short messages yield a narrow platter. The wrap
-            // width comes from the ScrollView's width (the outer .frame below),
-            // which starts at the cap and shrinks to the measured content.
-            Text(shown)
-                .font(.system(size: FontSettings.shared.scaledMessage(16.5)))
-                .foregroundStyle(isUserMessage ? Color.white : PsycheColors.textPrimary)
-                .multilineTextAlignment(.leading)
-                .padding(.horizontal, isUserMessage ? UserMessageBubbleMetrics.horizontalPadding : BotBubbleMetrics.horizontal)
-                .padding(.vertical, BotBubbleMetrics.vertical)
-                .background(
-                    // Measure the laid-out text size so the platter can hug
-                    // content (short) or cap + wrap/scroll (long).
-                    GeometryReader { geo in
-                        Color.clear
-                            .preference(key: PreviewContentSizeKey.self, value: geo.size)
-                    }
-                )
+        let label = Text(verbatim: text.isEmpty ? " " : text)
+            .font(.system(size: FontSettings.shared.scaledMessage(16.5)))
+            .foregroundStyle(isUserMessage ? Color.white : PsycheColors.textPrimary)
+            .lineLimit(nil)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, PsycheSpacing.lg)
+            .padding(.vertical, 11)
+            .frame(minWidth: PsycheSpacing.s64)
+
+        PreviewBounds(maxCardHeight: maxCardHeight) {
+            ViewThatFits(in: .vertical) {
+                label
+                ScrollView(.vertical) {
+                    label.frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
         }
-        .onPreferenceChange(PreviewContentSizeKey.self) { contentSize = $0 }
-        // Size = content size, capped. Falls back to the caps until the first
-        // measurement lands so the platter never collapses to zero. The small
-        // width floor keeps an (attachment-only) empty-text preview from
-        // rendering as a sliver.
-        .frame(
-            width: contentSize.width > 0 ? min(max(contentSize.width, 60), maxCardWidth) : maxCardWidth,
-            height: contentSize.height > 0 ? min(contentSize.height, maxCardHeight) : maxCardHeight
-        )
-        .modifier(ContextMenuPreviewSurface(isUserMessage: isUserMessage, neighbors: neighbors))
+        // The system owns the only corner mask on the lifted preview.
+        .background(isUserMessage ? PsycheColors.bgUserBubble : PsycheColors.bgSecondary)
     }
-}
 
-/// Keep the preview opaque while matching the lifted bubble's corner radii.
-private struct ContextMenuPreviewSurface: ViewModifier {
-    let isUserMessage: Bool
-    let neighbors: BubbleNeighbors
+    /// UIKit can ask for an unconstrained ideal size. Give ViewThatFits a
+    /// finite proposal even then, but return the short label's actual width.
+    private struct PreviewBounds: Layout {
+        let maxCardHeight: CGFloat
 
-    func body(content: Content) -> some View {
-        let shape = ChatBubbleShape(side: isUserMessage ? .outgoing : .incoming, neighbors: neighbors)
-        if isUserMessage {
-            content
-                .modifier(UserBubbleSurface(neighbors: neighbors))
-                .background(PsycheColors.bgCanvas)
-                .clipShape(shape)
-        } else {
-            content
-                .background(PsycheColors.bgSecondary)
-                .background(PsycheColors.bgCanvas)
-                .clipShape(shape)
+        private func bounded(_ proposal: ProposedViewSize) -> ProposedViewSize {
+            let maxWidth: CGFloat = 340
+            let width = min(max(proposal.width ?? maxWidth, PsycheSpacing.s64), maxWidth)
+            return ProposedViewSize(width: width, height: maxCardHeight)
+        }
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            subviews[0].sizeThatFits(bounded(proposal))
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            // Reuse the wrap width so rounding cannot switch candidates mid-lift.
+            subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: bounded(proposal))
         }
     }
 }
@@ -115,14 +80,6 @@ extension EnvironmentValues {
     var chatSnapshotRendering: Bool {
         get { self[ChatSnapshotRenderingKey.self] }
         set { self[ChatSnapshotRenderingKey.self] = newValue }
-    }
-}
-
-private struct PreviewContentSizeKey: PreferenceKey {
-    static var defaultValue: CGSize = .zero
-    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
-        let next = nextValue()
-        value = CGSize(width: max(value.width, next.width), height: max(value.height, next.height))
     }
 }
 
@@ -193,7 +150,7 @@ struct ChatMessageRow: View {
                     PsycheIconView(.collapse, size: 10)
                 }
                 SearchHighlightText(message.content, key: searchKey())
-                    .font(.system(size: 12, weight: .medium))
+                    .font(PsycheTypography.bodySmall.weight(.medium))
                 if !message.isCompactLoading && message.compactSummary != nil {
                     Button {
                         let summary = message.compactSummary ?? ""
@@ -208,7 +165,7 @@ struct ChatMessageRow: View {
                     .buttonStyle(.plain)
                 }
             }
-            .foregroundStyle(.secondary)
+            .foregroundStyle(PsycheColors.textSecondary)
             .lineLimit(1)
             .fixedSize()
             VStack { Divider() }
@@ -235,10 +192,10 @@ struct ChatMessageRow: View {
                     PsycheIconView(systemName: icon, size: 10)
                 }
                 SearchHighlightText(message.content, key: searchKey())
-                    .font(.system(size: 12, weight: .medium))
+                    .font(PsycheTypography.bodySmall.weight(.medium))
                     .multilineTextAlignment(.center)
             }
-            .foregroundStyle(.secondary)
+            .foregroundStyle(PsycheColors.textSecondary)
             // No .lineLimit(1).fixedSize() here:
             // fixedSize forced the text to its full ideal width, so a long
             // systemInfo line (e.g. pre-v3 "Downloaded … to /var/psyche/… —
@@ -301,8 +258,8 @@ struct ChatMessageRow: View {
         }
         .modifier(PsycheOpenURLHandler())
         .contentShape(Rectangle())
-        // The hit area stays rectangular. The lift follows the bubble's shape.
-        .contentShape(.contextMenuPreview, ChatBubbleShape(side: .outgoing, neighbors: bubbleNeighbors))
+        // Give the source lift continuous corners independent of grouped rows.
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: PsycheRadius.card, style: .continuous))
         .contextMenu {
             Button {
                 UIPasteboard.general.string = message.content
@@ -363,9 +320,7 @@ struct ChatMessageRow: View {
                 }
             }
         } preview: {
-            // Opaque card so the
-            // long-press preview isn't transparent (see MessageContextMenuPreview).
-            MessageContextMenuPreview(text: userDisplayText, isUserMessage: true, neighbors: bubbleNeighbors)
+            MessageContextMenuPreview(text: userDisplayText, isUserMessage: true)
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, UserMessageBubbleMetrics.leading)

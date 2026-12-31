@@ -42,8 +42,8 @@ struct HomeFilterButton: View {
                     if controls.filter != nil {
                         Circle()
                             .fill(HomeGold.accent)
-                            .frame(width: 6, height: 6)
-                            .padding(13)
+                            .frame(width: PsycheSpacing.xsPlus, height: PsycheSpacing.xsPlus)
+                            .padding(PsycheSpacing.md)
                             .accessibilityHidden(true)
                     }
                 }
@@ -61,16 +61,9 @@ struct HomeFilterButton: View {
 }
 
 struct HomeRowSeparator: View {
-    @Environment(\.displayScale) private var displayScale
-
     var body: some View {
-        Rectangle()
-            .fill(HomeGold.rule)
-            .frame(height: 1 / displayScale)
-            .padding(.leading, HomeDockMetrics.rowAvatarSize + HomeDockMetrics.rowGap)
+        PsycheRule(inset: HomeDockMetrics.rowAvatarSize + HomeDockMetrics.rowGap)
             .padding(.horizontal, HomeDockMetrics.rowInset)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
     }
 }
 
@@ -85,19 +78,17 @@ private struct HomeFlatRow<Avatar: View, MenuContent: View>: View {
     @ViewBuilder let menu: () -> MenuContent
     let action: () -> Void
 
-    @ObservedObject private var fontSettings = FontSettings.shared
-
     var body: some View {
         Button(action: action) {
             HStack(alignment: .center, spacing: HomeDockMetrics.rowGap) {
                 avatar()
 
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                VStack(alignment: .leading, spacing: PsycheSpacing.xs) {
+                    HStack(alignment: .firstTextBaseline, spacing: PsycheSpacing.sm) {
                         HomeHighlightedText(
                             text: title,
                             query: highlightQuery,
-                            font: .system(size: fontSettings.scaledApp(16), weight: .semibold),
+                            font: PsycheTypography.titleMedium,
                             baseColor: HomeGold.ink
                         )
                         .lineLimit(1)
@@ -107,7 +98,7 @@ private struct HomeFlatRow<Avatar: View, MenuContent: View>: View {
                         Spacer(minLength: 0)
 
                         ConversationTimestamp(date: timestamp)
-                            .font(.system(size: fontSettings.scaledApp(12.5)))
+                            .font(PsycheTypography.bodySmall)
                             .foregroundStyle(HomeGold.timestamp)
                             .lineLimit(1)
                             .fixedSize()
@@ -116,7 +107,7 @@ private struct HomeFlatRow<Avatar: View, MenuContent: View>: View {
                     HomeHighlightedText(
                         text: subtitle,
                         query: highlightQuery,
-                        font: .system(size: fontSettings.scaledApp(14)),
+                        font: PsycheTypography.bodyMedium,
                         baseColor: HomeGold.secondary
                     )
                     .lineLimit(1)
@@ -126,7 +117,7 @@ private struct HomeFlatRow<Avatar: View, MenuContent: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, HomeDockMetrics.rowInset)
-            .padding(.vertical, 9)
+            .padding(.vertical, PsycheSpacing.smPlus)
             .contentShape(Rectangle())
         }
         .buttonStyle(PsychePressableButtonStyle())
@@ -369,8 +360,8 @@ struct HomeFirstBotGuide: View {
     @ObservedObject private var providers = ProviderConfigStore.shared
 
     var body: some View {
-        VStack(spacing: 22) {
-            HStack(spacing: 6) {
+        VStack(spacing: PsycheSpacing.xl) {
+            HStack(spacing: PsycheSpacing.xsPlus) {
                 BloubAvatar(name: "Iris", size: 42, live: false, shape: .iris, expression: .happy)
                     .rotationEffect(.degrees(-12))
                     .offset(y: 10)
@@ -382,9 +373,9 @@ struct HomeFirstBotGuide: View {
             .accessibilityHidden(true)
 
             if ready {
-                VStack(spacing: 8) {
+                VStack(spacing: PsycheSpacing.sm) {
                     Text("Create your first Bot")
-                        .font(.title2.bold())
+                        .font(PsycheTypography.headlineSmall)
                         .foregroundStyle(HomeGold.ink)
                         .accessibilityAddTraits(.isHeader)
                     Group {
@@ -394,29 +385,29 @@ struct HomeFirstBotGuide: View {
                             Text("Give your Bot a name and choose a model to start chatting.")
                         }
                     }
-                    .font(.subheadline)
+                    .font(PsycheTypography.bodyMedium)
                     .foregroundStyle(HomeGold.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 }
                 Button(action: create) {
-                    PsycheLabel("Create a Bot", icon: .plus, iconSize: 17)
-                        .font(.headline)
-                        .padding(.horizontal, 24)
-                        .padding(.vertical, 12)
-                        .frame(minHeight: 48)
+                    PsycheLabel("Create a Bot", icon: .plus, iconSize: PsycheIconMetrics.inline)
+                        .font(PsycheTypography.titleMedium)
+                        .padding(.horizontal, PsycheSpacing.xxl)
+                        .padding(.vertical, PsycheSpacing.md)
+                        .frame(minHeight: PsycheControlHeight.standard)
                         .floatingGlassControl(in: Capsule(), style: .selected)
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("home.createFirstBot")
             } else {
                 ProgressView("Loading…")
-                    .font(.subheadline)
+                    .font(PsycheTypography.bodyMedium)
                     .foregroundStyle(HomeGold.secondary)
             }
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: 320)
-        .padding(24)
+        .padding(PsycheSpacing.xxl)
     }
 }
 
@@ -443,10 +434,10 @@ struct HomeHistoryResults: View {
         VStack(alignment: .leading, spacing: 0) {
             if !shown.isEmpty {
                 Text("Chat history")
-                    .font(.subheadline.weight(.semibold))
+                    .font(PsycheTypography.labelLarge)
                     .foregroundStyle(PsycheColors.textSecondary)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 12)
+                    .padding(.horizontal, HomeDockMetrics.rowInset)
+                    .padding(.vertical, PsycheSpacing.md)
                     .accessibilityAddTraits(.isHeader)
                 LazyVStack(spacing: 0) {
                     ForEach(shown) { hit in
@@ -455,15 +446,16 @@ struct HomeHistoryResults: View {
                 }
             } else if !hasNameMatches, completed == key {
                 Text("No matches")
+                    .font(PsycheTypography.bodyMedium)
                     .foregroundStyle(PsycheColors.textSecondary)
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 44)
+                    .padding(.top, PsycheSpacing.xxxl)
                     .accessibilityIdentifier("home.search.empty")
             } else if completed != key {
                 // Keep a real row mounted in the lazy stack while the history
                 // request runs, even when no bot name matches.
                 ProgressView()
-                    .frame(maxWidth: .infinity, minHeight: 56)
+                    .frame(maxWidth: .infinity, minHeight: PsycheControlHeight.settingsRow)
             }
         }
         .task(id: key) {
@@ -486,24 +478,24 @@ struct HomeHistoryResults: View {
         Button {
             onOpenHit(hit)
         } label: {
-            HStack(spacing: 12) {
-                PsycheIconView(systemName: "bubble.left", size: 21)
-                    .frame(width: 40, height: 40)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
-                        Text(verbatim: title(for: hit) ?? "").font(.body.weight(.medium)).lineLimit(1)
+            HStack(spacing: PsycheSpacing.md) {
+                PsycheIconView(systemName: "bubble.left", size: PsycheIconMetrics.action)
+                    .frame(width: HomeDockMetrics.rowAvatarSize, height: HomeDockMetrics.rowAvatarSize)
+                VStack(alignment: .leading, spacing: PsycheSpacing.xs) {
+                    HStack(spacing: PsycheSpacing.sm) {
+                        Text(verbatim: title(for: hit) ?? "").font(PsycheTypography.bodyLarge.weight(.medium)).lineLimit(1)
                         Spacer()
                         ConversationTimestamp(date: hit.date)
-                            .font(.caption).foregroundStyle(PsycheColors.textTertiary)
+                            .font(PsycheTypography.bodySmall).foregroundStyle(PsycheColors.textTertiary)
                     }
-                    HomeHighlightedText(text: hit.snippet, query: query, font: .subheadline,
+                    HomeHighlightedText(text: hit.snippet, query: query, font: PsycheTypography.bodyMedium,
                                         baseColor: PsycheColors.textSecondary)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                 }
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
+            .padding(.horizontal, HomeDockMetrics.rowInset)
+            .padding(.vertical, PsycheSpacing.smPlus)
             .contentShape(Rectangle())
         }
         .buttonStyle(PsychePressableButtonStyle())

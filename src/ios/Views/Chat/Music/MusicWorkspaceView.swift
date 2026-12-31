@@ -59,20 +59,20 @@ private struct MusicOverview: View {
             VStack(alignment: .leading, spacing: 18) {
                 MusicStatus(state: state)
                 if let index {
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: PsycheSpacing.md) {
                         HStack {
-                            Text(AppLocalized("Library")).font(.title3.bold())
+                            Text(AppLocalized("Library")).font(PsycheTypography.titleLarge.bold())
                             Spacer()
                             Button { load() } label: { Image(systemName: "arrow.clockwise").frame(width: 44, height: 44) }
                                 .accessibilityLabel(AppLocalized("Refresh")).disabled(state.busy)
                         }
-                        HStack(spacing: 12) {
+                        HStack(spacing: PsycheSpacing.md) {
                             metric(index.songs.count, MusicSection.songs.title)
                             metric(artistCount, MusicSection.artists.title)
                             metric(albumCount, MusicSection.albums.title)
                         }
                         Text(String(format: AppLocalized("%ld hours of music · %ld plays"), Int(index.totalTime / 3600), index.plays))
-                            .foregroundStyle(.secondary).font(.footnote)
+                            .foregroundStyle(PsycheColors.textSecondary).font(PsycheTypography.sectionHeader)
                     }.libraryCard()
                 } else if !state.busy {
                     LibraryAction(title: AppLocalized("Open music library"), symbol: "music.note") { load() }
@@ -82,24 +82,24 @@ private struct MusicOverview: View {
                         MusicNavigationRow(title: AppLocalized("Import songs"), icon: "text.viewfinder",
                                            detail: AppLocalized("Text, screenshots and Apple Music links"))
                     }
-                    Divider().padding(.leading, 56)
+                    Divider().padding(.leading, PsycheSpacing.s56)
                     links([.catalog, .favorites, .playlists, .folders])
                 }.libraryCard()
-                Text(AppLocalized("Browse")).font(.headline).padding(.leading, 4)
+                Text(AppLocalized("Browse")).font(PsycheTypography.titleMedium).padding(.leading, PsycheSpacing.xs)
                 VStack(spacing: 0) { links([.songs, .artists, .albums, .genres, .downloaded]) }.libraryCard()
                 VStack(spacing: 0) { links([.recent, .recentlyPlayed, .mostPlayed, .unplayed]) }.libraryCard()
-                Text(AppLocalized("Compare recordings")).font(.headline).padding(.leading, 4)
+                Text(AppLocalized("Compare recordings")).font(PsycheTypography.titleMedium).padding(.leading, PsycheSpacing.xs)
                 VStack(spacing: 0) { links([.duplicates, .versions]) }.libraryCard()
                 VStack(spacing: 0) { links([.reviewInMusic, .settings]) }.libraryCard()
                 #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
-                Text(AppLocalized("Experimental music controls")).font(.headline).padding(.leading, 4)
+                Text(AppLocalized("Experimental music controls")).font(PsycheTypography.titleMedium).padding(.leading, PsycheSpacing.xs)
                 Text(AppLocalized("These controls use undocumented Apple Music APIs and may be unavailable on your device."))
-                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 4)
+                    .font(PsycheTypography.sectionHeader).foregroundStyle(PsycheColors.textSecondary).padding(.horizontal, PsycheSpacing.xs)
                 VStack(spacing: 0) { links([.deviceEdit, .movePlaylist, .playlistCover, .pins, .removeFavorite]) }.libraryCard()
                 VStack(spacing: 0) { links([.deviceSongs, .keepPlaylists, .rebuildPlaylists, .deviceAlbums, .devicePlaylists, .deleteFolder]) }.libraryCard()
                 #endif
             }
-            .buttonStyle(.plain).padding(16)
+            .buttonStyle(.plain).padding(PsycheSpacing.lg)
         }
         .musicReviewPage(MusicSection.home.title, state: state, ticket: ticket)
         .onAppear {
@@ -108,16 +108,16 @@ private struct MusicOverview: View {
     }
 
     private func metric(_ value: Int?, _ label: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(value?.formatted() ?? "—").font(.title2.weight(.semibold)).monospacedDigit()
+        VStack(alignment: .leading, spacing: PsycheSpacing.glassRim) {
+            Text(value?.formatted() ?? "—").font(PsycheTypography.headlineSmall.weight(.semibold)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.65)
-            Text(label).font(.footnote).foregroundStyle(.secondary)
+            Text(label).font(PsycheTypography.sectionHeader).foregroundStyle(PsycheColors.textSecondary)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func links(_ sections: [MusicSection]) -> some View {
         ForEach(sections, id: \.self) { page in
-            if page != sections.first { Divider().padding(.leading, 56) }
+            if page != sections.first { Divider().padding(.leading, PsycheSpacing.s56) }
             NavigationLink {
                 switch page {
                 case .songs, .recent, .recentlyPlayed, .mostPlayed, .unplayed, .duplicates, .versions, .reviewInMusic:
@@ -161,9 +161,9 @@ struct MusicAccessView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: PsycheSpacing.lg) {
                 MusicStatus(state: state)
-                VStack(spacing: 14) {
+                VStack(spacing: PsycheSpacing.mdPlus) {
                     if let subscription {
                         LabeledContent(AppLocalized("Catalog playback"),
                                        value: subscription.canPlayCatalogContent ? AppLocalized("Available") : AppLocalized("Unavailable"))
@@ -179,31 +179,31 @@ struct MusicAccessView: View {
                 }.libraryCard()
                 #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
                 if focus == .settings, !removalChecks.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(AppLocalized("Device support")).font(.headline)
+                    VStack(alignment: .leading, spacing: PsycheSpacing.md) {
+                        Text(AppLocalized("Device support")).font(PsycheTypography.titleMedium)
                         ForEach(removalSections, id: \.self) { section in
                             LabeledContent(section.title,
                                 value: removalChecks[section] == true ? AppLocalized("Detected") : AppLocalized("Unavailable"))
                         }
                         Text(AppLocalized("This checks for device support only. No music is removed. Some items may still be protected."))
-                            .font(.footnote).foregroundStyle(.secondary)
+                            .font(PsycheTypography.sectionHeader).foregroundStyle(PsycheColors.textSecondary)
                         if let deviceDetails {
                             DisclosureGroup(AppLocalized("Read-only device details")) {
                                 Text(verbatim: deviceDetails)
-                                    .font(.system(.caption, design: .monospaced))
+                                    .font(PsycheTypography.monoMeta)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .textSelection(.enabled)
-                                    .padding(.top, 8)
+                                    .padding(.top, PsycheSpacing.sm)
                             }
                         }
                     }.libraryCard()
                 }
                 #endif
-                Text(AppLocalized("Settings → Apps → Music")).font(.headline).padding(.leading, 4)
-                VStack(alignment: .leading, spacing: 12) {
+                Text(AppLocalized("Settings → Apps → Music")).font(PsycheTypography.titleMedium).padding(.leading, PsycheSpacing.xs)
+                VStack(alignment: .leading, spacing: PsycheSpacing.md) {
                     #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
                     Text(AppLocalized("Experimental controls change Music settings for future actions, including actions outside Psyche."))
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(PsycheTypography.sectionHeader).foregroundStyle(PsycheColors.textSecondary)
                     if focus != .favoriteAutoAdd {
                         playlistExplanation
                         ruleControl(.playlist)
@@ -219,7 +219,7 @@ struct MusicAccessView: View {
                     favoriteExplanation
                     #endif
                 }.libraryCard()
-            }.padding(16)
+            }.padding(PsycheSpacing.lg)
         }
         .musicReviewPage(focus.title, state: state, ticket: ticket)
         #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
@@ -245,15 +245,15 @@ struct MusicAccessView: View {
     }
 
     @ViewBuilder private var playlistExplanation: some View {
-        Text(AppLocalized("Add Playlist Songs")).font(.body.weight(.semibold))
+        Text(AppLocalized("Add Playlist Songs")).font(PsycheTypography.titleMedium)
         Text(AppLocalized("When enabled, songs you add to playlists also join your library."))
-            .font(.subheadline).foregroundStyle(.secondary)
+            .font(PsycheTypography.bodyMedium).foregroundStyle(PsycheColors.textSecondary)
     }
 
     @ViewBuilder private var favoriteExplanation: some View {
-        Text(AppLocalized("Add & Delete Favorite Songs")).font(.body.weight(.semibold))
+        Text(AppLocalized("Add & Delete Favorite Songs")).font(PsycheTypography.titleMedium)
         Text(AppLocalized("This can add favorites to your library and remove them from favorites when you delete library songs. Options vary by iOS version."))
-            .font(.subheadline).foregroundStyle(.secondary)
+            .font(PsycheTypography.bodyMedium).foregroundStyle(PsycheColors.textSecondary)
     }
 
     private func resetStatus() {
@@ -274,12 +274,12 @@ struct MusicAccessView: View {
     @ViewBuilder private func ruleControl(_ rule: PSLocalLibraryRule) -> some View {
         if let current = rules[rule] {
             HStack {
-                Text(ruleValue(current)).font(.subheadline.weight(.medium))
+                Text(ruleValue(current)).font(PsycheTypography.bodyMedium.weight(.medium))
                 Spacer()
                 if PSLocalCanChangeRule(rule) {
                     let change = LocalMusicRuleChange(rule: rule, expected: current)
                     Button(change.action) { proposal = change }
-                        .padding(.horizontal, 16).frame(minHeight: 44)
+                        .padding(.horizontal, PsycheSpacing.lg).frame(minHeight: 44)
                         .floatingGlassControl(in: Capsule())
                         .disabled(state.busy || ticket.committing)
                         .accessibilityLabel(change.action + " " + change.title)
@@ -287,7 +287,7 @@ struct MusicAccessView: View {
             }
         } else if !state.busy {
             Text(AppLocalized("Check the current value in Music settings. Psyche cannot change an unknown value."))
-                .font(.footnote).foregroundStyle(.secondary)
+                .font(PsycheTypography.sectionHeader).foregroundStyle(PsycheColors.textSecondary)
         }
     }
 
@@ -412,14 +412,16 @@ private struct MusicLibraryCategories: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
+            LazyVStack(alignment: .leading, spacing: PsycheSpacing.md) {
                 MusicQueryField(query: $query)
                 MusicStatus(state: state)
                 let search = MusicSearchTerms(query)
                 let filtered = items.filter { search.matches($0.name + " " + $0.detail) }
                 if !state.busy && filtered.isEmpty {
-                    Text(AppLocalized("No matches")).foregroundStyle(.secondary)
-                    Button(AppLocalized("Refresh")) { load() }
+                    PsycheEmptyState(
+                        icon: .search, title: Text(AppLocalized("No matches")),
+                        actionTitle: Text(AppLocalized("Refresh")), action: { load() }
+                    )
                 }
                 ForEach(filtered) { item in
                     NavigationLink {
@@ -428,7 +430,7 @@ private struct MusicLibraryCategories: View {
                         MusicNavigationRow(title: item.name, icon: section.symbol, detail: item.detail, artwork: item.artwork)
                     }.buttonStyle(.plain)
                 }
-            }.padding(16)
+            }.padding(PsycheSpacing.lg)
         }
         .musicReviewPage(section.title, state: state, ticket: ticket)
         .scrollDismissesKeyboard(.interactively)
@@ -482,7 +484,7 @@ private struct MusicSongBrowser: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
+            LazyVStack(alignment: .leading, spacing: PsycheSpacing.md) {
                 MusicQueryField(query: $query)
                 MusicStatus(state: state)
                 if page == .duplicates || page == .versions {
@@ -494,17 +496,16 @@ private struct MusicSongBrowser: View {
                 if filtering { ProgressView().frame(maxWidth: .infinity) }
                 if !state.busy && !filtering && index != nil {
                     if groups.isEmpty {
-                        Text(AppLocalized("No matches")).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity).padding(.top, 40)
+                        PsycheEmptyState(icon: .search, title: Text(AppLocalized("No matches")))
                     } else {
                         HStack {
                             Text(String(format: AppLocalized("%ld songs"), groups.reduce(0) { $0 + $1.songs.count }))
-                                .font(.subheadline).foregroundStyle(.secondary)
+                                .font(PsycheTypography.bodyMedium).foregroundStyle(PsycheColors.textSecondary)
                             Spacer()
                             if page != .reviewInMusic {
                                 Button(selected.isEmpty ? AppLocalized("Select all") : AppLocalized("Clear selection")) {
                                     selected = selected.isEmpty ? Set(groups.flatMap { $0.songs.map(\.id) }) : []
-                                }.font(.subheadline.weight(.medium))
+                                }.font(PsycheTypography.bodyMedium.weight(.medium))
                             }
                         }
                     }
@@ -518,7 +519,7 @@ private struct MusicSongBrowser: View {
                         }
                     }
                 }
-            }.padding(16)
+            }.padding(PsycheSpacing.lg)
         }
         .scrollDismissesKeyboard(.interactively)
         .refreshable {
@@ -582,10 +583,10 @@ private struct MusicSongBrowser: View {
 
     #if (DEBUG && PSYCHE_LOCAL_MUSIC) || PSYCHE_TESTFLIGHT_MUSIC
     private var selectionBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: PsycheSpacing.smPlus) {
             Button { adding = true } label: {
                 Label(String(format: AppLocalized("Add to playlist (%ld)"), selected.count), systemImage: "text.badge.plus")
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, PsycheSpacing.md)
                     .frame(maxWidth: .infinity, minHeight: 46)
                     .floatingGlassControl(in: Capsule(), style: .selected)
             }
@@ -602,11 +603,11 @@ private struct MusicSongBrowser: View {
                     .contentShape(Capsule())
             }
         }
-        .font(.subheadline.weight(.semibold))
+        .font(PsycheTypography.labelLarge)
         .buttonStyle(.plain)
         .disabled(state.busy || ticket.committing)
-        .padding(.horizontal, 16).padding(.vertical, 10)
-        .background(.thinMaterial)
+        .padding(.horizontal, PsycheSpacing.lg).padding(.vertical, PsycheSpacing.smPlus)
+        .background(PsycheColors.bgCanvas)
     }
     #endif
 
@@ -616,26 +617,26 @@ private struct MusicSongBrowser: View {
             if open { expanded.remove(group.id) } else { expanded.insert(group.id) }
         } label: {
             HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(group.title).font(.headline).multilineTextAlignment(.leading)
-                    if !group.subtitle.isEmpty { Text(group.subtitle).font(.footnote).foregroundStyle(.secondary) }
+                VStack(alignment: .leading, spacing: PsycheSpacing.glassRim) {
+                    Text(group.title).font(PsycheTypography.titleMedium).multilineTextAlignment(.leading)
+                    if !group.subtitle.isEmpty { Text(group.subtitle).font(PsycheTypography.sectionHeader).foregroundStyle(PsycheColors.textSecondary) }
                 }
                 Spacer()
-                Text(group.songs.count.formatted()).monospacedDigit().foregroundStyle(.secondary)
-                Image(systemName: open ? "chevron.up" : "chevron.down").font(.caption.bold())
+                Text(group.songs.count.formatted()).monospacedDigit().foregroundStyle(PsycheColors.textSecondary)
+                Image(systemName: open ? "chevron.up" : "chevron.down").font(PsycheTypography.captionBold)
             }.libraryCard()
         }.buttonStyle(.plain)
     }
 
     private func handoff(_ song: Song) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: PsycheSpacing.smPlus) {
             MusicMatchTitle(song: song)
             if let url = MusicLibraryService.musicLink(song.url) {
                 Link(destination: url) { Label(AppLocalized("Open in Music"), systemImage: "arrow.up.right.square") }
                     .frame(minHeight: 44)
             } else {
                 Text(song.title + " — " + song.artistName).textSelection(.enabled)
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .font(PsycheTypography.bodyMedium).foregroundStyle(PsycheColors.textSecondary)
                 Button { catalogSearch = song } label: {
                     Label(MusicSection.catalog.title, systemImage: "magnifyingglass").frame(minHeight: 44)
                 }
@@ -649,20 +650,20 @@ private struct MusicSongBrowser: View {
             Button {
                 if !selected.insert(song.id).inserted { selected.remove(song.id) }
             } label: {
-                HStack(spacing: 10) {
+                HStack(spacing: PsycheSpacing.smPlus) {
                     Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .font(.title2)
-                        .foregroundStyle(isSelected ? PsycheColors.messageHighlight : Color(uiColor: .tertiaryLabel))
+                        .font(PsycheTypography.headlineSmall.weight(.regular))
+                        .foregroundStyle(isSelected ? PsycheColors.messageHighlight : PsycheColors.textTertiary)
                         .accessibilityHidden(true)
                     Group {
                         if let artwork = song.artwork {
                             ArtworkImage(artwork, width: 52, height: 52)
                         } else {
-                            Image(systemName: "music.note").foregroundStyle(.secondary)
-                                .frame(width: 52, height: 52).background(PsycheSettingsPalette.recess)
+                            Image(systemName: "music.note").foregroundStyle(PsycheColors.textSecondary)
+                                .frame(width: 52, height: 52).background(PsycheColors.bgRecess)
                         }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: PsycheRadius.md, style: .continuous))
                     .accessibilityHidden(true)
                     songDetails(song)
                 }
@@ -674,7 +675,7 @@ private struct MusicSongBrowser: View {
             Button {
                 state.run(ticket) { try await MusicLibraryService.play([song]) }
             } label: {
-                Image(systemName: "play.fill").font(.subheadline)
+                Image(systemName: "play.fill").font(PsycheTypography.bodyMedium)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityLabel(AppLocalized("Play")).disabled(state.busy || song.playParameters == nil)
             Menu {
@@ -696,22 +697,22 @@ private struct MusicSongBrowser: View {
             } label: {
                 Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(state.busy).accessibilityLabel(AppLocalized("Song options"))
-        }.padding(.vertical, 2)
+        }.padding(.vertical, PsycheSpacing.xxs)
     }
 
     private func songDetails(_ song: Song) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(song.title).font(.body.weight(.medium))
+        VStack(alignment: .leading, spacing: PsycheSpacing.glassRim) {
+            Text(song.title).font(PsycheTypography.bodyLarge.weight(.medium))
             Text([song.artistName, song.albumTitle].compactMap { $0 }.joined(separator: " · "))
-                .font(.subheadline).foregroundStyle(.secondary)
-            HStack(spacing: 8) {
+                .font(PsycheTypography.bodyMedium).foregroundStyle(PsycheColors.textSecondary)
+            HStack(spacing: PsycheSpacing.sm) {
                 if let value = song.duration, let seconds = Int(exactly: value.rounded()) {
                     Text(String(format: "%d:%02d", seconds / 60, seconds % 60))
                 }
                 if let count = song.playCount { Text(String(format: AppLocalized("%ld plays"), count)) }
                 if page == .recent, let date = song.libraryAddedDate { Text(date, style: .date) }
                 if page == .recentlyPlayed, let date = song.lastPlayedDate { Text(date, style: .relative) }
-            }.font(.caption).foregroundStyle(.tertiary).monospacedDigit()
+            }.font(PsycheTypography.bodySmall).foregroundStyle(PsycheColors.textTertiary).monospacedDigit()
         }.lineLimit(1)
     }
 

@@ -142,9 +142,8 @@ struct BotAPISettingsView: View {
                     .font(PsycheTypography.bodyLarge)
                     .foregroundStyle(PsycheColors.textPrimary)
                 Spacer(minLength: 8)
-                Text(verbatim: service.statusDescription)
-                    .font(.footnote)
-                    .foregroundStyle(service.isRunning ? Color.green : PsycheColors.textSecondary)
+                PsycheStatusBadge(title: Text(verbatim: service.statusDescription),
+                                  tone: service.isRunning ? .success : .neutral)
                     .multilineTextAlignment(.trailing)
             }
             .settingsListCardRow()
@@ -269,9 +268,10 @@ struct BotAPISettingsView: View {
                     Text(endpoint.name)
                         .font(PsycheTypography.bodyLarge.weight(.semibold))
                         .foregroundStyle(PsycheColors.textPrimary)
-                    Text(verbatim: endpoint.enabled ? AppLocalized("Enabled") : AppLocalized("Disabled"))
-                        .font(.caption)
-                        .foregroundStyle(endpoint.enabled ? Color.green : PsycheColors.textSecondary)
+                    PsycheStatusBadge(
+                        title: Text(verbatim: endpoint.enabled ? AppLocalized("Enabled") : AppLocalized("Disabled")),
+                        tone: endpoint.enabled ? .success : .neutral
+                    )
                 }
                 Spacer(minLength: 8)
                 Toggle(

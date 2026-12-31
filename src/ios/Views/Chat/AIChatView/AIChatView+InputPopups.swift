@@ -264,7 +264,7 @@ extension AIChatView {
                     .lineLimit(1)
                     .padding(.horizontal, PsycheSpacing.xsPlus)
                     .padding(.vertical, PsycheSpacing.xxs)
-                    .background(PsycheSettingsPalette.recess, in: Capsule())
+                    .background(PsycheColors.bgRecess, in: Capsule())
             }
             .padding(.horizontal, PsycheSpacing.md)
             .frame(minHeight: 60)

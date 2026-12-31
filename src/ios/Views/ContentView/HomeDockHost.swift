@@ -41,7 +41,7 @@ struct HomeSettingsChrome: ViewModifier {
                         if #available(iOS 26.0, *), !MacOS27GlassWorkaround.isActive {
                             icon
                         } else {
-                            icon.frame(width: 44, height: 44)
+                            icon.frame(width: PsycheControlHeight.standard, height: PsycheControlHeight.standard)
                                 .modifier(PsycheFloatingGlassSurface(shape: Circle(), interactive: true))
                         }
                     }

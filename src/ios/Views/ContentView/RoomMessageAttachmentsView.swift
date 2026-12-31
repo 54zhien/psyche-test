@@ -163,10 +163,13 @@ struct RoomMessageAttachmentsView: View {
                 }
                 if hiddenCount > 0 {
                     ZStack {
-                        Color.black.opacity(0.52)
+                        PsycheColors.bgScrim
                         Text(verbatim: "+\(hiddenCount)")
                             .font(PsycheTypography.titleMedium)
-                            .foregroundStyle(.white)
+                            .foregroundStyle(PsycheColors.textPrimary)
+                            .padding(.horizontal, PsycheSpacing.smPlus)
+                            .padding(.vertical, PsycheSpacing.xs)
+                            .background(PsycheColors.bgElevatedPrimary, in: Capsule())
                     }
                 }
             }
@@ -188,10 +191,10 @@ struct RoomMessageAttachmentsView: View {
         VStack {
             Spacer(minLength: 0)
             HStack(alignment: .center, spacing: PsycheSpacing.xs) {
-                PsycheIconView(.play, size: 11)
+                PsycheIconView(.play, size: PsycheIconMetrics.badge)
                     .foregroundStyle(.white)
                     .frame(width: 22, height: 22)
-                    .background(Circle().fill(Color.black.opacity(0.55)))
+                    .background(Circle().fill(Color(uiColor: PsycheUIColors.mediaBadgeScrim)))
                 Spacer(minLength: 0)
                 if let duration = attachment.duration, duration > 0, duration.isFinite {
                     Text(verbatim: MediaDurationFormatter.string(from: duration))
@@ -199,7 +202,7 @@ struct RoomMessageAttachmentsView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, PsycheSpacing.xsPlus)
                         .padding(.vertical, PsycheSpacing.xxs)
-                        .background(Capsule().fill(Color.black.opacity(0.55)))
+                        .background(Capsule().fill(Color(uiColor: PsycheUIColors.mediaBadgeScrim)))
                 }
             }
             .padding(PsycheSpacing.xsPlus)
@@ -291,7 +294,7 @@ private struct RoomAttachmentFileRow: View {
         .padding(.vertical, PsycheSpacing.sm)
         .frame(maxWidth: 232, alignment: .leading)
         .background(
-            PsycheColors.bgUserBubble,
+            PsycheColors.bgRecess,
             in: RoundedRectangle(cornerRadius: PsycheRadius.control, style: .continuous)
         )
         .overlay {

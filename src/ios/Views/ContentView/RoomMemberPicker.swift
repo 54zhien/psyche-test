@@ -33,11 +33,11 @@ struct RoomMemberPicker: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 8) {
+        VStack(spacing: PsycheSpacing.md) {
+            HStack(spacing: PsycheSpacing.sm) {
                 Button { dismiss() } label: {
                     PsycheIconView(.chevronLeft)
-                        .frame(width: 44, height: 44)
+                        .frame(width: PsycheControlHeight.standard, height: PsycheControlHeight.standard)
                         .modifier(PsycheFloatingGlassSurface(shape: Circle(), interactive: true))
                 }
                 .accessibilityLabel(Text("Cancel"))
@@ -47,10 +47,10 @@ struct RoomMemberPicker: View {
                         Task { await create() }
                     } label: {
                         Text("Create")
-                            .font(.body.weight(.semibold))
+                            .font(PsycheTypography.titleMedium)
                             .fixedSize()
-                            .padding(.horizontal, 16)
-                            .frame(height: 46)
+                            .padding(.horizontal, PsycheSpacing.lg)
+                            .frame(height: PsycheControlHeight.standard)
                             .foregroundStyle(PsycheColors.glassAction)
                             .modifier(PsycheFloatingGlassSurface(shape: Capsule()))
                     }
@@ -59,10 +59,10 @@ struct RoomMemberPicker: View {
                 }
             }
             .buttonStyle(.plain)
-            .padding(.horizontal, 14)
-            .padding(.top, 6)
+            .padding(.horizontal, PsycheSpacing.mdPlus)
+            .padding(.top, PsycheSpacing.xsPlus)
             if let failure {
-                Text(verbatim: failure).foregroundStyle(PsycheColors.statusErrorText)
+                Text(verbatim: failure).font(PsycheTypography.bodyMedium).foregroundStyle(PsycheColors.statusErrorText)
                     .padding(.horizontal)
             }
             ScrollView {
@@ -70,19 +70,20 @@ struct RoomMemberPicker: View {
                     let results = matches
                     Text("Available Bots")
                         .settingsHeading()
-                        .padding(.horizontal, 18)
-                        .padding(.top, 12)
-                        .padding(.bottom, 8)
+                        .padding(.horizontal, PsycheSpacing.lg)
+                        .padding(.top, PsycheSpacing.md)
+                        .padding(.bottom, PsycheSpacing.sm)
                     if results.isEmpty {
                         Text(LocalizedStringKey(query.isEmpty ? "No available Bots" : "No matches"))
+                            .font(PsycheTypography.bodyMedium)
                             .foregroundStyle(PsycheColors.textSecondary)
-                            .padding(.top, 36)
+                            .padding(.top, PsycheSpacing.s36)
                     }
                     ForEach(results) { bot in
                         memberRow(bot)
                         if bot.id != results.last?.id {
-                            PsycheSettingsDivider(leadingInset: 78)
-                                .padding(.trailing, 18)
+                            PsycheRule(inset: PsycheSpacing.lg + PsycheSpacing.s48 + PsycheSpacing.md)
+                                .padding(.trailing, PsycheSpacing.lg)
                         }
                     }
                 }
@@ -112,25 +113,25 @@ struct RoomMemberPicker: View {
         ScrollViewReader { proxy in
             GeometryReader { geometry in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: PsycheSpacing.xsPlus) {
                         if members.isEmpty {
                             PsycheIconView(systemName: "magnifyingglass", size: PsycheIconMetrics.compact)
                                 .foregroundStyle(PsycheColors.textSecondary)
-                                .padding(.leading, 6)
+                                .padding(.leading, PsycheSpacing.xsPlus)
                         }
                         ForEach(members) { bot in
                             Button { toggle(bot) } label: {
-                                HStack(spacing: 4) {
+                                HStack(spacing: PsycheSpacing.xs) {
                                     portrait(bot, size: 26)
                                     Text(verbatim: bot.name).lineLimit(1).frame(maxWidth: 100)
-                                    PsycheIconView(systemName: "xmark", size: 14)
+                                    PsycheIconView(systemName: "xmark", size: PsycheIconMetrics.badge)
                                 }
-                                .font(.subheadline.weight(.medium))
-                                .padding(.leading, 4)
-                                .padding(.trailing, 8)
-                                .frame(height: 36)
+                                .font(PsycheTypography.bodyMedium.weight(.medium))
+                                .padding(.leading, PsycheSpacing.xs)
+                                .padding(.trailing, PsycheSpacing.sm)
+                                .frame(height: PsycheControlHeight.compact)
                                 .modifier(PsycheFloatingGlassSurface(shape: Capsule()))
-                                .frame(height: 44)
+                                .frame(height: PsycheControlHeight.standard)
                             }
                             .accessibilityIdentifier("room.remove." + bot.id)
                             .accessibilityLabel(Text("Remove from selection") + Text(verbatim: " " + bot.name))
@@ -146,11 +147,11 @@ struct RoomMemberPicker: View {
                             })
                             .frame(width: members.isEmpty ? max(70, geometry.size.width - 52)
                                    : (query.isEmpty ? 30 : max(90, geometry.size.width * 0.55)))
-                            .frame(height: 48)
+                            .frame(height: PsycheSpacing.s48)
                             .accessibilityIdentifier("room.search")
                             .id("room.search")
                     }
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, PsycheSpacing.sm)
                 }
                 .scrollDismissesKeyboard(.never)
                 .onChange(of: selected) { _ in
@@ -164,7 +165,7 @@ struct RoomMemberPicker: View {
                 }
             }
         }
-        .frame(height: 48)
+        .frame(height: PsycheSpacing.s48)
         .clipShape(Capsule())
         .modifier(PsycheFloatingGlassSurface(shape: Capsule(), interactive: false))
         .contentShape(Capsule())
@@ -174,15 +175,15 @@ struct RoomMemberPicker: View {
     private func memberRow(_ bot: BotProfile) -> some View {
         let chosen = selected.contains(bot.id)
         return Button { toggle(bot) } label: {
-            HStack(spacing: 12) {
-                portrait(bot, size: 48)
-                Text(verbatim: bot.name).font(.body.weight(.medium)).lineLimit(1)
+            HStack(spacing: PsycheSpacing.md) {
+                portrait(bot, size: PsycheSpacing.s48)
+                Text(verbatim: bot.name).font(PsycheTypography.bodyLarge.weight(.medium)).lineLimit(1)
                 Spacer()
-                PsycheIconView(chosen ? .checkCircleFilled : .circle, size: 22)
-                    .foregroundStyle(chosen ? PsycheColors.textAccent : PsycheColors.iconTertiary)
+                PsycheIconView(chosen ? .checkCircleFilled : .circle, size: PsycheIconMetrics.action)
+                    .foregroundStyle(chosen ? PsycheColors.roomAccent : PsycheColors.iconTertiary)
             }
-            .padding(.horizontal, 18)
-            .frame(minHeight: 64)
+            .padding(.horizontal, PsycheSpacing.lg)
+            .frame(minHeight: PsycheSpacing.s64)
             .contentShape(Rectangle())
         }
         .buttonStyle(PsychePressableButtonStyle())

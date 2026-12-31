@@ -8,19 +8,19 @@ struct RoomConversationStarters: View {
     let introduce: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
+        PsycheCard(padding: 0, spacing: 0) {
             Button { ask(nil) } label: {
                 row("Ask everyone", icon: "person.2", accessory: "arrow.up.right")
             }
             .accessibilityIdentifier("room.start.everyone")
             if members.count == 1, let bot = members.first {
-                PsycheSettingsDivider(leadingInset: 48)
+                PsycheRule(inset: PsycheSpacing.lg + PsycheIconMetrics.prominent + PsycheSpacing.md)
                 Button { ask(bot) } label: {
                     row("Ask @\(bot.name)", icon: "at", accessory: "arrow.up.right")
                 }
                 .accessibilityIdentifier("room.start.member")
             } else if members.count > 1 {
-                PsycheSettingsDivider(leadingInset: 48)
+                PsycheRule(inset: PsycheSpacing.lg + PsycheIconMetrics.prominent + PsycheSpacing.md)
                 Menu {
                     ForEach(members) { bot in
                         Button { ask(bot) } label: { Text(verbatim: bot.name) }
@@ -30,7 +30,7 @@ struct RoomConversationStarters: View {
                 }
                 .accessibilityIdentifier("room.start.member")
             }
-            PsycheSettingsDivider(leadingInset: 48)
+            PsycheRule(inset: PsycheSpacing.lg + PsycheIconMetrics.prominent + PsycheSpacing.md)
             Button(action: introduce) {
                 row("Introduce yourselves", icon: "bubble.left.and.bubble.right", accessory: "arrow.up.right")
             }
@@ -41,24 +41,24 @@ struct RoomConversationStarters: View {
     }
 
     private func row(_ title: LocalizedStringKey, icon: String, accessory: String) -> some View {
-        HStack(spacing: 12) {
-            PsycheIconView(systemName: icon, size: 19)
-                .foregroundStyle(PsycheColors.iconSecondary)
-                .frame(width: 24)
+        HStack(spacing: PsycheSpacing.md) {
+            PsycheIconView(systemName: icon, size: PsycheIconMetrics.menu)
+                .foregroundStyle(PsycheColors.roomAccent)
+                .frame(width: PsycheIconMetrics.prominent)
                 .accessibilityHidden(true)
             Text(title)
                 .font(PsycheTypography.bodyMedium)
                 .foregroundStyle(PsycheColors.textPrimary)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 2)
-            PsycheIconView(systemName: accessory, size: 14)
+            Spacer(minLength: PsycheSpacing.xxs)
+            PsycheIconView(systemName: accessory, size: PsycheIconMetrics.badge)
                 .foregroundStyle(PsycheColors.iconTertiary)
                 .accessibilityHidden(true)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 10)
-        .frame(minHeight: 52)
+        .padding(.horizontal, PsycheSpacing.lg)
+        .padding(.vertical, PsycheSpacing.smPlus)
+        .frame(minHeight: PsycheControlHeight.settingsRow)
         .contentShape(Rectangle())
     }
 }

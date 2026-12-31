@@ -137,10 +137,9 @@ struct SyncMigrationDetailView: View {
             // Top status — always visible while v2 is enabled.
             Section {
                 LabeledContent("iCloud Sync") {
-                    PsycheStatusPill(
-                        vm.v2Enabled ? "On" : "Off",
-                        tone: vm.v2Enabled ? .success : .neutral,
-                        dotColor: vm.v2Enabled ? PsycheColors.connectionReady : nil
+                    PsycheStatusBadge(
+                        title: Text(vm.v2Enabled ? "On" : "Off"),
+                        tone: vm.v2Enabled ? .success : .neutral
                     )
                 }
                 .psycheSettingsFlatRow()
@@ -318,14 +317,9 @@ struct SyncMigrationDetailView: View {
                         Text("Eligible records")
                     }
                     .psycheSettingsFlatRow()
-                    Button {
+                    PsycheActionButton(Text("Migrate History to iCloud"), icon: .cloudSync) {
                         showRequestMigrationConfirm = true
-                    } label: {
-                        Text("Migrate History to iCloud")
-                            .font(PsycheTypography.labelLarge)
-                            .frame(maxWidth: .infinity, alignment: .center)
                     }
-                    .buttonStyle(PsychePrimaryCapsuleButtonStyle())
                     .psycheSettingsFlatRow()
                 } header: {
                     Text("Historical Data")
@@ -358,14 +352,9 @@ struct SyncMigrationDetailView: View {
                         Text("Migration canceled. Tap to resume backfilling local history.")
                             .settingsSectionFooter()
                     }
-                    Button {
+                    PsycheActionButton(Text(vm.lastFailureMessage != nil ? "Retry Migration" : "Resume Migration"), icon: .refresh) {
                         showRequestMigrationConfirm = true
-                    } label: {
-                        Text(vm.lastFailureMessage != nil ? "Retry Migration" : "Resume Migration")
-                            .font(PsycheTypography.labelLarge)
-                            .frame(maxWidth: .infinity, alignment: .center)
                     }
-                    .buttonStyle(PsychePrimaryCapsuleButtonStyle())
                     .psycheSettingsFlatRow()
                 } header: {
                     Text("Migration")
@@ -407,18 +396,13 @@ struct SyncMigrationDetailView: View {
                                 .foregroundStyle(PsycheColors.textSecondary)
                         }
                         .psycheSettingsFlatRow()
-                        Button {
+                        PsycheActionButton(Text("Continue Migration"), icon: .play, emphasis: .primary) {
                             Task { await MigrationEngine.shared.resumeIfSuspended(trigger: "continueButton", force: true) }
                             Task {
                                 try? await Task.sleep(nanoseconds: 500_000_000)
                                 await refresh()
                             }
-                        } label: {
-                            Text("Continue Migration")
-                                .font(PsycheTypography.labelLarge)
-                                .frame(maxWidth: .infinity, alignment: .center)
                         }
-                        .buttonStyle(PsychePrimaryCapsuleButtonStyle())
                         .psycheSettingsFlatRow()
                     } else {
                         if let line = migrationActivityLine(m.activity) {
@@ -804,7 +788,7 @@ struct SyncMigrationDetailView: View {
     private func zoneRowView(_ row: ZoneRow) -> some View {
         let inFlight = zoneDeleteInProgress == row.name
         HStack(spacing: PsycheSpacing.smPlus) {
-            PsycheStatusPill(localized: badgeText(for: row.kind), tone: badgeTone(for: row.kind))
+            PsycheStatusBadge(title: Text(verbatim: badgeText(for: row.kind)), tone: badgeTone(for: row.kind))
             VStack(alignment: .leading, spacing: PsycheSpacing.xxs) {
                 HStack(spacing: PsycheSpacing.xs) {
                     Text(row.name)
@@ -880,7 +864,7 @@ struct SyncMigrationDetailView: View {
         case .other:  return "?"
         }
     }
-    private func badgeTone(for kind: ZoneRow.Kind) -> PsycheStatusPill.Tone {
+    private func badgeTone(for kind: ZoneRow.Kind) -> PsycheTone {
         switch kind {
         case .v2:     return .success
         case .v1:     return .warning
@@ -1022,39 +1006,14 @@ struct SyncMigrationDetailView: View {
 
     @ViewBuilder
     private var upgradeTipsBanner: some View {
-        let shape = RoundedRectangle(cornerRadius: PsycheRadius.control, style: .continuous)
-        HStack(alignment: .top, spacing: PsycheSpacing.smPlus) {
-            PsycheIconView(systemName: "lightbulb.fill", size: PsycheIconMetrics.badge)
-                .foregroundStyle(PsycheColors.statusWarningText)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: PsycheSpacing.xs) {
-                Text("iCloud Sync upgraded to v2")
-                    .font(PsycheTypography.labelMedium)
-                    .foregroundStyle(PsycheColors.textPrimary)
-                Text("To improve sync experience and reduce iCloud storage, we've upgraded the sync engine. Historical data is being migrated automatically — this may consume some extra battery or cellular data. You can cancel migration any time below.")
-                    .font(PsycheTypography.bodySmall)
-                    .foregroundStyle(PsycheColors.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-            Button {
+        PsycheNotice(
+            title: Text("iCloud Sync upgraded to v2"),
+            message: Text("To improve sync experience and reduce iCloud storage, we've upgraded the sync engine. Historical data is being migrated automatically — this may consume some extra battery or cellular data. You can cancel migration any time below."),
+            tone: .warning,
+            dismiss: {
                 tipsDismissed = true
-            } label: {
-                PsycheIconView(systemName: "xmark", size: PsycheIconMetrics.badge)
-                    .foregroundStyle(PsycheColors.iconSecondary)
-                    .frame(width: 24, height: 24)
             }
-            .buttonStyle(PsychePressableButtonStyle())
-            .accessibilityLabel(Text("Dismiss"))
-        }
-        .padding(.horizontal, PsycheSpacing.lg)
-        .padding(.vertical, PsycheSpacing.md)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(shape.fill(PsycheColors.statusWarningBg))
-        .overlay {
-            shape.strokeBorder(PsycheColors.borderLight, lineWidth: PsycheSpacing.px)
-                .allowsHitTesting(false)
-        }
+        )
     }
 
     private func progressRow(title: String, done: Int, total: Int) -> some View {

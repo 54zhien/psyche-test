@@ -9,56 +9,58 @@ struct SyncLogView: View {
         List {
             Section {
                 Text("Sync events are recorded as iCloud sync sends and receives data. Up to 1,000 entries are kept.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(PsycheTypography.bodySmall)
+                    .foregroundStyle(PsycheColors.textSecondary)
             }
             if store.entries.isEmpty {
-                Text("No sync events yet.")
-                    .foregroundStyle(.secondary)
-                    .font(.callout)
+                PsycheEmptyState(icon: .sync, title: Text("No sync events yet."))
+                    .listRowBackground(Color.clear)
             } else {
                 ForEach(store.entries) { entry in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
+                    PsycheCard(padding: PsycheSpacing.md, spacing: PsycheSpacing.xs) {
+                        HStack(spacing: PsycheSpacing.sm) {
                             directionBadge(entry.direction)
                             Text(entry.recordType)
-                                .font(.system(.subheadline, weight: .semibold))
+                                .font(PsycheTypography.labelLarge)
+                                .foregroundStyle(PsycheColors.textPrimary)
                             Spacer()
                             Text(entry.timestamp, format: .dateTime.hour().minute().second())
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
+                                .font(PsycheTypography.micro)
+                                .foregroundStyle(PsycheColors.textTertiary)
                         }
                         if !entry.summary.isEmpty {
                             Text(entry.summary)
-                                .font(.caption)
-                                .foregroundStyle(.primary)
+                                .font(PsycheTypography.bodySmall)
+                                .foregroundStyle(PsycheColors.textPrimary)
                                 .lineLimit(1)
                         }
                         Text(formatRecordName(entry.recordName))
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .font(PsycheTypography.micro)
+                            .foregroundStyle(PsycheColors.textTertiary)
                             .lineLimit(1)
                         if let deviceName = entry.deviceName {
-                            HStack(spacing: 4) {
+                            HStack(spacing: PsycheSpacing.xs) {
                                 PsycheIconView(systemName: "iphone", size: PsycheIconMetrics.badge)
                                 Text(deviceName)
                             }
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .font(PsycheTypography.micro)
+                            .foregroundStyle(PsycheColors.textTertiary)
                         }
                         if entry.direction == .error {
                             Text(entry.detail)
-                                .font(.caption2)
-                                .foregroundStyle(.red)
+                                .font(PsycheTypography.bodySmall)
+                                .foregroundStyle(PsycheColors.statusErrorText)
                                 .lineLimit(2)
                         } else if entry.direction == .conflict {
                             Text(entry.detail)
-                                .font(.caption2)
-                                .foregroundStyle(.orange)
+                                .font(PsycheTypography.bodySmall)
+                                .foregroundStyle(PsycheColors.statusWarningText)
                                 .lineLimit(2)
                         }
                     }
-                    .padding(.vertical, 2)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 0, leading: PsycheSpacing.lg, bottom: PsycheSpacing.sm, trailing: PsycheSpacing.lg))
                 }
             }
         }
@@ -89,23 +91,16 @@ struct SyncLogView: View {
     }
 
     private func directionBadge(_ direction: SyncLogEntry.Direction) -> some View {
-        Group {
-            switch direction {
-            case .sent:
-                PsycheIconView(systemName: "arrow.up.circle.fill")
-                    .foregroundStyle(.blue)
-            case .received:
-                PsycheIconView(systemName: "arrow.down.circle.fill")
-                    .foregroundStyle(.green)
-            case .conflict:
-                PsycheIconView(systemName: "arrow.triangle.2.circlepath.circle.fill")
-                    .foregroundStyle(.yellow)
-            case .error:
-                PsycheIconView(systemName: "exclamationmark.circle.fill")
-                    .foregroundStyle(.red)
-            }
+        switch direction {
+        case .sent:
+            PsycheStatusBadge(title: Text(AppLocalized("Upload")), tone: .success, icon: .arrowUp)
+        case .received:
+            PsycheStatusBadge(title: Text(AppLocalized("Download")), tone: .success, icon: .arrowDown)
+        case .conflict:
+            PsycheStatusBadge(title: Text(AppLocalized("Sync needs attention")), tone: .warning, icon: .sync)
+        case .error:
+            PsycheStatusBadge(title: Text(AppLocalized("Error")), tone: .error)
         }
-        .font(.system(size: 16))
     }
 
     private func formatRecordName(_ name: String) -> String {

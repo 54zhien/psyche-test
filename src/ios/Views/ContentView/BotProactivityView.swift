@@ -52,7 +52,7 @@ struct BotProactivityView: View {
     private var statusSection: some View {
         Section {
             LabeledContent("Status") {
-                    Text("Proactivity on")
+                PsycheStatusBadge(title: Text("Proactivity on"), tone: .success)
             }
             LabeledContent("Bot") {
                 Text(verbatim: bot?.name ?? botName)
@@ -139,9 +139,7 @@ struct BotProactivityView: View {
                     .font(PsycheTypography.bodySmall)
                     .foregroundStyle(PsycheColors.textPrimary)
                 Spacer(minLength: 0)
-                Text(verbatim: routineOutcomeLabel(result.outcome))
-                    .font(PsycheTypography.labelSmall)
-                    .foregroundStyle(PsycheColors.textTertiary)
+                routineOutcomeBadge(result.outcome)
             }
             if let summaryText = result.summary?.trimmingCharacters(in: .whitespacesAndNewlines),
                !summaryText.isEmpty {
@@ -164,15 +162,18 @@ struct BotProactivityView: View {
         }
     }
 
-    private func routineOutcomeLabel(_ outcome: String) -> String {
+    private func routineOutcomeBadge(_ outcome: String) -> some View {
+        let title: Text
+        let tone: PsycheTone
         switch outcome.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "succeeded", "success": return AppLocalized("Succeeded")
-        case "failed", "failure": return AppLocalized("Failed run")
-        case "skipped": return AppLocalized("Skipped")
-        case "running": return AppLocalized("Running")
-        case "queued": return AppLocalized("Queued")
-        default: return outcome
+        case "succeeded", "success": (title, tone) = (Text("Succeeded"), .success)
+        case "failed", "failure": (title, tone) = (Text("Failed run"), .error)
+        case "skipped": (title, tone) = (Text("Skipped"), .neutral)
+        case "running": (title, tone) = (Text("Running"), .info)
+        case "queued": (title, tone) = (Text("Queued"), .neutral)
+        default: (title, tone) = (Text(verbatim: outcome), .neutral)
         }
+        return PsycheStatusBadge(title: title, tone: tone)
     }
 
     private func reload(showSpinner: Bool = true) async {

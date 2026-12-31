@@ -43,24 +43,11 @@ struct KimiDeviceLoginSheet: View {
                     awaitingBody(userCode: userCode, url: url)
 
                 case .success:
-                    PsycheIconView(systemName: "checkmark.circle.fill", size: PsycheIconMetrics.result)
-                        .foregroundStyle(PsycheColors.connectionReady)
-                        .accessibilityHidden(true)
-                    Text(AppLocalized("Signed in to Kimi Code"))
-                        .font(PsycheTypography.titleMedium)
-                        .foregroundStyle(PsycheColors.textPrimary)
+                    PsycheStatusBadge(title: Text(AppLocalized("Signed in to Kimi Code")), tone: .success)
 
                 case let .failed(message):
-                    PsycheIconView(systemName: "exclamationmark.triangle.fill", size: PsycheIconMetrics.result)
-                        .foregroundStyle(PsycheColors.statusWarningText)
-                        .accessibilityHidden(true)
-                    Text(message)
-                        .font(PsycheTypography.bodyMedium)
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(PsycheColors.textSecondary)
-                        .padding(.horizontal, PsycheSpacing.lg)
-                    Button(AppLocalized("Try Again")) { start() }
-                        .buttonStyle(PsychePrimaryCapsuleButtonStyle())
+                    PsycheNotice(title: Text(verbatim: message), tone: .error)
+                    PsycheActionButton(Text(AppLocalized("Try Again")), fillsWidth: false) { start() }
                 }
             }
             .frame(maxWidth: .infinity)
@@ -88,39 +75,32 @@ struct KimiDeviceLoginSheet: View {
             .multilineTextAlignment(.center)
 
         // The user code — tap to copy.
-        let codeShape = RoundedRectangle(cornerRadius: PsycheRadius.control, style: .continuous)
         Button {
             UIPasteboard.general.string = userCode
             copied = true
         } label: {
             HStack(spacing: PsycheSpacing.sm) {
                 Text(userCode)
-                    .font(.system(.title, design: .monospaced).weight(.semibold))
+                    .font(PsycheTypography.headlineSmall.monospaced())
                     .foregroundStyle(PsycheColors.textPrimary)
-                PsycheIconView(systemName: copied ? "checkmark" : "doc.on.doc", size: 17)
+                PsycheIconView(systemName: copied ? "checkmark" : "doc.on.doc", size: PsycheIconMetrics.inline)
                     .font(PsycheTypography.bodyLarge)
                     .foregroundStyle(copied ? PsycheColors.connectionReady : PsycheColors.iconSecondary)
                     .accessibilityHidden(true)
             }
             .padding(.vertical, PsycheSpacing.md)
             .padding(.horizontal, PsycheSpacing.xl)
-            .background(codeShape.fill(PsycheColors.bgCodeBlock))
-            .overlay {
-                codeShape.strokeBorder(PsycheColors.borderLight, lineWidth: PsycheSpacing.px)
-                    .allowsHitTesting(false)
-            }
+            .modifier(PsycheActionSurface(
+                shape: RoundedRectangle(cornerRadius: PsycheRadius.control, style: .continuous),
+                emphasis: .secondary
+            ))
         }
         .buttonStyle(PsychePressableButtonStyle())
         .accessibilityLabel(copied ? AppLocalized("Copied") : AppLocalized("Copy"))
 
-        Button {
+        PsycheActionButton(Text(AppLocalized("Open verification page")), icon: .navBrowser) {
             if let u = URL(string: url) { presentSafari(u) }
-        } label: {
-            PsycheLabel(AppLocalized("Open verification page"), icon: .navBrowser)
-                .font(PsycheTypography.titleSmall)
-                .frame(maxWidth: .infinity)
         }
-        .buttonStyle(PsychePrimaryCapsuleButtonStyle())
 
         HStack(spacing: PsycheSpacing.xsPlus) {
             ProgressView().controlSize(.small)

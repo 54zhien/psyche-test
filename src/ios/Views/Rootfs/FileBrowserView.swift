@@ -88,17 +88,8 @@ struct FileBrowserView: View {
             } else if let failure = viewModel.loadFailure {
                 FileBrowserLoadError(message: failure, retry: viewModel.loadItems)
             } else if viewModel.items.isEmpty {
-                Spacer()
-                VStack(spacing: PsycheSpacing.md) {
-                    PsycheIconView(.folder, size: PsycheIconMetrics.emptyState)
-                        .foregroundStyle(PsycheColors.iconTertiary)
-                        .accessibilityHidden(true)
-                    Text("Empty folder")
-                        .font(PsycheTypography.titleSmall)
-                        .foregroundStyle(PsycheColors.textSecondary)
-                }
-                .padding(.horizontal, PsycheSpacing.lg)
-                Spacer()
+                PsycheEmptyState(icon: .folder, title: Text("Empty folder"))
+                    .frame(maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in
                     List {
@@ -127,10 +118,11 @@ struct FileBrowserView: View {
                             .id(item.id)
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
-                            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                            .listRowInsets(EdgeInsets(top: PsycheSpacing.xs, leading: PsycheSpacing.lg,
+                                                      bottom: PsycheSpacing.xs, trailing: PsycheSpacing.lg))
                             .overlay {
                                 if highlightActive && item.name == highlightFileName {
-                                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                    RoundedRectangle(cornerRadius: PsycheRadius.card, style: .continuous)
                                         .strokeBorder(PsycheColors.textAccent, lineWidth: 2)
                                         .allowsHitTesting(false)
                                 }
@@ -640,13 +632,13 @@ private struct DelimitedTablePreview: View {
                 ScrollView(.horizontal) {
                     VStack(alignment: .leading, spacing: 0) {
                         row(0)
-                            .background(Color(uiColor: .secondarySystemBackground))
-                        Divider()
+                            .background(PsycheColors.bgSecondary)
+                        PsycheRule()
                         ScrollView(.vertical) {
                             LazyVStack(alignment: .leading, spacing: 0) {
                                 ForEach(1..<table.rows.count, id: \.self) { index in
                                     row(index)
-                                    Divider()
+                                    PsycheRule()
                                 }
                             }
                         }
@@ -657,9 +649,9 @@ private struct DelimitedTablePreview: View {
             }
             if table.partial {
                 Text("Showing a partial table")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 8)
+                    .font(PsycheTypography.sectionHeader)
+                    .foregroundStyle(PsycheColors.textSecondary)
+                    .padding(.vertical, PsycheSpacing.sm)
             }
         }
     }
@@ -670,9 +662,9 @@ private struct DelimitedTablePreview: View {
             ForEach(table.widths.indices, id: \.self) { column in
                 let value = column < values.count ? values[column] : ""
                 Text(verbatim: value)
-                    .font(.subheadline.weight(index == 0 ? .semibold : .regular))
+                    .font(index == 0 ? PsycheTypography.labelLarge : PsycheTypography.bodyMedium)
                     .lineLimit(1)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, PsycheSpacing.md)
                     .frame(width: table.widths[column], height: rowHeight, alignment: .leading)
                     .overlay(alignment: .trailing) { Divider() }
                     .contentShape(Rectangle())
@@ -1008,8 +1000,12 @@ struct FileBrowserPendingIndicator: View {
     @State private var visible = false
     var body: some View {
         ProgressView("Loading...")
-            .padding(14)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(PsycheSpacing.mdPlus)
+            .modifier(PsycheFloatingGlassSurface(
+                shape: RoundedRectangle(cornerRadius: PsycheRadius.surface, style: .continuous),
+                interactive: false,
+                opaqueFallback: PsycheColors.bgElevatedPrimary
+            ))
             .opacity(visible ? 1 : 0)
             .task {
                 do { try await Task.sleep(nanoseconds: 180_000_000) } catch { return }
@@ -1023,25 +1019,9 @@ struct FileBrowserLoadError: View {
     let retry: () -> Void
 
     var body: some View {
-        VStack(spacing: 12) {
-            PsycheIconView(.warning, size: PsycheIconMetrics.emptyState)
-                .foregroundStyle(PsycheColors.statusWarningText)
-                .accessibilityHidden(true)
-            Text("Unable to load folder")
-                .font(PsycheTypography.titleSmall)
-            Text(verbatim: message)
-                .font(PsycheTypography.bodySmall)
-                .foregroundStyle(PsycheColors.textSecondary)
-                .multilineTextAlignment(.center)
-            Button(action: retry) {
-                Text("Try Again")
-                    .padding(.horizontal, 18)
-                    .frame(minHeight: 44)
-            }
-            .buttonStyle(.plain)
-            .modifier(PsycheFloatingGlassSurface(shape: Capsule(), interactive: true))
-        }
-        .padding(24)
+        PsycheNotice(title: Text("Unable to load folder"), message: Text(verbatim: message),
+                     tone: .error, actionTitle: Text("Try Again"), action: retry)
+        .padding(.horizontal, PsycheSpacing.lg)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -1191,21 +1171,16 @@ struct FileItemRow: View {
             .buttonStyle(.plain)
 
             if !item.isDirectory && !item.isUnavailableLink {
-                Button(action: onExport) {
-                    PsycheIconView(.share)
-                        .foregroundStyle(PsycheColors.iconSecondary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                PsycheIconButton(icon: .share, label: Text("Export"), emphasis: .plain) {
+                    onExport()
                 }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(Text("Export"))
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.horizontal, PsycheSpacing.mdPlus)
+        .padding(.vertical, PsycheSpacing.sm)
         .overlay {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(PsycheColors.borderDefault, lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: PsycheRadius.card, style: .continuous)
+                .strokeBorder(PsycheColors.borderDefault, lineWidth: PsycheSpacing.px)
                 .allowsHitTesting(false)
         }
     }

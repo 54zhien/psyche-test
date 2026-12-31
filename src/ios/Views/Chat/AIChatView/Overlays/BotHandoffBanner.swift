@@ -2,8 +2,6 @@
 
 import SwiftUI
 
-private let handoffPsycheViolet = Color(red: 0.45, green: 0.34, blue: 0.96)
-
 struct BotHandoffBanner: View {
     let sessionId: String
 
@@ -35,7 +33,7 @@ struct BotHandoffBanner: View {
     }
 
     private var dotColor: Color {
-        needsInputHandoffs.isEmpty ? handoffPsycheViolet : .orange
+        needsInputHandoffs.isEmpty ? PsycheColors.roomAccent : PsycheColors.statusWarningText
     }
 
     var body: some View {
@@ -56,17 +54,18 @@ struct BotHandoffBanner: View {
                             .foregroundStyle(PsycheColors.textPrimary)
                             .lineLimit(1)
 
-                        PsycheIconView(systemName: "chevron.right", size: 11)
+                        PsycheIconView(systemName: "chevron.right", size: PsycheIconMetrics.badge)
                             .foregroundStyle(PsycheColors.textSecondary)
                     }
                     .padding(.horizontal, PsycheSpacing.mdPlus)
                     .padding(.vertical, PsycheSpacing.sm)
                     .modifier(PsycheFloatingGlassSurface(shape: Capsule(), interactive: true))
+                    .background(PsycheColors.bgElevatedPrimary, in: Capsule())
                 }
                 .buttonStyle(PsychePressableButtonStyle())
                 .padding(.horizontal, PsycheSpacing.md)
-                .padding(.top, 6)
-                .padding(.bottom, 4)
+                .padding(.top, PsycheSpacing.xsPlus)
+                .padding(.bottom, PsycheSpacing.xs)
                 .frame(maxWidth: .infinity)
                 .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                 .onAppear {
@@ -141,7 +140,7 @@ struct BotHandoffDetailSheet: View {
             Group {
                 if handoffs.isEmpty {
                     VStack(spacing: PsycheSpacing.sm) {
-                        PsycheIconView(systemName: "arrow.triangle.branch", size: 28)
+                        PsycheIconView(systemName: "arrow.triangle.branch", size: PsycheIconMetrics.listIconColumn)
                             .foregroundStyle(PsycheColors.textTertiary)
                         Text("No handoffs in this thread")
                             .font(PsycheTypography.bodyMedium)
@@ -201,13 +200,13 @@ private struct BotHandoffRowCard: View {
         case .queued:
             return (AppLocalized("Queued"), PsycheColors.textSecondary, PsycheColors.bgTertiary)
         case .running:
-            return (AppLocalized("Running"), handoffPsycheViolet, handoffPsycheViolet.opacity(0.14))
+            return (AppLocalized("Running"), PsycheColors.roomAccent, PsycheColors.roomAccent.opacity(0.14))
         case .waiting:
             return (AppLocalized("Waiting"), PsycheColors.textSecondary, PsycheColors.bgTertiary)
         case .needsInput:
             return (AppLocalized("Needs Input"), PsycheColors.statusWarningText, PsycheColors.statusWarningBg)
         case .resume:
-            return (AppLocalized("Resuming"), handoffPsycheViolet, handoffPsycheViolet.opacity(0.14))
+            return (AppLocalized("Resuming"), PsycheColors.roomAccent, PsycheColors.roomAccent.opacity(0.14))
         case .completed:
             return (AppLocalized("Completed"), PsycheColors.statusSuccessText, PsycheColors.statusSuccessBg)
         case .failed:
@@ -255,7 +254,7 @@ private struct BotHandoffRowCard: View {
                 BloubAvatar(name: bot?.name ?? "", size: 30, botID: bot?.id, activity: .comet)
                     .frame(width: 34, height: 34)
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: PsycheSpacing.xxs) {
                     Text(verbatim: "@\(botName)")
                         .font(PsycheTypography.titleSmall)
                         .foregroundStyle(PsycheColors.textPrimary)
@@ -288,7 +287,7 @@ private struct BotHandoffRowCard: View {
                     .lineLimit(4)
                     .padding(PsycheSpacing.sm)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(PsycheColors.bgSecondary.opacity(0.6), in: RoundedRectangle(cornerRadius: PsycheRadius.md, style: .continuous))
+                    .background(PsycheColors.bgRecess, in: RoundedRectangle(cornerRadius: PsycheRadius.md, style: .continuous))
             }
         }
         .padding(PsycheSpacing.md)

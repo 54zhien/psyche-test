@@ -54,14 +54,9 @@ struct ProviderQuotaSection: View {
                 if quota.isRefreshing(instance.id) {
                     ProgressView().controlSize(.mini)
                 } else {
-                    Button {
+                    PsycheIconButton(icon: .refresh, label: Text("Refresh quota"), emphasis: .plain) {
                         Task { await manualRefresh() }
-                    } label: {
-                        PsycheIconView(systemName: "arrow.clockwise")
-                            .foregroundStyle(PsycheColors.iconSecondary)
                     }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel(Text("Refresh quota"))
                 }
             }
         }
@@ -124,16 +119,11 @@ struct ProviderQuotaSection: View {
             }
             .settingsSectionFooter()
         case .empty:
-            Text("The provider reported no balance or quota for this key.")
-                .settingsSectionFooter()
+            PsycheEmptyState(icon: .chart, title: Text("The provider reported no balance or quota for this key."))
+                .psycheSettingsFlatRow()
         case .failed(let err):
-            Label {
-                Text(Self.message(for: err))
-            } icon: {
-                PsycheIconView(systemName: "exclamationmark.triangle")
-            }
-            .foregroundStyle(PsycheColors.statusWarningText)
-            .settingsSectionFooter()
+            PsycheNotice(title: Text(Self.message(for: err)), tone: .warning)
+                .psycheSettingsFlatRow()
         case .pools(let sid):
             let pools = quota.pools(of: sid)
             let sharedKeys = Set(quota.bindings(of: sid).filter { $0.target == .subject }.map(\.poolKey))

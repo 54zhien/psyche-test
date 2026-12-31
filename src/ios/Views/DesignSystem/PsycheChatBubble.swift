@@ -296,10 +296,10 @@ struct BubbleTextLayout: Layout {
 
 struct UserBubbleSurface: ViewModifier {
     var neighbors = BubbleNeighbors()
-    static let fillColor = PsycheUIColors.dynamic(light: 0x000000, dark: 0x3A3A3C)
+    static let fillColor = PsycheUIColors.bgUserBubble
 
     func body(content: Content) -> some View {
-        content.background(ChatBubbleShape(side: .outgoing, neighbors: neighbors).fill(Color(uiColor: Self.fillColor)))
+        content.background(ChatBubbleShape(side: .outgoing, neighbors: neighbors).fill(PsycheColors.bgUserBubble))
     }
 }
 

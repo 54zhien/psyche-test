@@ -87,7 +87,7 @@ struct PsycheFittedSheet<Content: View>: View {
 /// model pickers beneath the composer and floating photo-library or camera sheets.
 ///
 /// Shares the system glass surface and clips the content to the same shape.
-struct PsycheFloatingGlassSheetModifier<S: InsettableShape>: ViewModifier {
+private struct PsycheFloatingGlassSheetModifier<S: InsettableShape>: ViewModifier {
     /// Shape used for the glass surface, content clipping and hit testing. Pass a continuous
     /// `RoundedRectangle` for the standard sheet look.
     let shape: S

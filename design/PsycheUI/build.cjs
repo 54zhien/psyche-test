@@ -18,6 +18,7 @@ for (const [, name, def] of ds('PsycheColors').split('enum PsycheColors {')[0].m
   if (!hex.length) continue
   const alpha = key => Number(def.match(new RegExp(key + ': ([0-9.]+)'))?.[1] || 1)
   const pair = { light: hex[0], dark: hex[1] || hex[0] }
+  if (def.includes('alpha:')) Object.assign(pair, { lightAlpha: alpha('alpha'), darkAlpha: alpha('alpha') })
   if (def.includes('Alpha')) Object.assign(pair, { lightAlpha: alpha('lightAlpha'), darkAlpha: alpha('darkAlpha') })
   colors[name] = pair
 }
@@ -38,10 +39,12 @@ const dimensions = {
   bubble: numbers(ds('PsycheChatBubble'), 'BotBubbleMetrics'),
   prose: numbers(ds('PsycheTypography'), 'PsycheProseMetrics'),
   composer: numbers(ios('Views/Chat/AIChatView/Composer/ComposerSurface.swift'), 'PsycheComposerGeometry'),
-  component: numbers(ds('Components/PsycheActions'), 'PsycheComponentMetrics'),
 }
 const typography = Object.fromEntries(Array.from(ds('PsycheTypography').matchAll(/static let (\w+)(?:: Font)? = (\.|Font\.)(.+)/g),
   ([,key,prefix,value]) => [key, prefix + value]))
+for (const [, alias, source] of ds('PsycheTypography').matchAll(/^ +static let (\w+) = (\w+)$/gm)) {
+  if (typography[source]) typography[alias] = typography[source]
+}
 const motion = Object.fromEntries(Array.from(ds('PsycheMotion').matchAll(/static let (\w+) = Animation\.spring\(response: ([\d.]+), dampingFraction: ([\d.]+)(?:, blendDuration: ([\d.]+))?\)/g),
   ([,name,time,bounce,blend]) => [name,{ response: Number(time), dampingFraction: Number(bounce),
     ...(blend ? {blendDuration:Number(blend)} : {}) }]))
@@ -103,7 +106,7 @@ const output = local('page.html').replaceAll('@@LOGO@@', media.logo)
   .replace('/* STYLES */', () => css).replace('/* SCRIPTS */', () => js.replace(/<\/script/gi, '<\\/script'))
 fs.writeFileSync(path.join(__dirname, 'index.html'), output)
 if (process.argv.includes('--preview')) {
-  const dest = path.join(root, 'build/PsycheCatalog/Preview')
+  const dest = path.join(root, 'build/PsycheUI/Preview')
   fs.mkdirSync(dest, {recursive:true})
   const focused = output.replace('<html lang="zh-Hans"', '<html lang="zh-Hans" data-start="tab=library&amp;section=thinking"')
     .replace('<title>Psyche · 设计系统</title>', '<title>Psyche · 思考强度</title>')

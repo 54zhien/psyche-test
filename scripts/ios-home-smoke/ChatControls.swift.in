@@ -5,6 +5,7 @@ import UIKit
 // No app state or credentials in the simulator host.
 final class BotStore: ObservableObject {
     static let shared = BotStore()
+    let hasBootstrapped = true
     let lastPersistenceError: String? = nil
     let needsMainBotAccessChoice = ProcessInfo.processInfo.arguments.contains("-pendingAccess")
     let bots: [BotProfile] = ProcessInfo.processInfo.arguments.contains("-freshHome") ? [] : [
@@ -17,6 +18,8 @@ final class BotStore: ObservableObject {
 
 final class BotRoomStore: ObservableObject {
     static let shared = BotRoomStore()
+    let hasBootstrapped = true
+    let lastMessagePreviews = [String: String]()
     @Published var rooms: [BotRoom] = {
         let args = ProcessInfo.processInfo.arguments
         guard !args.contains("-freshHome"), !args.contains("-botsOnly") else { return [] }
@@ -54,6 +57,9 @@ extension BotWorkMotion {
 }
 final class BotRoomOrchestrator: ObservableObject {
     static let shared = BotRoomOrchestrator()
+    let activeRoundRoomIds = Set<String>()
+    let activeSpeakerByRoom = [String: String]()
+    let speakerPhaseByRoom = [String: BloubActivity]()
     func portraitMotion(botID: String, roomID: String?) -> BloubActivity? { nil }
     func stopRound(roomId: String) {}
 }
@@ -147,13 +153,13 @@ struct ChatControlsFixture: View {
                 Divider().padding(.vertical, 20)
                 BotThinkingControl(
                     levels: expanded ? [.low, .medium, .high, .xhigh, .ultra] : [.low, .high, .xhigh],
-                    color: "#8B5CF6", selection: $level
+                    selection: $level
                 )
                 Button("Change model") { expanded.toggle() }
                     .padding()
                     .accessibilityIdentifier("change.model")
                 mentionControls
-                RoomReplyIndicator(participants: Array(BotStore.shared.bots.prefix(2)), speakerID: "a")
+                RoomReplyIndicator(participants: Array(BotStore.shared.bots.prefix(2)), speakerID: "a", speakerMotion: .thinking)
             }
             .padding(.horizontal, BotBubbleMetrics.rowMargin)
         }
@@ -212,6 +218,7 @@ struct SendFocusFixture: View {
     private final class IdleSpeech {
         enum Phase { case idle, recording }
         let state = Phase.idle
+        let hasFeedback = false
         var recognizedText = ""
         func stopRecording() {}
         func clearAndRearm() {}
@@ -248,6 +255,11 @@ struct SendFocusFixture: View {
     @State private var hasInjectedShareContent = false
     private let speechManager = IdleSpeech()
     private let voiceVM = IdleSpeech()
+    private final class ThinkingMode {
+        var coversEditor = false
+        func close() { coversEditor = false }
+    }
+    private let thinkingMode = ThinkingMode()
     private let voiceInputActive = false
     private func deferSendUntilVoiceFinished() -> Bool { false }
 
@@ -454,7 +466,7 @@ struct DarkPortraitFixture: View {
                 }
             }
             Spacer()
-            RoomReplyIndicator(participants: remaining, speakerID: remaining.first?.id,
+            RoomReplyIndicator(participants: remaining, speakerID: remaining.first?.id, speakerMotion: .thinking,
                                active: !remaining.isEmpty)
             Text(verbatim: remaining.first?.name ?? "Done").accessibilityIdentifier("fixture.speaker")
             Button("Next") { finished = remaining.isEmpty ? 0 : finished + 1 }

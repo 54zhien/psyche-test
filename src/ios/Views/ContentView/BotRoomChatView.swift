@@ -6,8 +6,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 
-private let roomPsycheViolet = Color(red: 0.45, green: 0.34, blue: 0.96)
-
 /// Holds the post-recognition send callback for the room's deferred voice
 /// send, mirroring `ComposerActionChannel` in the main chat: the closure kept
 /// by `VoiceInputViewModel.finishCaptureForSend` retains only this relay rather
@@ -210,8 +208,8 @@ struct BotRoomChatView: View {
                 GeometryReader { geometry in
                     ScrollView {
                         emptyRoomState(room: room)
-                            .frame(minHeight: max(0, geometry.size.height - timelineBottom - roomHeaderHeight - 12))
-                            .padding(.top, roomHeaderHeight + 12)
+                            .frame(minHeight: max(0, geometry.size.height - timelineBottom - roomHeaderHeight - PsycheSpacing.md))
+                            .padding(.top, roomHeaderHeight + PsycheSpacing.md)
                             .padding(.bottom, timelineBottom)
                     }
                     .scrollDismissesKeyboard(.interactively)
@@ -226,7 +224,7 @@ struct BotRoomChatView: View {
                 // space as content inset to keep the first message in place.
                 GeometryReader { viewport in
                     let top = viewport.safeAreaInsets.top
-                    RoomTranscript(rows: roomRows, style: style, top: roomHeaderHeight + 14 + top, bottom: timelineBottom,
+                    RoomTranscript(rows: roomRows, style: style, top: roomHeaderHeight + PsycheSpacing.mdPlus + top, bottom: timelineBottom,
                                    jump: jumpRequest, indicator: transcriptIndicator,
                                    composerPanel: composerAttachmentPanel, away: $awayFromBottom,
                                    atLatestPage: !hasNewerRoomMessages, isBotReply: { $0.isBotReply },
@@ -244,7 +242,7 @@ struct BotRoomChatView: View {
                 }
             }
         } else {
-            Text("Room not found").foregroundStyle(PsycheColors.textSecondary)
+            PsycheEmptyState(icon: .groupChat, title: Text("Room not found"))
         }
     }
 
@@ -303,7 +301,7 @@ struct BotRoomChatView: View {
     private var roomJumpButton: some View {
         ConversationJumpButton(visible: (awayFromBottom || hasNewerRoomMessages) && !roomRows.isEmpty,
                                action: jumpToLatestRoomMessage)
-            .frame(width: 44, height: 44)
+            .frame(width: PsycheControlHeight.standard, height: PsycheControlHeight.standard)
             .frame(maxWidth: roomComposerMaxWidth ?? .infinity, alignment: .trailing)
             .modifier(ComposerDockInset(inset: roomComposerInsets.leading))
     }
@@ -451,46 +449,40 @@ struct BotRoomChatView: View {
     // Keep the header in this page's coordinate space throughout an
     // interactive pop, including a partial swipe that is cancelled.
     private var roomHeader: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: PsycheSpacing.smPlus) {
             Button { dismiss() } label: {
                 PsycheIconView(.chevronLeft, size: PsycheIconMetrics.prominent)
                     .flipsForRightToLeftLayoutDirection(true)
-                    .frame(width: 44, height: 44)
+                    .frame(width: PsycheControlHeight.standard, height: PsycheControlHeight.standard)
                     .contentShape(Circle())
             }
             .modifier(PsycheFloatingGlassSurface(shape: Circle(), interactive: true))
             .accessibilityLabel(Text("Back"))
 
-            VStack(spacing: 1) {
+            VStack(spacing: PsycheSpacing.px) {
                 Text(verbatim: room?.name ?? AppLocalized("Room"))
                     .font(PsycheTypography.titleSmall)
                     .foregroundStyle(PsycheColors.textPrimary)
                 if !memberSubtitle.isEmpty {
                     Text(verbatim: memberSubtitle)
-                        .font(.caption)
+                        .font(PsycheTypography.bodySmall)
                         .foregroundStyle(PsycheColors.textSecondary)
                 }
             }
             .lineLimit(1)
-            .frame(maxWidth: .infinity, minHeight: 44)
+            .frame(maxWidth: .infinity, minHeight: PsycheControlHeight.standard)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("room.title")
 
-            Button(action: openRoomSettings) {
-                PsycheIconView(.sliders, size: PsycheIconMetrics.action)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Circle())
-            }
-            .modifier(PsycheFloatingGlassSurface(shape: Circle(), interactive: true))
-            .disabled(room == nil)
-            .accessibilityLabel(Text("Room Settings"))
-            .accessibilityIdentifier("room.settings")
+            PsycheIconButton(icon: .sliders, label: Text("Room Settings"), action: openRoomSettings)
+                .disabled(room == nil)
+                .accessibilityIdentifier("room.settings")
         }
         .buttonStyle(.plain)
         .foregroundStyle(PsycheColors.iconPrimary)
         .padding(.horizontal, ChatHeaderLayout.sideInset)
-        .frame(height: 56)
+        .frame(height: PsycheControlHeight.standard + 2 * PsycheSpacing.xsPlus)
     }
 
     private func openRoomSettings() {
@@ -504,29 +496,30 @@ struct BotRoomChatView: View {
     @ViewBuilder
     private func emptyRoomState(room: BotRoom) -> some View {
         let available = memberBots.filter { !heldBotIds.contains($0.id) }
-        VStack(spacing: 24) {
-            VStack(spacing: 12) {
-                stackedMemberAvatars(room: room)
-                Text("What would you like to discuss?")
-                    .font(PsycheTypography.titleLarge)
-                    .multilineTextAlignment(.center)
-                    .accessibilityAddTraits(.isHeader)
-                if !room.topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(verbatim: room.topic)
-                        .font(PsycheTypography.bodyMedium)
-                        .foregroundStyle(PsycheColors.textSecondary)
-                        .multilineTextAlignment(.center)
-                }
-            }
+        let topic = room.topic.trimmingCharacters(in: .whitespacesAndNewlines)
+        VStack(spacing: PsycheSpacing.xxl) {
             if available.isEmpty {
-                Button(action: openRoomSettings) {
-                    PsycheLabel("Manage members", icon: .group)
-                        .padding(.horizontal, 22)
-                        .frame(minHeight: 50)
-                        .modifier(PsycheFloatingGlassSurface(shape: Capsule()))
-                }
-                .buttonStyle(.plain)
+                PsycheEmptyState(
+                    icon: .groupChat,
+                    title: Text("What would you like to discuss?"),
+                    message: topic.isEmpty ? nil : Text(verbatim: room.topic),
+                    actionTitle: Text("Manage members"),
+                    action: openRoomSettings
+                )
             } else {
+                VStack(spacing: PsycheSpacing.md) {
+                    stackedMemberAvatars
+                    Text("What would you like to discuss?")
+                        .font(horizontalSizeClass == .regular && !typeSize.isAccessibilitySize
+                            ? PsycheTypography.display : PsycheTypography.titleLarge)
+                        .accessibilityAddTraits(.isHeader)
+                    if !topic.isEmpty {
+                        Text(verbatim: room.topic)
+                            .font(PsycheTypography.bodyMedium)
+                            .foregroundStyle(PsycheColors.textSecondary)
+                    }
+                }
+                .multilineTextAlignment(.center)
                 RoomConversationStarters(members: available, ask: insertMention) {
                     PsycheHaptics.play(.tap)
                     draft.appendRoomIntroduction(AppLocalized("@everyone Please briefly introduce yourselves and your roles."))
@@ -535,33 +528,27 @@ struct BotRoomChatView: View {
                 .disabled(voiceInputActive || isSubmittingDraft)
             }
         }
-        .padding(.horizontal, 28)
-        .padding(.vertical, 24)
+        .padding(.horizontal, PsycheSpacing.xxl)
+        .padding(.vertical, PsycheSpacing.xxl)
         .frame(maxWidth: .infinity)
     }
 
-    private func stackedMemberAvatars(room: BotRoom) -> some View {
+    private var stackedMemberAvatars: some View {
         let displayed = Array(memberBots.prefix(4))
-        return HStack(spacing: -10) {
-            if displayed.isEmpty {
-                Text(room.icon.isEmpty ? "💬" : room.icon)
-                    .font(.system(size: 36))
-                    .frame(width: 54, height: 54)
-            } else {
-                ForEach(Array(displayed.enumerated()), id: \.element.id) { index, bot in
-                    BloubAvatar(
-                        name: bot.name,
-                        size: 44, botID: bot.id,
-                        ringColor: PsycheColors.bgCanvas,
-                        ringWidth: displayed.count > 1 ? 3 : 0,
-                        activity: activeSpeakerBot?.id == bot.id ? speakerMotion : .idle,
-                        live: activeSpeakerBot?.id == bot.id,
-                        shape: bot.flatShape, expression: bot.flatExpression, hex: bot.flatColor,
-                        keepsPlayerWhenStill: true
-                    )
-                    .modifier(RoomAvatarMention(member: bot, insert: insertMention))
-                    .zIndex(Double(index))
-                }
+        return HStack(spacing: -PsycheSpacing.smPlus) {
+            ForEach(Array(displayed.enumerated()), id: \.element.id) { index, bot in
+                BloubAvatar(
+                    name: bot.name,
+                    size: PsycheControlHeight.standard, botID: bot.id,
+                    ringColor: PsycheColors.bgCanvas,
+                    ringWidth: displayed.count > 1 ? 3 : 0,
+                    activity: activeSpeakerBot?.id == bot.id ? speakerMotion : .idle,
+                    live: activeSpeakerBot?.id == bot.id,
+                    shape: bot.flatShape, expression: bot.flatExpression, hex: bot.flatColor,
+                    keepsPlayerWhenStill: true
+                )
+                .modifier(RoomAvatarMention(member: bot, insert: insertMention))
+                .zIndex(Double(index))
             }
         }
     }
@@ -602,14 +589,14 @@ struct BotRoomChatView: View {
                         insertMention(nil)
                     } label: {
                         HStack(spacing: PsycheSpacing.xs) {
-                            PsycheIconView(systemName: "person.2.fill", size: 11)
+                            PsycheIconView(systemName: "person.2.fill", size: PsycheIconMetrics.badge)
                             Text("@everyone")
                                 .font(PsycheTypography.labelMedium)
                         }
-                        .foregroundStyle(.white)
+                        .foregroundStyle(PsycheColors.interactivePrimaryLabel)
                         .padding(.horizontal, PsycheSpacing.md)
                         .padding(.vertical, PsycheSpacing.xsPlus)
-                        .background(roomPsycheViolet, in: Capsule())
+                        .background(PsycheColors.roomAccent, in: Capsule())
                     }
                     .buttonStyle(PsychePressableButtonStyle())
                 }
@@ -632,13 +619,13 @@ struct BotRoomChatView: View {
                         .opacity(isHeld ? 0.6 : 1.0)
                         .padding(.horizontal, PsycheSpacing.smPlus)
                         .padding(.vertical, PsycheSpacing.xsPlus)
-                        .modifier(PsycheFloatingGlassSurface(shape: Capsule(), interactive: true))
+                        .modifier(PsycheActionSurface(shape: Capsule(), emphasis: .glass))
                     }
                     .buttonStyle(PsychePressableButtonStyle())
                 }
             }
             .padding(.horizontal, PsycheSpacing.mdPlus)
-            .padding(.vertical, 2)
+            .padding(.vertical, PsycheSpacing.xxs)
         }
     }
 
@@ -968,7 +955,8 @@ struct BotRoomChatView: View {
             .padding(.top, row.neighbors.topSpacing(regular: PsycheSpacing.md))
             .background {
                 if message.id == historyMessageId {
-                    RoundedRectangle(cornerRadius: 14).fill(Color.yellow.opacity(0.13))
+                    RoundedRectangle(cornerRadius: PsycheRadius.surface, style: .continuous)
+                        .fill(PsycheColors.messageHighlight.opacity(0.13))
                 }
             }
         case .exchange(let exchange):
@@ -1206,13 +1194,8 @@ private struct BotRoomMessageRow: View {
     }
 
     private var systemNote: some View {
-        Text(verbatim: message.text)
-            .font(PsycheTypography.bodySmall)
-            .foregroundStyle(PsycheColors.textSecondary)
+        PsycheStatusBadge(title: Text(verbatim: message.text), tone: .info)
             .multilineTextAlignment(.center)
-            .padding(.horizontal, PsycheSpacing.md)
-            .padding(.vertical, PsycheSpacing.xsPlus)
-            .background(PsycheColors.bgSecondary.opacity(0.65), in: Capsule())
             .frame(maxWidth: .infinity, alignment: .center)
             .padding(.vertical, PsycheSpacing.xxs)
     }
@@ -1349,11 +1332,11 @@ struct BotRoomSettingsSheet: View {
                 }
                 PsycheSettingsSection("Room Details") {
                     TextField("Room name", text: $name)
-                        .frame(minHeight: 54)
-                    PsycheSettingsDivider(leadingInset: 0)
+                        .frame(minHeight: PsycheControlHeight.settingsRow)
+                    PsycheRule()
                     TextField("Topic (optional)", text: $topic, axis: .vertical)
                         .lineLimit(1...4)
-                        .frame(minHeight: 54)
+                        .frame(minHeight: PsycheControlHeight.settingsRow)
                 }
                 PsycheSettingsSection("Conversation Behavior") {
                     LabeledContent("Default Responder") {
@@ -1368,24 +1351,24 @@ struct BotRoomSettingsSheet: View {
                         .pickerStyle(.menu)
                         .labelsHidden()
                     }
-                    .frame(minHeight: 54)
-                    PsycheSettingsDivider(leadingInset: 0)
+                    .frame(minHeight: PsycheControlHeight.settingsRow)
+                    PsycheRule()
                     Stepper("Discussion limit per Bot: \(turnsPerMember)", value: $turnsPerMember, in: 1...4)
-                        .frame(minHeight: 54)
+                        .frame(minHeight: PsycheControlHeight.settingsRow)
                     Text("Ordinary messages get one reply per Bot. Ask for a discussion to use more turns.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 8)
+                        .font(PsycheTypography.sectionHeader)
+                        .foregroundStyle(PsycheColors.textSecondary)
+                        .padding(.vertical, PsycheSpacing.sm)
                 }
                 if let errorMessage {
                     Text(verbatim: errorMessage)
                         .foregroundStyle(PsycheColors.statusErrorText)
-                        .font(.footnote)
+                        .font(PsycheTypography.sectionHeader)
                 }
                 Button("Delete Room", role: .destructive) {
                     showDeleteConfirm = true
                 }
-                .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: PsycheControlHeight.settingsRow, alignment: .leading)
             }
             .scrollDismissesKeyboard(.immediately)
             .navigationTitle("Room Settings")
@@ -1427,18 +1410,18 @@ struct BotRoomSettingsSheet: View {
 
     private var memberStrip: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 10) {
+            HStack(alignment: .top, spacing: PsycheSpacing.smPlus) {
                 memberChoices
                 addMembersButton
             }.fixedSize(horizontal: true, vertical: false)
-            HStack(alignment: .top, spacing: 10) {
+            HStack(alignment: .top, spacing: PsycheSpacing.smPlus) {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    memberChoices.padding(.trailing, 24)
+                    memberChoices.padding(.trailing, PsycheSpacing.xxl)
                 }
                 .mask {
                     HStack(spacing: 0) {
-                        Color.black
-                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                        PsycheColors.bgCanvas
+                        LinearGradient(colors: [PsycheColors.bgCanvas, .clear], startPoint: .leading, endPoint: .trailing)
                             .frame(width: 28)
                     }
                 }
@@ -1455,21 +1438,21 @@ struct BotRoomSettingsSheet: View {
             pendingMembers = []
             showingCandidates = true
         } label: {
-            VStack(spacing: 8) {
+            VStack(spacing: PsycheSpacing.sm) {
                 PsycheIconView(.plus, size: PsycheIconMetrics.action)
                     .foregroundStyle(PsycheColors.iconPrimary)
-                    .frame(width: 56, height: 56)
+                    .frame(width: PsycheSpacing.s56, height: PsycheSpacing.s56)
                     .modifier(PsycheFloatingGlassSurface(shape: Circle()))
-                Text("Add Bots").font(.subheadline.weight(.medium)).lineLimit(1)
+                Text("Add Bots").font(PsycheTypography.bodyMedium.weight(.medium)).lineLimit(1)
             }
-            .frame(width: 80).padding(.vertical, 4)
+            .frame(width: 80).padding(.vertical, PsycheSpacing.xs)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("room.members.add")
     }
 
     private var memberChoices: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: PsycheSpacing.smPlus) {
             ForEach(selectedMemberBots) { bot in
                 Button {
                     errorMessage = nil
@@ -1477,20 +1460,20 @@ struct BotRoomSettingsSheet: View {
                     PsycheHaptics.play(.selection)
                     if case .member(let id) = responderChoice, id == bot.id { responderChoice = .auto }
                 } label: {
-                    VStack(spacing: 8) {
+                    VStack(spacing: PsycheSpacing.sm) {
                         BloubAvatar(name: bot.name, size: 56, botID: bot.id, live: false)
                             .overlay(alignment: .bottomTrailing) {
-                                PsycheIconView(.minusCircleFilled, size: 18)
+                                PsycheIconView(.minusCircleFilled, size: PsycheIconMetrics.inline)
                                     .foregroundStyle(PsycheColors.textSecondary)
                                     .background(PsycheColors.bgCanvas, in: Circle())
                             }
                         Text(verbatim: bot.name)
-                            .font(.subheadline.weight(.medium))
+                            .font(PsycheTypography.bodyMedium.weight(.medium))
                             .lineLimit(1)
                             .foregroundStyle(PsycheColors.textPrimary)
                     }
                     .frame(width: 80)
-                    .padding(.vertical, 4)
+                    .padding(.vertical, PsycheSpacing.xs)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1506,7 +1489,9 @@ struct BotRoomSettingsSheet: View {
         NavigationStack {
             List {
                 if availableBots.isEmpty {
-                    Text("No other Bots available").foregroundStyle(PsycheColors.textSecondary)
+                    Text("No other Bots available")
+                        .font(PsycheTypography.bodyMedium)
+                        .foregroundStyle(PsycheColors.textSecondary)
                         .settingsOutlinedListRows()
                 }
                 ForEach(availableBots) { bot in
@@ -1516,12 +1501,12 @@ struct BotRoomSettingsSheet: View {
                         else { pendingMembers.insert(bot.id) }
                         PsycheHaptics.play(.selection)
                     } label: {
-                        HStack(spacing: 12) {
+                        HStack(spacing: PsycheSpacing.md) {
                             BloubAvatar(name: bot.name, size: 40, botID: bot.id, live: false)
                             Text(verbatim: bot.name).foregroundStyle(PsycheColors.textPrimary)
                             Spacer()
-                            PsycheIconView(selected ? .checkCircleFilled : .circle, size: 22)
-                                .foregroundStyle(selected ? PsycheColors.textAccent : PsycheColors.textTertiary)
+                            PsycheIconView(selected ? .checkCircleFilled : .circle, size: PsycheIconMetrics.action)
+                                .foregroundStyle(selected ? PsycheColors.roomAccent : PsycheColors.textTertiary)
                         }
                         .contentShape(Rectangle())
                     }

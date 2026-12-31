@@ -7,89 +7,85 @@ extension ToolLiveSheet {
     // MARK: - Bottom bar: tool status + navigation
 
     var bottomBar: some View {
-        VStack(spacing: 0) {
-            Divider()
-
-            // Tool info row
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: PsycheSpacing.xs) {
+            HStack(spacing: PsycheSpacing.sm) {
                 statusIcon
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: PsycheSpacing.xxs) {
                     Text(toolTitle)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(ChatColors.primaryText)
+                        .font(PsycheTypography.captionBold)
+                        .foregroundStyle(PsycheColors.textPrimary)
                         .lineLimit(1)
                     Text(toolSubtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(ChatColors.secondaryText)
+                        .font(PsycheTypography.bodySmall)
+                        .foregroundStyle(PsycheColors.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
-                Spacer()
-                // [T-step-timestamp v3-fix aa8b1128] Trailing column in the
-                // detail-view bottom bar: duration on top, the step's
-                // HH:mm:ss start time on a smaller / lighter line right
-                // beneath it. This is where the user goes to inspect a
-                // single step, so the timestamp lives here instead of on
-                // every pill in the message list.
+                Spacer(minLength: PsycheSpacing.sm)
+                // [T-step-timestamp v3-fix aa8b1128] Keep the elapsed time
+                // and start time together at the trailing edge.
                 let dur = block.toolDuration ?? currentSnapshot?.snapshot.duration
                 if dur != nil || block.toolStartTime != nil {
-                    VStack(alignment: .trailing, spacing: 1) {
+                    VStack(alignment: .trailing, spacing: PsycheSpacing.xxs) {
                         if let dur {
                             Text(Self.formatDuration(dur))
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(ChatColors.tertiaryText)
+                                .font(PsycheTypography.monoMeta)
+                                .foregroundStyle(PsycheColors.textSecondary)
                         }
                         if let started = block.toolStartTime {
                             Text(PsycheStepTimestampFormatter.string(from: started))
-                                .font(.system(size: 9, design: .monospaced))
-                                .foregroundStyle(ChatColors.tertiaryText.opacity(0.75))
+                                .font(PsycheTypography.micro)
+                                .foregroundStyle(PsycheColors.textTertiary)
                         }
                     }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
 
-            // Navigation row: |< ... Live ... >|
-            HStack {
-                Button {
+            HStack(spacing: PsycheSpacing.sm) {
+                PsycheIconButton(
+                    icon: .chevronLeft,
+                    label: Text(AppLocalized("Previous tool")),
+                    emphasis: .glass,
+                    side: PsycheControlHeight.compact
+                ) {
                     if currentIdx > 0 { withAnimation { currentIdx -= 1 } }
-                } label: {
-                    PsycheIconView(systemName: "backward.end.fill", size: 18)
-                        .foregroundStyle(currentIdx > 0 ? ChatColors.primaryText : ChatColors.tertiaryText)
                 }
                 .disabled(currentIdx <= 0)
 
-                Spacer()
+                Spacer(minLength: PsycheSpacing.md)
 
                 if isLive {
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(.green)
-                            .frame(width: 7, height: 7)
-                        Text("Live")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(ChatColors.primaryText)
-                    }
+                    PsycheStatusBadge(title: Text("Live"), tone: .info, icon: .circle)
                 } else {
                     Text("\(currentIdx + 1) / \(toolBlocks.count)")
-                        .font(.system(size: 13, weight: .medium, design: .monospaced))
-                        .foregroundStyle(ChatColors.secondaryText)
+                        .font(PsycheTypography.monoMeta)
+                        .foregroundStyle(PsycheColors.textSecondary)
+                        .monospacedDigit()
                 }
 
-                Spacer()
+                Spacer(minLength: PsycheSpacing.md)
 
-                Button {
+                PsycheIconButton(
+                    icon: .chevronRight,
+                    label: Text(AppLocalized("Next tool")),
+                    emphasis: .glass,
+                    side: PsycheControlHeight.compact
+                ) {
                     if currentIdx < toolBlocks.count - 1 { withAnimation { currentIdx += 1 } }
-                } label: {
-                    PsycheIconView(systemName: "forward.end.fill", size: 18)
-                        .foregroundStyle(currentIdx < toolBlocks.count - 1 ? ChatColors.primaryText : ChatColors.tertiaryText)
                 }
                 .disabled(currentIdx >= toolBlocks.count - 1)
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 12)
         }
+        .padding(.horizontal, PsycheSpacing.md)
+        .padding(.vertical, PsycheSpacing.smPlus)
+        .modifier(PsycheFloatingGlassSurface(
+            shape: RoundedRectangle(cornerRadius: PsycheRadius.surface, style: .continuous),
+            interactive: false,
+            opaqueFallback: PsycheColors.bgCanvas
+        ))
+        .padding(.horizontal, PsycheSpacing.md)
+        .padding(.top, PsycheSpacing.xs)
+        .padding(.bottom, PsycheSpacing.sm)
     }
 
     // MARK: - Helpers
@@ -103,13 +99,13 @@ extension ToolLiveSheet {
                 .frame(width: 20, height: 20)
         case .success:
             PsycheIconView(systemName: "checkmark.circle.fill", size: PsycheIconMetrics.inline)
-                .foregroundStyle(.green)
+                .foregroundStyle(PsycheColors.statusSuccessText)
         case .failed:
-            PsycheIconView(.closeCircleFilled, size: 18)
-                .foregroundStyle(.red)
+            PsycheIconView(.closeCircleFilled, size: PsycheIconMetrics.inline)
+                .foregroundStyle(PsycheColors.statusErrorText)
         case .cancelled:
-            PsycheIconView(.stopCircleFilled, size: 18)
-                .foregroundStyle(.yellow)
+            PsycheIconView(.stopCircleFilled, size: PsycheIconMetrics.inline)
+                .foregroundStyle(PsycheColors.statusWarningText)
         case nil:
             EmptyView()
         }
@@ -152,18 +148,18 @@ extension ToolLiveSheet {
 
     var accentColor: Color {
         switch block.kind {
-        case .shellTool: return .green
-        case .fileReadTool: return .primary
-        case .fileWriteTool: return .blue
-        case .fileEditTool: return .orange
-        case .browserTool: return .blue
-        case .readImageTool: return .purple
-        case .memoryTool: return .pink
+        case .shellTool: return PsycheColors.syntaxDefault
+        case .fileReadTool: return PsycheColors.textPrimary
+        case .fileWriteTool: return PsycheColors.roomAccent
+        case .fileEditTool: return PsycheColors.statusWarningText
+        case .browserTool: return PsycheColors.roomAccent
+        case .readImageTool: return PsycheColors.roomAccent
+        case .memoryTool: return PsycheColors.roomAccent
         case .delegateTool: return HelperAccent.color
-        case .userAskTool: return .accentColor
-        case .info: return .secondary
-        case .text: return .primary
-        case .thinking: return .blue
+        case .userAskTool: return PsycheColors.roomAccent
+        case .info: return PsycheColors.textSecondary
+        case .text: return PsycheColors.textPrimary
+        case .thinking: return PsycheColors.roomAccent
         }
     }
 

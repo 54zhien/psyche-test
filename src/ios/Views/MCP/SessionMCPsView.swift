@@ -90,9 +90,10 @@ struct SessionMCPsView: View {
                     }
                 } else if filteredServers.isEmpty {
                     Section {
-                        Text(AppLocalized("No MCP servers match \"\(searchQuery)\"."))
-                            .foregroundStyle(PsycheColors.textSecondary)
-                            .font(PsycheTypography.bodyMedium)
+                        PsycheEmptyState(
+                            icon: .search,
+                            title: Text(AppLocalized("No MCP servers match \"\(searchQuery)\"."))
+                        )
                             .sessionMenuRow()
                     }
                 } else {
@@ -222,10 +223,9 @@ private struct SessionMCPDetailView: View {
                         .sessionMenuRow()
                     if server.oauth != nil {
                         LabeledContent("OAuth") {
-                            PsycheStatusPill(
-                                localized: authorized ? AppLocalized("Authorized") : AppLocalized("Not authorized"),
-                                tone: authorized ? .success : .neutral,
-                                dotColor: authorized ? PsycheColors.connectionReady : nil
+                            PsycheStatusBadge(
+                                title: Text(authorized ? AppLocalized("Authorized") : AppLocalized("Not authorized")),
+                                tone: authorized ? .success : .neutral
                             )
                         }
                         .sessionMenuRow()

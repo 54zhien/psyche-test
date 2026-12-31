@@ -274,8 +274,8 @@ struct MessageImageGallery: View {
                 Spacer()
                 if let item = currentItem {
                     Text(item.title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(ChatColors.primaryText)
+                        .font(PsycheTypography.sectionHeader.weight(.semibold))
+                        .foregroundStyle(PsycheColors.textPrimary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .padding(.horizontal, 14)
@@ -327,7 +327,7 @@ struct MessageImageGallery: View {
                 }
             } label: {
                 chromeIcon(copyDone ? "checkmark" : "doc.on.doc",
-                           tint: copyDone ? .green : nil)
+                           tint: copyDone ? PsycheColors.statusSuccessText : nil)
             }
             .disabled(copyDone || currentImage == nil)
 
@@ -339,15 +339,15 @@ struct MessageImageGallery: View {
                     case .idle:
                         PsycheIconView(systemName: "square.and.arrow.down").offset(y: -1)
                     case .saving:
-                        ProgressView().tint(ChatColors.primaryText)
+                        ProgressView().tint(PsycheColors.textPrimary)
                     case .saved:
-                        PsycheIconView(systemName: "checkmark").foregroundStyle(.green)
+                        PsycheIconView(systemName: "checkmark").foregroundStyle(PsycheColors.statusSuccessText)
                     case .failed:
                         PsycheIconView(systemName: "exclamationmark.triangle")
                     }
                 }
                 .font(.body.weight(.semibold))
-                .foregroundStyle(ChatColors.primaryText)
+                .foregroundStyle(PsycheColors.textPrimary)
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
                 .modifier(PsycheFloatingGlassSurface(shape: Circle()))
@@ -385,7 +385,7 @@ struct MessageImageGallery: View {
     @ViewBuilder
     private func chromeIcon(_ name: String, tint: Color? = nil) -> some View {
         PsycheIconView(systemName: name, size: 17)
-            .foregroundStyle(tint ?? ChatColors.primaryText)
+            .foregroundStyle(tint ?? PsycheColors.textPrimary)
             .frame(width: 44, height: 44)
             .contentShape(Circle())
             .modifier(PsycheFloatingGlassSurface(shape: Circle()))

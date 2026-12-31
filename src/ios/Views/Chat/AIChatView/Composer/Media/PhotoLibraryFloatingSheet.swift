@@ -501,7 +501,7 @@ struct PhotoLibraryFloatingSheet: View {
         .padding(.horizontal, PsycheSpacing.md)
         .padding(.vertical, PsycheSpacing.sm)
         .floatingGlassControl(
-            in: RoundedRectangle(cornerRadius: 18, style: .continuous),
+            in: RoundedRectangle(cornerRadius: PsycheRadius.surface, style: .continuous),
             interactive: false
         )
     }
@@ -879,7 +879,7 @@ private struct PhotoLibraryGridCell: View {
                 HStack(spacing: 3) {
                     PsycheIconView(.play, size: 9)
                     Text(verbatim: MediaDurationFormatter.string(from: duration))
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .font(PsycheTypography.micro.weight(.medium).monospacedDigit())
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                 }
@@ -906,7 +906,7 @@ private struct PhotoLibraryGridCell: View {
     private var selectionBadge: some View {
         if let selectionIndex {
             Text(verbatim: String(selectionIndex))
-                .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
+                .font(PsycheTypography.sectionHeader.weight(.semibold).monospacedDigit())
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

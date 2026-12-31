@@ -59,23 +59,11 @@ struct CopilotDeviceLoginSheet: View {
                     awaitingBody(userCode: userCode, url: url)
 
                 case .success:
-                    PsycheIconView(systemName: "checkmark.circle.fill", size: PsycheIconMetrics.result)
-                        .foregroundStyle(PsycheColors.connectionReady)
-                        .accessibilityHidden(true)
-                    Text(AppLocalized("Signed in"))
-                        .font(PsycheTypography.titleMedium)
-                        .foregroundStyle(PsycheColors.textPrimary)
+                    PsycheStatusBadge(title: Text(AppLocalized("Signed in")), tone: .success)
 
                 case let .failed(message):
-                    PsycheIconView(systemName: "exclamationmark.triangle.fill", size: PsycheIconMetrics.result)
-                        .foregroundStyle(PsycheColors.statusWarningText)
-                        .accessibilityHidden(true)
-                    Text(message)
-                        .font(PsycheTypography.bodyMedium)
-                        .foregroundStyle(PsycheColors.textSecondary)
-                        .multilineTextAlignment(.center)
-                    Button(AppLocalized("Try Again")) { start() }
-                        .buttonStyle(PsychePrimaryCapsuleButtonStyle())
+                    PsycheNotice(title: Text(verbatim: message), tone: .error)
+                    PsycheActionButton(Text(AppLocalized("Try Again")), fillsWidth: false) { start() }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -135,7 +123,7 @@ struct CopilotDeviceLoginSheet: View {
     private var consentBody: some View {
         ScrollView {
             VStack(spacing: PsycheSpacing.lg) {
-                PsycheIconView(.exclamationShieldFilled, size: 32)
+                PsycheIconView(.exclamationShieldFilled, size: PsycheIconMetrics.emptyState)
                     .foregroundStyle(PsycheColors.statusWarningText)
                     .frame(width: PsycheSpacing.s64, height: PsycheSpacing.s64)
                     .accessibilityHidden(true)
@@ -144,7 +132,7 @@ struct CopilotDeviceLoginSheet: View {
                     .font(PsycheTypography.titleMedium)
                     .foregroundStyle(PsycheColors.textPrimary)
 
-                VStack(alignment: .leading, spacing: PsycheSpacing.md) {
+                PsycheCard {
                     disclaimerPoint(AppLocalized(
                         "This sign-in method is not officially authorized. Psyche is not affiliated with, endorsed by, or supported by GitHub, and this integration has not been reviewed or approved by GitHub.",
                         comment: "Copilot disclaimer: unofficial status"))
@@ -180,10 +168,14 @@ struct CopilotDeviceLoginSheet: View {
         } label: {
             Text(AppLocalized("I have read and accept these terms",
                               comment: "Copilot disclaimer: explicit consent button"))
-                .font(PsycheTypography.titleSmall)
-                .frame(maxWidth: .infinity)
+                .font(PsycheTypography.titleMedium)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, PsycheSpacing.lg)
+                .padding(.vertical, PsycheSpacing.smPlus)
+                .frame(maxWidth: .infinity, minHeight: PsycheControlHeight.standard)
+                .modifier(PsycheActionSurface(shape: Capsule(), emphasis: .primary))
         }
-        .buttonStyle(PsychePrimaryCapsuleButtonStyle())
+        .buttonStyle(PsychePressableButtonStyle())
     }
 
     /// One bullet of the notice.
@@ -209,32 +201,30 @@ struct CopilotDeviceLoginSheet: View {
 
         // Tap to copy — the code is long enough that retyping it in a browser
         // is a real annoyance.
-        let codeShape = RoundedRectangle(cornerRadius: PsycheRadius.control, style: .continuous)
         Button {
             UIPasteboard.general.string = userCode
             copied = true
         } label: {
             HStack(spacing: PsycheSpacing.sm) {
                 Text(userCode)
-                    .font(.system(.title, design: .monospaced).weight(.semibold))
+                    .font(PsycheTypography.headlineSmall.monospaced())
                     .foregroundStyle(PsycheColors.textPrimary)
-                PsycheIconView(systemName: copied ? "checkmark" : "doc.on.doc", size: 17)
+                PsycheIconView(systemName: copied ? "checkmark" : "doc.on.doc", size: PsycheIconMetrics.inline)
                     .font(PsycheTypography.bodyLarge)
                     .foregroundStyle(copied ? PsycheColors.connectionReady : PsycheColors.iconSecondary)
                     .accessibilityHidden(true)
             }
             .padding(.vertical, PsycheSpacing.md)
             .padding(.horizontal, PsycheSpacing.xl)
-            .background(codeShape.fill(PsycheColors.bgCodeBlock))
-            .overlay {
-                codeShape.strokeBorder(PsycheColors.borderLight, lineWidth: PsycheSpacing.px)
-                    .allowsHitTesting(false)
-            }
+            .modifier(PsycheActionSurface(
+                shape: RoundedRectangle(cornerRadius: PsycheRadius.control, style: .continuous),
+                emphasis: .secondary
+            ))
         }
         .buttonStyle(PsychePressableButtonStyle())
         .accessibilityLabel(copied ? AppLocalized("Copied") : AppLocalized("Copy"))
 
-        Button {
+        PsycheActionButton(Text(AppLocalized("Open verification page")), icon: .navBrowser) {
             // Copy the code as part of opening the
             // page, not as a separate tap the user has to know to make first.
             // GitHub's page asks for the code immediately, and by then the
@@ -245,12 +235,7 @@ struct CopilotDeviceLoginSheet: View {
             UIPasteboard.general.string = userCode
             copied = true
             if let u = URL(string: url) { presentSafari(u) }
-        } label: {
-            PsycheLabel(AppLocalized("Open verification page"), icon: .navBrowser)
-                .font(PsycheTypography.titleSmall)
-                .frame(maxWidth: .infinity)
         }
-        .buttonStyle(PsychePrimaryCapsuleButtonStyle())
 
         HStack(spacing: PsycheSpacing.xsPlus) {
             ProgressView().controlSize(.small)

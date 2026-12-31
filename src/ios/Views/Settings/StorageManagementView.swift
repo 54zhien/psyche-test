@@ -584,7 +584,7 @@ struct StorageManagementView: View {
                 .foregroundStyle(PsycheColors.textSecondary)
 
                 Capsule()
-                    .fill(isSettings ? PsycheSettingsPalette.recess : PsycheColors.bgUserBubble)
+                    .fill(PsycheColors.bgRecess)
                     .frame(height: 10)
                     .overlay(alignment: .leading) {
                         GeometryReader { proxy in
@@ -849,13 +849,13 @@ struct StorageManagementView: View {
                 } label: {
                     PsycheLabel("Delete", icon: .trash)
                 }
-                .tint(.red)
+                .tint(PsycheCategoryTint.red.color)
                 Button {
                     confirm(.clearFiles, [session.id])
                 } label: {
                     PsycheLabel("Clear Files", icon: .xmarkBin)
                 }
-                .tint(.orange)
+                .tint(PsycheCategoryTint.orange.color)
                 .disabled(session.totalSize == 0)
             }
             .settingsListCardRow()

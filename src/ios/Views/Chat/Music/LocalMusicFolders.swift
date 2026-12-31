@@ -274,7 +274,7 @@ struct LocalMusicFolders: View {
     }
 
     private func artwork(_ image: UIImage) -> some View {
-        Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: 220).clipShape(RoundedRectangle(cornerRadius: 18))
+        Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: 220).clipShape(RoundedRectangle(cornerRadius: PsycheRadius.surface, style: .continuous))
     }
 
     @ViewBuilder private var footer: some View {

@@ -33,7 +33,7 @@ private struct OffloadPermissionDialogContent: View {
                     // Header
                     VStack(spacing: 8) {
                         PsycheIconView(systemName: "shield.lefthalf.filled", size: 36)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(PsycheColors.statusWarningText)
 
                         Text("Permission Request")
                             .font(.title3.bold())
@@ -88,8 +88,8 @@ private struct OffloadPermissionDialogContent: View {
                                 }
                             }
                         }
-                        .background(PsycheSettingsPalette.recess)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .background(PsycheColors.bgRecess)
+                        .clipShape(RoundedRectangle(cornerRadius: PsycheRadius.control, style: .continuous))
                         .padding(.horizontal, 20)
                         .padding(.bottom, 12)
                     }

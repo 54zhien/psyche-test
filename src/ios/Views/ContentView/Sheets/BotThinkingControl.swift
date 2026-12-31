@@ -60,13 +60,14 @@ enum EffortHue: UInt32 {
     }
 }
 
-private let thinkingThumbRadius: CGFloat = 16
+private let thinkingThumbRadius = PsycheRadius.surface
 
 /// Settings edit the Bot default. In a conversation only the rail and its
 /// detent labels edit the session, with no second menu or confirmation step.
 struct BotThinkingControl: View {
-    static let headerHeight: CGFloat = 44
-    static let panelHeight: CGFloat = headerHeight + 44 + 34
+    static let headerHeight = PsycheControlHeight.standard
+    private static let labelHeight = PsycheControlHeight.compact
+    static let panelHeight = headerHeight + PsycheControlHeight.standard + labelHeight
     let levels: [ThinkingLevel]
     @Binding var selection: ThinkingLevel?
     let returnToEditor: (() -> Void)?
@@ -93,7 +94,7 @@ struct BotThinkingControl: View {
                 Button { select(level) } label: { Text(verbatim: level.displayName) }
             }
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: PsycheSpacing.xsPlus) {
                 let hue = selected.flatMap { levels.firstIndex(of: $0) }.map {
                     EffortHue.at(CGFloat($0), of: levels.count)
                 }
@@ -114,10 +115,10 @@ struct BotThinkingControl: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
+            HStack(spacing: PsycheSpacing.sm) {
                 if let returnToEditor {
                     Button(action: returnToEditor) {
-                        HStack(spacing: 6) {
+                        HStack(spacing: PsycheSpacing.xsPlus) {
                             PsycheIconView(systemName: "chevron.left", size: PsycheIconMetrics.compact)
                             Text("Thinking Level")
                         }
@@ -144,10 +145,10 @@ struct BotThinkingControl: View {
                         labels(track)
                     }
                 }
-                .frame(height: 44 + 34)
-            .task(id: paused) {
-                if !paused { PsycheHaptics.preparePatterns() }
-            }
+                .frame(height: Self.panelHeight - Self.headerHeight)
+                .task(id: paused) {
+                    if !paused { PsycheHaptics.preparePatterns() }
+                }
             }
         }
     }
@@ -161,8 +162,8 @@ struct BotThinkingControl: View {
         var margin: CGFloat {
             let available = max(0, width - 2 * radius)
             guard count > 1 else { return available / 2 }
-            let spare = (available - CGFloat(count - 1) * 44) / 2
-            return min(44, available * 0.145, max(min(27, available * 0.105), spare))
+            let spare = (available - CGFloat(count - 1) * PsycheControlHeight.standard) / 2
+            return min(PsycheControlHeight.standard, available * 0.145, max(min(27, available * 0.105), spare))
         }
         var travel: CGFloat { max(0, width - 2 * (radius + margin)) }
         var step: CGFloat { count > 1 ? travel / CGFloat(count - 1) : 0 }
@@ -252,12 +253,12 @@ struct BotThinkingControl: View {
                 let width = first || last ? end + track.step / 2 : track.step
                 Button { select(level) } label: {
                     Text(verbatim: level.displayName)
-                        .font(.caption.weight(active ? .semibold : .regular))
+                        .font(active ? PsycheTypography.labelMedium : PsycheTypography.bodySmall)
                         .lineLimit(1)
                         .minimumScaleFactor(0.72)
                         .foregroundStyle(active ? PsycheColors.textPrimary : PsycheColors.textSecondary)
                         .frame(width: first || last ? 2 * end : (levels.count == 1 ? track.width : track.step))
-                        .frame(width: levels.count == 1 ? track.width : width, height: 34,
+                        .frame(width: levels.count == 1 ? track.width : width, height: Self.labelHeight,
                                alignment: first ? .leading : last ? .trailing : .center)
                         .contentShape(Rectangle())
                 }
@@ -286,7 +287,7 @@ struct BotThinkingControl: View {
             let rank = levels.count > 1 ? value / CGFloat(levels.count - 1) : 1
             return ThinkingGoldRail(track: track, paused: paused, rank: rank,
                                     stop: drag?.stop ?? selectedIndex, pressed: drag != nil)
-            .frame(width: track.width, height: 44, alignment: .leading)
+            .frame(width: track.width, height: PsycheControlHeight.standard, alignment: .leading)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
                 .updating($touching) { _, active, _ in active = true }

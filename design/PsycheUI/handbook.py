@@ -4,14 +4,12 @@ from html import escape
 import json
 from pathlib import Path
 import re
-from textwrap import dedent
 from markdown_it import MarkdownIt
 
 HERE = Path(__file__).resolve().parent
 SOURCES = HERE / 'src'
 IOS = HERE.parents[1] / 'src/ios'
 SYSTEM = IOS / 'Views/DesignSystem'
-CATALOG = SYSTEM / 'Catalog'
 
 
 def read(path):
@@ -31,50 +29,34 @@ def chapters():
 
 
 def components():
-    index = read(CATALOG / 'PsycheCatalogIndex.swift').split('var info: CatalogDescription', 1)[1]
-    groups = dict(re.findall(r'case (\w+) = "([^"]+)"', read(CATALOG / 'PsycheCatalogIndex.swift')))
-    pattern = re.compile(r'case \.(\w+):\s*return \.init\(\.(\w+), \.\w+, "([^"]+)", "([^"]+)"'
-                         r'(?:,\s*"([^"]+)"(?:,\s*"([^"]+)")?)?\)')
-    examples = read(CATALOG / 'PsycheCatalogDestination.swift').split('var snippet: String?', 1)[1]
-    snippets = {}
-    for key, raw, multi, simple in re.findall(r'case \.(\w+):\s*return (?:#"(.*?)"#|"""(.*?)"""|"([^"\n]+)")', examples, re.S):
-        snippets[key] = dedent(raw or multi or simple).strip()
-    ordinal = 0
-    paths = {}
-    for path in sorted((SYSTEM / 'Components').glob('*.swift')) + sorted(SYSTEM.glob('*.swift')):
-        for name in re.findall(r'(?:struct|enum|func) (psyche\w+|Psyche\w+)', read(path)):
-            paths[name] = path.relative_to(SYSTEM).as_posix()
-    for key, group, title, summary, symbols, aliases in pattern.findall(index):
-        if group in ('rules', 'scene'):
-            continue
-        ordinal += 1
-        if key not in snippets:
-            raise ValueError(f'Missing SwiftUI snippet for {title}')
-        files = sorted({paths[symbol] for symbol in symbols.split() if symbol in paths})
-        tags = ''.join(f'<code>{escape(t)}</code>' for t in symbols.split())
-        locations = ''.join(f'<li><code>{escape(path)}</code></li>' for path in files)
-        if not files:
-            locations = '<li>系统 SwiftUI 组件</li>'
-        content = f'''<p class="intro">{escape(groups[group])} · {escape(summary)}</p>
-            <div class="names">{tags}</div>
+    examples = {
+        'Actions': ('操作按钮', 'PsycheActionButton("Save", busy: saving) { save() }'),
+        'Feedback': ('状态和反馈', 'PsycheNotice(title: Text(errorMessage), tone: .error)'),
+        'Fields': ('搜索框', 'PsycheSearchField(query: $query, onCommit: search)'),
+        'Selection': ('筛选和分段', 'PsycheSegments(label: Text("Import Method"), options: ImportMode.allCases,\n'
+                      '               selection: $importMode) { mode in Text(mode.rawValue) }'),
+        'Structure': ('卡片和分隔线', 'PsycheCard {\n    header\n    PsycheRule()\n    details\n}'),
+    }
+    for ordinal, (key, (title, snippet)) in enumerate(examples.items(), 1):
+        path = SYSTEM / 'Components' / f'Psyche{key}.swift'
+        names = re.findall(r'^(?:struct|enum) (Psyche\w+)', read(path), re.M)
+        if not names or not any(name in snippet for name in names):
+            raise ValueError(f'Check component example for {path.name}')
+        tags = ''.join(f'<code>{escape(name)}</code>' for name in names)
+        content = f"""<div class="names">{tags}</div>
             <div class="codecard"><div class="codehead"><b>SwiftUI</b>
               <button type="button" data-example>复制片段</button></div>
-              <pre><code>{escape(snippets[key])}</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths">{locations}</ul><span hidden>{escape(aliases)}</span>'''
-        yield f'example-{key}', 'code', f'{ordinal:02d}', title, content
-    if set(snippets) != set(re.findall(r'case \.(\w+):\s*return \.init\(', index[:index.index('case .home:')])):
-        raise ValueError('Review the component declarations and snippet mapping')
-    if ordinal != len(snippets):
-        raise ValueError('The SwiftUI directory metadata format changed')
+              <pre><code>{escape(snippet)}</code></pre></div>
+            <p class="note">绑定、模型和动作由调用页面提供。</p>
+            <h3>实现位置</h3><p><code>{escape(path.relative_to(IOS).as_posix())}</code></p>"""
+        yield f'example-{key.lower()}', 'code', f'{ordinal:02d}', title, content
 
 
 def palette():
     values = json.loads(read(HERE / 'tokens.json'))['native']['colors']
     categories = [
-        ('内容表面', ('bg',)), ('边界与分隔', ('border', 'separator')), ('文字与图标', ('text', 'icon')),
-        ('操作与强调', ('glass', 'interactive', 'message', 'destructive')), ('状态与加载', ()),
+        ('内容表面', ('bg', 'settingsCardFill', 'mediaBadgeScrim')), ('边界与分隔', ('border', 'separator', 'hairline', 'settingsDivider')), ('文字与图标', ('text', 'icon')),
+        ('操作与强调', ('glass', 'interactive', 'message', 'destructive', 'roomAccent')), ('代码差异', ('diff',)), ('状态与加载', ()),
     ]
     remaining = set(values)
     for i, (title, prefixes) in enumerate(categories, 1):

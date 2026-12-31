@@ -12,8 +12,9 @@ struct AgentLoopModelsSection: View {
         Section {
             let entries = currentEntries
             if entries.isEmpty {
-                Text("No models added")
-                    .settingsSectionFooter()
+                PsycheEmptyState(icon: .cpu, title: Text("No models added"),
+                                 actionTitle: Text("Add Models")) { showAddModels = true }
+                    .psycheSettingsFlatRow()
             } else {
                 ForEach(entries) { entry in
                     entryRow(entry)
@@ -21,16 +22,12 @@ struct AgentLoopModelsSection: View {
                 }
                 .onMove(perform: moveEntries)
                 .onDelete(perform: deleteEntries)
-            }
 
-            Button {
-                showAddModels = true
-            } label: {
-                PsycheLabel("Add Models", icon: .plusCircle)
-                    .font(PsycheTypography.bodyLarge)
-                    .foregroundStyle(PsycheColors.textAccent)
+                PsycheActionButton("Add Models", icon: .plusCircle, emphasis: .secondary) {
+                    showAddModels = true
+                }
+                .settingsListCardRow()
             }
-            .settingsListCardRow()
         } header: {
             HStack {
                 Text("Additional Models")

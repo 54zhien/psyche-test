@@ -471,28 +471,16 @@ struct BackupRestoreView: View {
 
     private var actionSection: some View {
         PsycheSettingsSection {
-            Button {
+            PsycheActionButton(
+                Text(isWorking ? (statusText.isEmpty ? AppLocalized("Working…") : statusText) : "Start Restore"),
+                icon: isWorking ? nil : .arrowDown,
+                busy: isWorking
+            ) {
                 // Put the keyboard away before the
                 // confirmation, so it is not left up for the whole restore.
                 passphraseFocused = false
                 showConfirm = true
-            } label: {
-                HStack(spacing: PsycheSpacing.sm) {
-                    if isWorking {
-                        ProgressView()
-                            .tint(PsycheColors.interactivePrimaryLabel)
-                            .accessibilityHidden(true)
-                        Text(statusText.isEmpty ? AppLocalized("Working…") : statusText)
-                    } else {
-                        PsycheIconView(systemName: "arrow.down.doc.fill")
-                            .accessibilityHidden(true)
-                        Text("Start Restore")
-                    }
-                }
-                .font(PsycheTypography.titleMedium)
-                .frame(maxWidth: .infinity)
             }
-            .buttonStyle(PsychePrimaryCapsuleButtonStyle())
             .disabled(isWorking || selected.isEmpty || !passphraseReady)
             .padding(.vertical, PsycheSpacing.xs)
             .settingsControlRow()
@@ -516,7 +504,7 @@ struct BackupRestoreView: View {
                     .accessibilityHidden(true)
             }
             .font(PsycheTypography.bodySmall)
-            .foregroundStyle(.orange)
+            .foregroundStyle(PsycheColors.statusWarningText)
             .settingsControlRow()
         }
     }
@@ -566,7 +554,7 @@ struct BackupRestoreView: View {
                         PsycheSettingsDivider()
                         Text("\(displayNameRaw(c.category)): \(failed)")
                             .font(.caption)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(PsycheColors.statusErrorText)
                             .settingsControlRow()
                     }
                     // Was `.secondary`, which made a real gap look like fine print.
@@ -590,21 +578,21 @@ struct BackupRestoreView: View {
                         PsycheSettingsDivider()
                         Text("\(displayNameRaw(c.category)): \(c.fileWriteFailures) file(s) could not be restored. Check available storage and permissions, then restore again.")
                             .font(.caption)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(PsycheColors.statusErrorText)
                             .settingsControlRow()
                     }
                     if c.recordWriteFailures > 0 {
                         PsycheSettingsDivider()
                         Text("\(displayNameRaw(c.category)): \(c.recordWriteFailures) database record(s) could not be restored. Check available storage and restore again.")
                             .font(.caption)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(PsycheColors.statusErrorText)
                             .settingsControlRow()
                     }
                     if c.rejectedPaths > 0 {
                         PsycheSettingsDivider()
                         Text("\(displayNameRaw(c.category)): \(c.rejectedPaths) unsafe file path(s) were rejected and not restored.")
                             .font(.caption)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(PsycheColors.statusErrorText)
                             .settingsControlRow()
                     }
                 }
@@ -627,7 +615,7 @@ struct BackupRestoreView: View {
                         PsycheSettingsDivider()
                         Text("Some credentials could not be saved for \(prov.credentialWriteFailures) provider(s). Retry the restore or enter the missing credentials again.")
                             .font(.caption)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(PsycheColors.statusErrorText)
                             .settingsControlRow()
                     }
                 }

@@ -302,24 +302,24 @@ struct HelperBlockInfo {
 
     static func statusColor(_ status: String) -> Color {
         switch status {
-        case "completed": return PsycheCategoryTint.green.color
+        case "completed": return PsycheColors.statusSuccessText
         // Warning, not error: the run is
         // recoverable by re-delegating with a narrower task or a bigger
         // budget — the same "needs attention, nothing is broken" reading as
         // timeout/interrupted, which is the closest existing neighbour.
-        case "no_deliverable": return PsycheCategoryTint.orange.color
-        case "cancelled", "timeout", "interrupted": return PsycheCategoryTint.orange.color
+        case "no_deliverable": return PsycheColors.statusWarningText
+        case "cancelled", "timeout", "interrupted": return PsycheColors.statusWarningText
         // Waiting its turn, not a problem — the accent, not a warning colour.
         case "queued": return HelperAccent.color
         // Never ran and never will — the same "needs attention, not broken"
         // warm tint that interrupted uses.
-        case "queue_lost": return PsycheCategoryTint.orange.color
+        case "queue_lost": return PsycheColors.statusWarningText
         // A run that genuinely failed IS red. It
         // used to fall through to the neutral default below, so a real error
         // looked the same as "the app cannot tell how this ended" — and with
         // an empty result it was reclassified to the warning-coloured "No result", which
         // reads as "nothing to hand back" rather than "something broke".
-        case "failed": return PsycheCategoryTint.red.color
+        case "failed": return PsycheColors.statusErrorText
         // Neutral, not red. Red asserts the
         // run failed; an unrecognised or missing status only says the app does
         // not know how it ended, and the transcript may well be intact. Use
@@ -336,7 +336,7 @@ struct HelperBlockInfo {
 
 /// Shared accent for every helper surface (capsule, sheet header, block).
 enum HelperAccent {
-    static let color = PsycheCategoryTint.purple.color
+    static let color = PsycheColors.roomAccent
     /// Glyph with its own circular background — for places that draw the
     /// icon bare (detail header, tool sheet nav bar). [T-agent-icon]
     static let icon = "person.2.circle.fill"
@@ -454,8 +454,8 @@ struct HelperBlockView: View {
         // two text lines sat too tight against each other.
         HStack(alignment: .center, spacing: PsycheSpacing.md) {
             leadingIcon(info)
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: PsycheSpacing.xsPlus) {
+                HStack(spacing: PsycheSpacing.xsPlus) {
                     // Generic "Agent" while the
                     // delegation is starting; the sub agent's own name once
                     // the child is confirmed running. Named too early the
@@ -502,8 +502,10 @@ struct HelperBlockView: View {
                     if stopped == 0 { ViewModelCache.shared.get(for: childId)?.cancel() }
                 } label: {
                     ZStack {
-                        Circle().fill(Color.red).frame(width: 24, height: 24)
-                        RoundedRectangle(cornerRadius: 2).fill(Color.white).frame(width: 9, height: 9)
+                        Circle().fill(PsycheColors.statusErrorText).frame(width: PsycheSpacing.xxl, height: PsycheSpacing.xxl)
+                        RoundedRectangle(cornerRadius: PsycheRadius.xs, style: .continuous)
+                            .fill(PsycheColors.bgPrimary)
+                            .frame(width: PsycheSpacing.smPlus, height: PsycheSpacing.smPlus)
                     }
                     .contentShape(Circle())
                 }
@@ -533,9 +535,9 @@ struct HelperBlockView: View {
         }
         .padding(.horizontal, PsycheSpacing.mdPlus)
         .padding(.vertical, PsycheSpacing.md)
-        .background(PsycheColors.bgPrimary, in: shape)
+        .background(PsycheColors.bgRecess, in: shape)
         .overlay {
-            shape.strokeBorder(PsycheColors.borderLight, lineWidth: PsycheMetrics.AgentCard.borderWidth)
+            shape.strokeBorder(PsycheColors.hairline, lineWidth: PsycheMetrics.AgentCard.borderWidth)
                 .allowsHitTesting(false)
         }
         .contentShape(shape)
@@ -553,10 +555,10 @@ struct HelperBlockView: View {
                 // Queued is not a failure — it is waiting its turn, and an
                 // exclamation mark read as something having gone wrong. Pause
                 // matches the accent colour `statusColor` already gives it.
-                PsycheIconView(systemName: Self.finishedGlyph(status), size: 13)
+                PsycheIconView(systemName: Self.finishedGlyph(status), size: PsycheIconMetrics.badge)
                     .foregroundStyle(HelperBlockInfo.statusColor(status))
             } else {
-                PsycheIconView(systemName: HelperAccent.glyph, size: 13).foregroundStyle(HelperAccent.color)
+                PsycheIconView(systemName: HelperAccent.glyph, size: PsycheIconMetrics.badge).foregroundStyle(HelperAccent.color)
             }
         }
     }
@@ -580,13 +582,13 @@ struct HelperBlockView: View {
     private func secondLine(_ info: HelperBlockInfo) -> some View {
         switch info.phase {
         case .starting:
-            Text(AppLocalized("starting")).font(.system(size: 11)).foregroundStyle(ChatColors.secondaryText)
+            Text(AppLocalized("starting")).font(PsycheTypography.bodySmall).foregroundStyle(PsycheColors.textSecondary)
         case .running(let tool, let activity, let clock):
-            HStack(spacing: 6) {
+            HStack(spacing: PsycheSpacing.xsPlus) {
                 if let tool {
-                    HStack(spacing: 3) {
-                        PsycheIconView(systemName: HelperAccent.symbol(forTool: tool), size: 10)
-                        Text(HelperAccent.displayName(forTool: tool)).font(.system(size: 11, weight: .semibold))
+                    HStack(spacing: PsycheSpacing.xxs) {
+                        PsycheIconView(systemName: HelperAccent.symbol(forTool: tool), size: PsycheIconMetrics.badge)
+                        Text(HelperAccent.displayName(forTool: tool)).font(PsycheTypography.captionBold)
                     }
                     .foregroundStyle(HelperAccent.color)
                     .lineLimit(1)
@@ -606,9 +608,9 @@ struct HelperBlockView: View {
                         SearchHighlightText(activity, blockId: block.id, field: .activity, messageId: searchMessageId)
                     }
                 }
-                .font(.system(size: 11)).foregroundStyle(ChatColors.secondaryText).lineLimit(1)
+                .font(PsycheTypography.bodySmall).foregroundStyle(PsycheColors.textSecondary).lineLimit(1)
                 if !clock.isEmpty {
-                    Text(clock).font(.system(size: 11, design: .monospaced)).foregroundStyle(ChatColors.tertiaryText)
+                    Text(clock).font(PsycheTypography.micro.monospaced()).foregroundStyle(PsycheColors.textTertiary)
                         .fixedSize()
                 }
             }
@@ -619,9 +621,9 @@ struct HelperBlockView: View {
             // [T-agent-model-identity] Status, tier and elapsed are fixed;
             // the model text is the one flexible member and truncates in
             // the middle, so "Done · primary · … · 8s" always fits one line.
-            HStack(spacing: 6) {
+            HStack(spacing: PsycheSpacing.xsPlus) {
                 SearchHighlightText(info.statusText, blockId: block.id, field: .activity, messageId: searchMessageId)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(PsycheTypography.captionBold)
                     .foregroundStyle(HelperBlockInfo.statusColor(status))
                     .fixedSize()
                 // No agent chip here: the badge above
@@ -630,30 +632,31 @@ struct HelperBlockView: View {
                 // one thing this line exists to show.
                 if let tier = HelperBlockInfo.tierLabel(info.model, fallback: tier) {
                     Text(tier)
-                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                        .padding(.horizontal, 4).padding(.vertical, 1)
-                        .background(ChatColors.secondaryBg)
+                        .font(PsycheTypography.micro.monospaced().weight(.semibold))
+                        .padding(.horizontal, PsycheSpacing.xs).padding(.vertical, PsycheSpacing.px)
+                        .background(PsycheColors.bgSecondary)
                         .clipShape(Capsule())
                         .fixedSize()
                 }
                 if let model = info.model, let line = model.compactLine() {
                     Text(line)
-                        .font(.system(size: 11))
-                        .foregroundStyle(model.hasEffective ? ChatColors.secondaryText : ChatColors.tertiaryText)
+                        .font(PsycheTypography.bodySmall)
+                        .foregroundStyle(model.hasEffective ? PsycheColors.textSecondary : PsycheColors.textTertiary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .layoutPriority(-1)
                 }
                 if let elapsed {
                     Text(HelperBlockInfo.elapsedLabel(elapsed))
-                        .font(.system(size: 11, design: .monospaced)).foregroundStyle(ChatColors.tertiaryText)
+                        .font(PsycheTypography.micro.monospaced()).foregroundStyle(PsycheColors.textTertiary)
                         .fixedSize()
                 }
                 if escalation {
-                    PsycheIconView(systemName: "arrow.up.circle").font(.system(size: 11)).foregroundStyle(.orange)
+                    PsycheIconView(systemName: "arrow.up.circle", size: PsycheIconMetrics.inline)
+                        .foregroundStyle(PsycheColors.statusWarningText)
                 }
                 if background {
-                    PsycheIconView(systemName: "arrow.turn.down.left", size: 10).foregroundStyle(ChatColors.tertiaryText)
+                    PsycheIconView(systemName: "arrow.turn.down.left", size: PsycheIconMetrics.badge).foregroundStyle(PsycheColors.textTertiary)
                 }
             }
         }
@@ -711,7 +714,7 @@ struct HelperDetailCard: View {
         let taskArgs = SubAgentTaskArgs.parse(block.toolInputArgs)
         let budget = budgetMinutes(taskArgs)
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: PsycheSpacing.md) {
                 headerCard(info, args: taskArgs, budgetMinutes: budget)
 
                 // [T-subagent-detail-rich] How much it has done, at a glance.
@@ -722,7 +725,7 @@ struct HelperDetailCard: View {
                 if let digest, !digest.isEmpty || remaining != nil {
                     SubAgentStatChips(digest: digest, remaining: remaining,
                                       budgetMinutes: info.isRunning ? budget : nil)
-                        .padding(.horizontal, 2)
+                        .padding(.horizontal, PsycheSpacing.xxs)
                 }
 
                 if let taskArgs {
@@ -732,16 +735,16 @@ struct HelperDetailCard: View {
                 if case .running(let tool, let activity, _) = info.phase, tool != nil || !activity.isEmpty {
                     AgentDetailCard(title: AppLocalized("Current tool"),
                                     icon: tool.map(HelperAccent.symbol(forTool:)) ?? "wrench.and.screwdriver") {
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(alignment: .leading, spacing: PsycheSpacing.xsPlus) {
                             if let tool {
-                                HStack(spacing: 6) {
-                                    PsycheIconView(systemName: HelperAccent.symbol(forTool: tool), size: 13)
-                                    Text(HelperAccent.displayName(forTool: tool)).font(.system(size: 14, weight: .semibold))
+                                HStack(spacing: PsycheSpacing.xsPlus) {
+                                    PsycheIconView(systemName: HelperAccent.symbol(forTool: tool), size: PsycheIconMetrics.badge)
+                                    Text(HelperAccent.displayName(forTool: tool)).font(PsycheTypography.labelLarge)
                                 }
                                 .foregroundStyle(HelperAccent.color)
                             }
                             if !activity.isEmpty {
-                                Text(activity).font(.system(size: 13)).foregroundStyle(Color(UIColor.label))
+                                Text(activity).font(PsycheTypography.bodySmall).foregroundStyle(PsycheColors.textPrimary)
                                     .textSelection(.enabled)
                             }
                         }
@@ -756,11 +759,14 @@ struct HelperDetailCard: View {
                     ToolFilePreview(url: URL(fileURLWithPath: path), read: ToolPreviewFile.image) { image in
                         if let image {
                             AgentDetailCard(title: AppLocalized("Latest screenshot"), icon: "photo") {
+                                let shape = RoundedRectangle(cornerRadius: PsycheRadius.sm, style: .continuous)
                                 Image(uiImage: image)
                                     .resizable()
                                     .scaledToFit()
-                                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(UIColor.separator).opacity(0.5), lineWidth: 0.5))
+                                    .clipShape(shape)
+                                    .overlay {
+                                        shape.strokeBorder(PsycheColors.hairline, lineWidth: PsycheMetrics.AgentCard.borderWidth)
+                                    }
                             }
                         }
                     }
@@ -774,8 +780,8 @@ struct HelperDetailCard: View {
                     AgentDetailCard(title: AppLocalized("Error"),
                                     icon: "exclamationmark.octagon") {
                         Text(detail)
-                            .font(.system(size: 13, design: .monospaced))
-                            .foregroundStyle(Color(UIColor.label))
+                            .font(PsycheTypography.monoCode)
+                            .foregroundStyle(PsycheColors.textPrimary)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -816,8 +822,8 @@ struct HelperDetailCard: View {
                             SelectableMarkdownView(markdown: result)
                         } else {
                             Text(AppLocalized("No deliverable was returned"))
-                                .font(.system(size: 13))
-                                .foregroundStyle(Color(UIColor.secondaryLabel))
+                                .font(PsycheTypography.bodySmall)
+                                .foregroundStyle(PsycheColors.textSecondary)
                         }
                     }
                 }
@@ -832,9 +838,9 @@ struct HelperDetailCard: View {
                 // from the sheet's top-right chat-bubble button; no second
                 // entry at the bottom.
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 12)
-            .padding(.bottom, 16)
+            .padding(.horizontal, PsycheSpacing.md)
+            .padding(.top, PsycheSpacing.md)
+            .padding(.bottom, PsycheSpacing.lg)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         // [T-subagent-detail-rich] Read now, then every 3 s while it runs.
@@ -880,16 +886,17 @@ struct HelperDetailCard: View {
         let rows = metaRows(info, args: args, budgetMinutes: budgetMinutes)
         AgentDetailCard(title: info.title, icon: HelperAccent.icon, iconTint: HelperAccent.color,
                         trailing: { statusTrailing(info) },
-                        bodyPadding: rows.isEmpty ? 0 : 12) {
+                        bodyPadding: rows.isEmpty ? 0 : PsycheSpacing.md) {
             if !rows.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: PsycheSpacing.xsPlus) {
                     ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
-                        HStack(alignment: .top, spacing: 8) {
-                            Text(r.0).font(.system(size: 12)).foregroundStyle(Color(UIColor.secondaryLabel))
+                        HStack(alignment: .top, spacing: PsycheSpacing.sm) {
+                            Text(r.0).font(PsycheTypography.bodySmall).foregroundStyle(PsycheColors.textSecondary)
                                 .lineLimit(1).minimumScaleFactor(0.8)
                                 .frame(width: 84, alignment: .leading)
-                            Text(r.1).font(.system(size: 12, design: r.mono ? .monospaced : .default))
-                                .foregroundStyle(Color(UIColor.label))
+                            Text(r.1)
+                                .font(r.mono ? PsycheTypography.monoMeta : PsycheTypography.bodySmall)
+                                .foregroundStyle(PsycheColors.textPrimary)
                                 .textSelection(.enabled)
                             // Same pill the main
                             // conversation's nav bar puts beside its model, so
@@ -898,16 +905,16 @@ struct HelperDetailCard: View {
                             // was decided when the run started and changing it
                             // now would not affect the run.
                             if let level = r.badge {
-                                HStack(spacing: 2) {
-                                    PsycheIconView(.thinking, size: 7)
+                                HStack(spacing: PsycheSpacing.xxs) {
+                                    PsycheIconView(.thinking, size: PsycheIconMetrics.decoration)
                                         .opacity(level.isEnabled ? 1.0 : 0.4)
                                     Text(level.displayName)
-                                        .font(.system(size: 8, weight: .medium))
+                                        .font(PsycheTypography.micro)
                                 }
-                                .foregroundStyle(ChatColors.secondaryText)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
-                                .background(Capsule().fill(Color.secondary.opacity(0.10)))
+                                .foregroundStyle(PsycheColors.textSecondary)
+                                .padding(.horizontal, PsycheSpacing.xs)
+                                .padding(.vertical, PsycheSpacing.px)
+                                .background(Capsule().fill(PsycheColors.bgRecess))
                             }
                         }
                     }
@@ -919,33 +926,41 @@ struct HelperDetailCard: View {
     /// Status · tier · elapsed, right-aligned in the title bar.
     @ViewBuilder
     private func statusTrailing(_ info: HelperBlockInfo) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: PsycheSpacing.xsPlus) {
             switch info.phase {
             case .starting:
-                Text(AppLocalized("starting")).font(.system(size: 11, weight: .semibold)).foregroundStyle(HelperAccent.color)
+                PsycheStatusBadge(title: Text(AppLocalized("starting")), tone: .info)
             case .running(_, _, let clock):
                 ReattachingSpinner(size: 11, lineWidth: 1.6, color: HelperAccent.color)
-                Text(AppLocalized("running")).font(.system(size: 11, weight: .semibold)).foregroundStyle(HelperAccent.color)
+                PsycheStatusBadge(title: Text(AppLocalized("running")), tone: .info)
                 if !clock.isEmpty {
-                    Text(clock).font(.system(size: 11, design: .monospaced)).foregroundStyle(Color(UIColor.tertiaryLabel))
+                    Text(clock).font(PsycheTypography.micro.monospaced()).foregroundStyle(PsycheColors.textTertiary)
                 }
             case .finished(let status, let tier, _, let elapsed, _, _, _, _):
-                Text(info.statusText)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(HelperBlockInfo.statusColor(status))
+                PsycheStatusBadge(title: Text(info.statusText), tone: Self.statusTone(status))
                 if let tier = HelperBlockInfo.tierLabel(info.model, fallback: tier) {
                     Text(tier)
-                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .font(PsycheTypography.micro.monospaced().weight(.semibold))
+                        .padding(.horizontal, PsycheSpacing.xsPlus).padding(.vertical, PsycheSpacing.px)
                         .background(HelperAccent.color.opacity(0.15))
                         .foregroundStyle(HelperAccent.color)
                         .clipShape(Capsule())
                 }
                 if let elapsed {
                     Text(HelperBlockInfo.elapsedLabel(elapsed))
-                        .font(.system(size: 11, design: .monospaced)).foregroundStyle(Color(UIColor.tertiaryLabel))
+                        .font(PsycheTypography.micro.monospaced()).foregroundStyle(PsycheColors.textTertiary)
                 }
             }
+        }
+    }
+
+    private static func statusTone(_ status: String) -> PsycheTone {
+        switch status {
+        case "completed": return .success
+        case "queued": return .info
+        case "no_deliverable", "cancelled", "timeout", "interrupted", "queue_lost": return .warning
+        case "failed": return .error
+        default: return .neutral
         }
     }
 
@@ -1155,14 +1170,14 @@ struct HelperDetailCard: View {
 struct AgentDetailCard<Trailing: View, Content: View>: View {
     let title: String
     let icon: String
-    var iconTint: Color = Color(UIColor.secondaryLabel)
+    var iconTint: Color = PsycheColors.iconSecondary
     var trailing: () -> Trailing
-    var bodyPadding: CGFloat = 12
+    var bodyPadding: CGFloat = PsycheSpacing.md
     @ViewBuilder var content: () -> Content
 
-    init(title: String, icon: String, iconTint: Color = Color(UIColor.secondaryLabel),
+    init(title: String, icon: String, iconTint: Color = PsycheColors.iconSecondary,
          @ViewBuilder trailing: @escaping () -> Trailing,
-         bodyPadding: CGFloat = 12,
+          bodyPadding: CGFloat = PsycheSpacing.md,
          @ViewBuilder content: @escaping () -> Content) {
         self.title = title; self.icon = icon; self.iconTint = iconTint
         self.trailing = trailing; self.bodyPadding = bodyPadding; self.content = content
@@ -1172,7 +1187,7 @@ struct AgentDetailCard<Trailing: View, Content: View>: View {
         let shape = RoundedRectangle(cornerRadius: PsycheRadius.card, style: .continuous)
         VStack(spacing: 0) {
             HStack(spacing: PsycheSpacing.sm) {
-                PsycheIconView(systemName: icon, size: 13)
+                PsycheIconView(systemName: icon, size: PsycheIconMetrics.inline)
                     .foregroundStyle(iconTint)
                     .frame(width: PsycheSpacing.xxl, height: PsycheSpacing.xxl)
                     .accessibilityHidden(true)
@@ -1180,12 +1195,12 @@ struct AgentDetailCard<Trailing: View, Content: View>: View {
                     .font(PsycheTypography.sectionHeader.weight(.medium))
                     .foregroundStyle(PsycheColors.textPrimary)
                     .lineLimit(1)
-                Spacer(minLength: 6)
+                Spacer(minLength: PsycheSpacing.xsPlus)
                 trailing()
             }
             .padding(.horizontal, PsycheSpacing.lg)
             .padding(.vertical, PsycheSpacing.sm)
-            .background(PsycheColors.bgSecondary)
+            .background(PsycheColors.bgRecess)
 
             if bodyPadding > 0 {
                 PsycheColors.borderLight.frame(height: PsycheSpacing.px)
@@ -1194,18 +1209,18 @@ struct AgentDetailCard<Trailing: View, Content: View>: View {
                     .padding(bodyPadding)
             }
         }
-        .background(PsycheColors.bgPrimary, in: shape)
-        .clipShape(shape)
+        .background(PsycheColors.bgRecess, in: shape)
+        .psycheFloatingGlassSheet(in: shape)
         .overlay {
-            shape.strokeBorder(PsycheColors.borderLight, lineWidth: PsycheMetrics.AgentCard.borderWidth)
+            shape.strokeBorder(PsycheColors.hairline, lineWidth: PsycheMetrics.AgentCard.borderWidth)
                 .allowsHitTesting(false)
         }
     }
 }
 
 extension AgentDetailCard where Trailing == EmptyView {
-    init(title: String, icon: String, iconTint: Color = Color(UIColor.secondaryLabel),
-         bodyPadding: CGFloat = 12,
+    init(title: String, icon: String, iconTint: Color = PsycheColors.iconSecondary,
+         bodyPadding: CGFloat = PsycheSpacing.md,
          @ViewBuilder content: @escaping () -> Content) {
         self.init(title: title, icon: icon, iconTint: iconTint, trailing: { EmptyView() },
                   bodyPadding: bodyPadding, content: content)

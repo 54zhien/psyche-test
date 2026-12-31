@@ -103,7 +103,7 @@ struct ChatTrailingMenuButton: UIViewRepresentable {
         let button = UIButton(type: .system)
         let ellipsisImage = PsycheIcon.ellipsis.uiImage(pointSize: PsycheIconMetrics.action) ?? UIImage()
         button.setImage(ellipsisImage, for: .normal)
-        button.tintColor = UIColor(ChatColors.primaryText)
+        button.tintColor = UIColor(PsycheColors.textPrimary)
         button.showsMenuAsPrimaryAction = true
         button.accessibilityLabel = AppLocalized("More options")
         button.menu = Self.buildMenu(key: key, coordinator: context.coordinator)

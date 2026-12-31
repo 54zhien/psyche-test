@@ -32,19 +32,20 @@ struct EnvironmentVariablesView: View {
 
             if store.entries.isEmpty {
                 Section {
-                    VStack(spacing: 8) {
-                        PsycheIconView(.navTerminal, size: 28)
-                            .foregroundStyle(PsycheColors.iconPrimary)
-                            .accessibilityHidden(true)
-                        Text("No Environment Variables")
-                            .font(.headline)
-                        Text("Add variables like API keys or tokens that will be available in the shell environment.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 20)
+                    PsycheEmptyState(
+                        icon: .terminal,
+                        title: Text("No Environment Variables"),
+                        message: Text("Add variables like API keys or tokens that will be available in the shell environment.")
+                    )
+                    .settingsListCardRow()
+                }
+                .listSectionSeparator(.hidden)
+            } else if filteredEntries.isEmpty {
+                Section {
+                    PsycheEmptyState(
+                        icon: .search,
+                        title: Text(AppLocalized("No results"))
+                    )
                     .settingsListCardRow()
                 }
                 .listSectionSeparator(.hidden)
@@ -56,17 +57,20 @@ struct EnvironmentVariablesView: View {
             }
         }
         .settingsGroupedCanvas()
-        .searchable(text: $searchText, prompt: "Filter by name")
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !store.entries.isEmpty {
+                PsycheSearchField(query: $searchText, prompt: Text("Filter by name"))
+                    .padding(.horizontal, PsycheSpacing.lg)
+                    .padding(.vertical, PsycheSpacing.sm)
+                    .background(PsycheColors.bgCanvas)
+            }
+        }
         .navigationTitle("Environment Variables")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button {
+                PsycheIconButton(icon: .plus, label: Text("Add Environment Variable"), emphasis: .plain) {
                     editor = EnvVarEditorDraft()
-                } label: {
-                    PsycheIconView(.plus, size: PsycheIconMetrics.action)
-                        .foregroundStyle(PsycheColors.iconPrimary)
-                        .accessibilityLabel(Text("Add Environment Variable"))
                 }
             }
         }
@@ -115,10 +119,10 @@ struct EnvironmentVariablesView: View {
                     if !isEnabled {
                         // Own key, not the shared "Disabled": zh-Hans reads 已禁用
                         // here (matching Android), while other screens keep 已停用.
-                        EnvVarBadge(text: AppLocalized("Disabled (environment variable)"), color: .secondary)
+                        PsycheStatusBadge(title: Text(AppLocalized("Disabled (environment variable)")))
                     }
                     if isDuplicate {
-                        EnvVarBadge(text: AppLocalized("Duplicate name"), color: .orange)
+                        PsycheStatusBadge(title: Text(AppLocalized("Duplicate name")), tone: .warning)
                     }
                 }
                 Text(isRevealed ? currentValue : (currentValue.isEmpty ? "" : "••••••••"))
@@ -194,7 +198,7 @@ struct EnvironmentVariablesView: View {
                 PsycheLabel(isEnabled ? AppLocalized("Disable") : AppLocalized("Enable"),
                             icon: isEnabled ? .pauseCircle : .playCircle)
             }
-            .tint(isEnabled ? .gray : .green)
+            .tint(isEnabled ? PsycheCategoryTint.neutral.color : PsycheCategoryTint.green.color)
         }
     }
 
@@ -205,7 +209,6 @@ struct EnvironmentVariablesView: View {
         }
     }
 }
-
 // MARK: - Form Sheet
 
 /// Capture the initial fields and the edit target together, including for
@@ -385,21 +388,5 @@ private struct EnvVarFormSheet: View {
             store.add(key: draft.key, value: draft.value, note: note)
         }
         dismiss()
-    }
-}
-
-/// [T-envvar-disable] Small capsule tag on a variable row.
-private struct EnvVarBadge: View {
-    let text: String
-    let color: Color
-
-    var body: some View {
-        Text(text)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(color)
-            .padding(.horizontal, 6).padding(.vertical, 1)
-            .background(color.opacity(0.15), in: Capsule())
-            .lineLimit(1)
-            .fixedSize()
     }
 }

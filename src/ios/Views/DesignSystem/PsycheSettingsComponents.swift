@@ -5,12 +5,6 @@ extension EnvironmentValues {
     var isPsycheSettings: Bool { psycheSettingsSectionGap != nil }
 }
 
-enum PsycheSettingsPalette {
-    static let separator = PsycheSettingsHairline.dividerColor
-    static let recess = Color(uiColor: PsycheUIColors.dynamic(light: 0x242424, lightAlpha: 0.055,
-                                                            dark: 0xFFFFFF, darkAlpha: 0.075))
-}
-
 private struct SystemSheetCanvasKey: EnvironmentKey {
     static let defaultValue = false
 }
@@ -51,8 +45,6 @@ struct PsycheSettingsCanvas: View {
 }
 
 struct PsycheSettingsHeading: ViewModifier {
-    @Environment(\.isPsycheSettings) private var settings
-
     func body(content: Content) -> some View {
         content
             .font(PsycheTypography.titleLarge)
@@ -60,50 +52,35 @@ struct PsycheSettingsHeading: ViewModifier {
             .textCase(nil)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, settings ? 0 : PsycheSpacing.lg)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityAddTraits(.isHeader)
     }
 }
 
 struct PsycheSettingsNote: ViewModifier {
-    @Environment(\.isPsycheSettings) private var settings
-
     func body(content: Content) -> some View {
         content
             .font(PsycheTypography.bodySmall)
             .foregroundStyle(PsycheColors.textSecondary)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, settings ? 0 : PsycheSpacing.lg)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-private struct SettingsSwitchTint: ViewModifier {
-    @Environment(\.isPsycheSettings) private var settings
-
-    func body(content: Content) -> some View {
-        if settings {
-            content
-        } else {
-            content.tint(.green)
-        }
-    }
-}
-
 extension View {
-    func settingsSwitchTint() -> some View { modifier(SettingsSwitchTint()) }
+    func settingsSwitchTint() -> some View {
+        tint(PsycheColors.connectionReady)
+    }
 }
 
 struct SettingsLeadingIcon: View {
     let systemImage: String
     var tint: PsycheCategoryTint? = nil
-    @Environment(\.isPsycheSettings) private var settings
 
     var body: some View {
-        PsycheIconView(systemName: systemImage, size: settings ? 20 : PsycheIconMetrics.action)
-            .foregroundStyle(settings ? PsycheColors.iconPrimary : (tint?.color ?? PsycheColors.iconPrimary))
+        PsycheIconView(systemName: systemImage, size: PsycheIconMetrics.menu)
+            .foregroundStyle(tint?.color ?? PsycheColors.iconPrimary)
             .frame(width: PsycheMetrics.Settings.iconSize, height: PsycheMetrics.Settings.iconSize)
             .accessibilityHidden(true)
     }

@@ -222,7 +222,7 @@ struct ChatShareCellContent: View {
         case .note:
             PsycheLabel(message.error ?? "", icon: .warning, iconSize: 14)
                 .font(.footnote)
-                .foregroundStyle(.red)
+                .foregroundStyle(PsycheColors.destructiveLabel)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 16)
         }
@@ -259,7 +259,7 @@ private struct ChatExportGroupView: View {
         }
         .frame(width: canvasWidth, alignment: .leading)
         .coordinateSpace(name: "exportUnit")
-        .background(Color(uiColor: .systemBackground))
+        .background(PsycheColors.bgCanvas)
     }
 
     /// Bubbles and cards are objects with a width of their own; stretching them
@@ -319,9 +319,9 @@ private struct ChatExportHeaderView: View {
                 HStack(spacing: 6) {
                     PsycheAppIconPreview()
                         .frame(width: 24, height: 24)
-                        .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                            .stroke(Color(uiColor: .separator), lineWidth: 0.5))
+                        .clipShape(RoundedRectangle(cornerRadius: PsycheRadius.sm, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: PsycheRadius.sm, style: .continuous)
+                            .stroke(PsycheColors.hairline, lineWidth: 0.5))
                     // Product name: not localized.
                     ExportLabel(text: "Psyche", font: .systemFont(ofSize: 14, weight: .semibold),
                                 color: .label, lines: 1)
@@ -332,7 +332,7 @@ private struct ChatExportHeaderView: View {
         }
         .padding(.horizontal, 16)
         .frame(width: width, alignment: .leading)
-        .background(Color(uiColor: .systemBackground))
+        .background(PsycheColors.bgCanvas)
     }
 }
 
@@ -518,7 +518,7 @@ final class ChatExportRenderer {
         let started = Date()
         let byId = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         style = options.dark ? .dark : .light
-        pageColor = UIColor.systemBackground.resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
+        pageColor = PsycheUIColors.bgCanvas.resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
         let base = Self.rowWidth(wide: options.wideLayout)
         let groups = groups.map { $0.filter { byId[$0.messageId] != nil } }.filter { !$0.isEmpty }
         guard !groups.isEmpty else { throw ChatExportError.nothingToExport }
@@ -677,7 +677,7 @@ final class ChatExportRenderer {
             // [T-share-hide-title] Page number only when the title is hidden.
             let label = (title.isEmpty ? "\(openPage + 1)" : "\(title) · \(openPage + 1)") as NSString
             UIGraphicsPushContext(ctx)
-            let footerColor = UIColor.secondaryLabel.resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
+            let footerColor = PsycheUIColors.textSecondary.resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
             label.draw(at: CGPoint(x: m, y: pageHeight - m - 12),
                        withAttributes: [.font: UIFont.systemFont(ofSize: 9), .foregroundColor: footerColor])
             UIGraphicsPopContext()

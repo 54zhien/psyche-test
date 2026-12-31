@@ -133,7 +133,7 @@ struct SettingsSheet<Actions: View>: View {
         } else {
             PsycheIconView(icon, size: PsycheIconMetrics.action)
                 .foregroundStyle(PsycheColors.iconPrimary)
-                .frame(width: 44, height: 44)
+                .frame(width: PsycheControlHeight.standard, height: PsycheControlHeight.standard)
                 .modifier(PsycheFloatingGlassSurface(shape: Circle(), interactive: false))
                 .accessibilityHidden(true)
         }
@@ -339,7 +339,8 @@ extension View {
                 .accessibilityLabel(Text(title))
                 .foregroundStyle(PsycheColors.textPrimary)
                 .settingsControlRow()
-                .modifier(PsycheSettingsRowSurface(field: true))
+                .padding(.horizontal, PsycheSpacing.mdPlus)
+                .background(PsycheColors.bgRecess, in: RoundedRectangle(cornerRadius: PsycheRadius.control, style: .continuous))
         }
     }
 
@@ -349,7 +350,6 @@ extension View {
 
     func settingsCardRow(minHeight: CGFloat = PsycheMetrics.Settings.rowMinHeight) -> some View {
         settingsControlRow(minHeight: minHeight)
-            .modifier(PsycheSettingsRowSurface())
     }
 
     /// Keep SwiftUI's native List gestures and selection.
@@ -404,10 +404,9 @@ extension View {
 
 private struct SettingsListNoteInsets: ViewModifier {
     let heading: Bool
-    @Environment(\.isPsycheSettings) private var settings
 
     func body(content: Content) -> some View {
-        let inset = settings ? PsycheMetrics.Settings.pageInset : PsycheSpacing.lg
+        let inset = PsycheMetrics.Settings.pageInset
         content
             .listRowInsets(EdgeInsets(top: heading ? PsycheSpacing.md : PsycheSpacing.xs, leading: inset,
                                       bottom: heading ? PsycheSpacing.xs : PsycheSpacing.sm, trailing: inset))
@@ -418,33 +417,16 @@ private struct SettingsListNoteInsets: ViewModifier {
 
 private struct SettingsListRows: ViewModifier {
     let verticalInset: CGFloat
-    @Environment(\.isPsycheSettings) private var settings
 
     func body(content: Content) -> some View {
-        if settings {
-            // A standalone row already owns its vertical padding. A section
-            // of native fields needs an inset of its own.
-            let gap = max(0, verticalInset - PsycheSpacing.xs)
-            let inset = PsycheMetrics.Settings.pageInset
-            content
-                .listRowInsets(EdgeInsets(top: gap, leading: inset, bottom: gap, trailing: inset))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.visible)
-                .listRowSeparatorTint(PsycheSettingsPalette.separator)
-        } else {
-            let shape = RoundedRectangle(cornerRadius: PsycheSettingsHairline.capsuleRadius, style: .continuous)
-            content
-                .listRowInsets(EdgeInsets(top: verticalInset, leading: 2 * PsycheSpacing.lg,
-                                         bottom: verticalInset, trailing: 2 * PsycheSpacing.lg))
-                .listRowSeparator(.hidden)
-                .listRowBackground(
-                    shape.fill(PsycheSettingsHairline.cardFill)
-                        .overlay { shape.strokeBorder(PsycheSettingsHairline.strokeColor, lineWidth: PsycheSpacing.px) }
-                        .padding(.horizontal, PsycheSpacing.lg)
-                        .padding(.vertical, PsycheSpacing.xs)
-                        .allowsHitTesting(false)
-                )
-        }
+        // A standalone row already owns its vertical padding.
+        let gap = max(0, verticalInset - PsycheSpacing.xs)
+        let inset = PsycheMetrics.Settings.pageInset
+        content
+            .listRowInsets(EdgeInsets(top: gap, leading: inset, bottom: gap, trailing: inset))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.visible)
+            .listRowSeparatorTint(PsycheColors.settingsDivider)
     }
 }
 
@@ -464,34 +446,6 @@ private struct SettingsListSectionSpacing: ViewModifier {
         } else {
             content.environment(\.defaultMinListHeaderHeight, 0)
         }
-    }
-}
-
-struct SettingsEditorActions: View {
-    var title: LocalizedStringKey = "Save"
-    var isSaveDisabled = false
-    let save: () -> Void
-    let cancel: () -> Void
-
-    var body: some View {
-        VStack(spacing: PsycheSpacing.xs) {
-            Button(action: save) {
-                Text(title)
-                    .font(PsycheTypography.titleSmall)
-                    .frame(minWidth: 120, minHeight: 24)
-            }
-            .buttonStyle(PsychePrimaryCapsuleButtonStyle())
-            .disabled(isSaveDisabled)
-
-            Button(role: .cancel, action: cancel) {
-                Text("Cancel")
-                    .font(PsycheTypography.bodyLarge)
-                    .foregroundStyle(PsycheColors.textSecondary)
-                    .frame(minWidth: 88, minHeight: 44)
-            }
-            .buttonStyle(PsychePressableButtonStyle())
-        }
-        .frame(maxWidth: .infinity)
     }
 }
 
@@ -566,7 +520,7 @@ struct SettingsMenuPicker<Selection: Hashable, Options: View>: View {
                         .fixedSize(horizontal: subtitle != nil, vertical: true)
                     SettingsDisclosure(systemImage: "chevron.up.chevron.down")
                 }
-                .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                .frame(minWidth: PsycheControlHeight.standard, minHeight: PsycheControlHeight.standard, alignment: .trailing)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
@@ -595,6 +549,29 @@ struct SettingsRowMenu<Actions: View>: View {
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(Text(title))
+    }
+}
+
+struct SettingsEditorActions: View {
+    var title: LocalizedStringKey = "Save"
+    var isSaveDisabled = false
+    let save: () -> Void
+    let cancel: () -> Void
+
+    var body: some View {
+        VStack(spacing: PsycheSpacing.xs) {
+            PsycheActionButton(title, action: save)
+                .disabled(isSaveDisabled)
+
+            Button(role: .cancel, action: cancel) {
+                Text("Cancel")
+                    .font(PsycheTypography.bodyLarge)
+                    .foregroundStyle(PsycheColors.textSecondary)
+                    .frame(minWidth: 2 * PsycheControlHeight.standard, minHeight: PsycheControlHeight.standard)
+            }
+            .buttonStyle(PsychePressableButtonStyle())
+        }
+        .frame(maxWidth: .infinity)
     }
 }
 

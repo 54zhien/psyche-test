@@ -32,11 +32,11 @@ struct BrowserSheetView: View {
     private var manager: BrowserUseManager? { pool.activeManager }
 
     private var topConcentricInset: CGFloat {
-        max(10, sheetRadii.top - BrowserGlassMetrics.topCapsuleHeight / 2)
+        max(PsycheSpacing.smPlus, sheetRadii.top - BrowserGlassMetrics.topCapsuleHeight / 2)
     }
 
     private var bottomConcentricInset: CGFloat {
-        max(12, sheetRadii.bottom - BrowserGlassMetrics.bottomCapsuleHeight / 2)
+        max(PsycheSpacing.md, sheetRadii.bottom - BrowserGlassMetrics.bottomCapsuleHeight / 2)
     }
 
     var body: some View {
@@ -105,7 +105,7 @@ struct BrowserSheetView: View {
                                     isFullscreen = false
                                 }
                             } label: {
-                                PsycheIconView(.collapse, size: 16)
+                                PsycheIconView(.collapse, size: PsycheIconMetrics.compact)
                                     .foregroundStyle(PsycheColors.textPrimary)
                                     .frame(width: BrowserGlassMetrics.topCapsuleHeight, height: BrowserGlassMetrics.topCapsuleHeight)
                                     .modifier(PsycheFloatingGlassSurface(shape: Circle()))
@@ -138,7 +138,7 @@ struct BrowserSheetView: View {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button { addressFocused = false } label: {
-                        PsycheIconView(.keyboardHide, size: 20)
+                        PsycheIconView(.keyboardHide, size: PsycheIconMetrics.menu)
                     }
                     .accessibilityLabel(Text("Dismiss keyboard"))
                 }
@@ -185,8 +185,8 @@ struct BrowserSheetView: View {
     // MARK: - Top Floating Controls (Search Row Above Floating Tab Capsules)
 
     private var topFloatingControls: some View {
-        PsycheLiquidGlassContainer(spacing: 5) {
-            VStack(spacing: 4) {
+        PsycheLiquidGlassContainer(spacing: PsycheSpacing.xsPlus) {
+            VStack(spacing: PsycheSpacing.xs) {
                 topSearchRow
                 if addressFocused {
                     addressChoices
@@ -199,7 +199,7 @@ struct BrowserSheetView: View {
     // A typed address stays on the device until the person chooses a
     // destination. This also makes single-label intranet hosts usable.
     private var addressChoices: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        PsycheCard(padding: PsycheSpacing.smPlus, spacing: PsycheSpacing.sm) {
             if let url = BrowserAddress.navigationURL(addressText) {
                 addressChoice(title: AppLocalized("Open address"), destination: url) {
                     loadAddress(url)
@@ -211,17 +211,14 @@ struct BrowserSheetView: View {
                 }
             }
         }
-        .padding(.horizontal, PsycheSpacing.smPlus)
-        .padding(.vertical, PsycheSpacing.xs)
-        .psycheSettingsCapsulePill()
     }
 
     private func addressChoice(title: String, destination: URL, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: PsycheSpacing.xxs) {
                 Text(verbatim: title).font(PsycheTypography.labelLarge)
                 Text(verbatim: destination.absoluteString)
-                    .font(PsycheTypography.code)
+                    .font(PsycheTypography.monoCode)
                     .foregroundStyle(PsycheColors.textSecondary)
                     .lineLimit(3)
             }
@@ -241,13 +238,12 @@ struct BrowserSheetView: View {
 
     private var topSearchRow: some View {
         let size = BrowserGlassMetrics.topCapsuleHeight
-        return PsycheLiquidGlassContainer(spacing: 5) {
-            HStack(spacing: 9) {
+        return PsycheLiquidGlassContainer(spacing: PsycheSpacing.xsPlus) {
+            HStack(spacing: PsycheSpacing.sm) {
                 Button {
                     _ = pool.newTab()
                 } label: {
-                    PsycheIconView(systemName: "plus")
-                        .font(.system(size: 16, weight: .semibold))
+                    PsycheIconView(systemName: "plus", size: PsycheIconMetrics.compact)
                         .foregroundStyle(PsycheColors.textPrimary)
                         .frame(width: size, height: size)
                         .modifier(PsycheFloatingGlassSurface(shape: Circle()))
@@ -259,8 +255,7 @@ struct BrowserSheetView: View {
                 Button {
                     showHistory = true
                 } label: {
-                    PsycheIconView(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 15, weight: .medium))
+                    PsycheIconView(systemName: "clock.arrow.circlepath", size: PsycheIconMetrics.compact)
                         .foregroundStyle(PsycheColors.textPrimary)
                         .frame(width: size, height: size)
                         .modifier(PsycheFloatingGlassSurface(shape: Circle()))
@@ -274,7 +269,7 @@ struct BrowserSheetView: View {
                 Button("Done") { dismiss() }
                     .font(PsycheTypography.labelMedium)
                     .foregroundStyle(PsycheColors.textPrimary)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, PsycheSpacing.md)
                     .frame(height: size)
                     .modifier(PsycheFloatingGlassSurface(shape: Capsule()))
                     .buttonStyle(PsychePressableButtonStyle())
@@ -287,7 +282,7 @@ struct BrowserSheetView: View {
             BrowserAddressBarIcon(isLoading: manager?.isLoading ?? false)
 
             TextField("Search or enter URL", text: $addressText)
-                .font(PsycheTypography.code)
+                .font(PsycheTypography.monoCode)
                 .foregroundStyle(PsycheColors.textPrimary)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -301,8 +296,7 @@ struct BrowserSheetView: View {
 
             if manager?.isLoading ?? false {
                 Button { manager?.webView.stopLoading() } label: {
-                    PsycheIconView(systemName: "xmark")
-                        .font(.system(size: 12, weight: .medium))
+                    PsycheIconView(systemName: "xmark", size: PsycheIconMetrics.badge)
                         .foregroundStyle(PsycheColors.iconSecondary)
                 }
                 .buttonStyle(PsychePressableButtonStyle())
@@ -320,16 +314,15 @@ struct BrowserSheetView: View {
     private var bottomFloatingControls: some View {
         HStack(spacing: 0) {
             bottomBackForwardCapsule
-            Spacer(minLength: 16)
+            Spacer(minLength: PsycheSpacing.lg)
             bottomReloadFullscreenCapsule
         }
     }
 
     private var bottomBackForwardCapsule: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: PsycheSpacing.xxs) {
             Button { pool.touchActivity(); manager?.goBack() } label: {
-                PsycheIconView(systemName: "chevron.left")
-                    .font(.system(size: 19, weight: .semibold))
+                PsycheIconView(systemName: "chevron.left", size: PsycheIconMetrics.menu)
                     .frame(width: 48, height: 46)
             }
             .buttonStyle(PsychePressableButtonStyle())
@@ -337,13 +330,12 @@ struct BrowserSheetView: View {
             .accessibilityLabel(Text("Back"))
 
             Capsule()
-                .fill(PsycheColors.separator.opacity(0.65))
+                .fill(PsycheColors.hairline)
                 .frame(width: 1, height: 22)
                 .accessibilityHidden(true)
 
             Button { pool.touchActivity(); manager?.goForward() } label: {
-                PsycheIconView(systemName: "chevron.right")
-                    .font(.system(size: 19, weight: .semibold))
+                PsycheIconView(systemName: "chevron.right", size: PsycheIconMetrics.menu)
                     .frame(width: 48, height: 46)
             }
             .buttonStyle(PsychePressableButtonStyle())
@@ -351,17 +343,16 @@ struct BrowserSheetView: View {
             .accessibilityLabel(Text("Forward"))
         }
         .foregroundStyle(PsycheColors.textPrimary)
-        .padding(.horizontal, 8)
+        .padding(.horizontal, PsycheSpacing.sm)
         .frame(height: BrowserGlassMetrics.bottomCapsuleHeight)
         .modifier(PsycheFloatingGlassSurface(shape: Capsule()))
     }
 
     private var bottomReloadFullscreenCapsule: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: PsycheSpacing.xxs) {
             if manager?.isLoading ?? false {
                 Button { pool.touchActivity(); manager?.stopLoading() } label: {
-                    PsycheIconView(systemName: "xmark")
-                        .font(.system(size: 18, weight: .semibold))
+                    PsycheIconView(systemName: "xmark", size: PsycheIconMetrics.inline)
                         .frame(width: 48, height: 46)
                 }
                 .buttonStyle(PsychePressableButtonStyle())
@@ -370,8 +361,7 @@ struct BrowserSheetView: View {
                 .transition(.identity)
             } else {
                 Button { pool.touchActivity(); manager?.reload() } label: {
-                    PsycheIconView(systemName: "arrow.clockwise")
-                        .font(.system(size: 18, weight: .semibold))
+                    PsycheIconView(systemName: "arrow.clockwise", size: PsycheIconMetrics.inline)
                         .frame(width: 48, height: 46)
                 }
                 .buttonStyle(PsychePressableButtonStyle())
@@ -381,7 +371,7 @@ struct BrowserSheetView: View {
             }
 
             Capsule()
-                .fill(PsycheColors.separator.opacity(0.65))
+                .fill(PsycheColors.hairline)
                 .frame(width: 1, height: 22)
                 .accessibilityHidden(true)
 
@@ -390,7 +380,7 @@ struct BrowserSheetView: View {
                     isFullscreen = true
                 }
             } label: {
-                PsycheIconView(.expand, size: 19)
+                PsycheIconView(.expand, size: PsycheIconMetrics.menu)
                     .frame(width: 48, height: 46)
             }
             .buttonStyle(PsychePressableButtonStyle())
@@ -398,7 +388,7 @@ struct BrowserSheetView: View {
             .accessibilityLabel(Text("Fullscreen"))
         }
         .foregroundStyle(PsycheColors.textPrimary)
-        .padding(.horizontal, 8)
+        .padding(.horizontal, PsycheSpacing.sm)
         .frame(height: BrowserGlassMetrics.bottomCapsuleHeight)
         .modifier(PsycheFloatingGlassSurface(shape: Capsule()))
     }
@@ -407,8 +397,8 @@ struct BrowserSheetView: View {
 
     private var tabBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            PsycheLiquidGlassContainer(spacing: 5) {
-                HStack(spacing: 4) {
+            PsycheLiquidGlassContainer(spacing: PsycheSpacing.xsPlus) {
+                HStack(spacing: PsycheSpacing.xs) {
                     ForEach(pool.tabs) { tab in
                         tabButton(for: tab)
                     }
@@ -420,10 +410,10 @@ struct BrowserSheetView: View {
                         .padding(.horizontal, PsycheSpacing.sm)
                         .frame(height: 30)
                         .modifier(PsycheFloatingGlassSurface(shape: Capsule(), interactive: false))
-                        .padding(.leading, 10)
+                        .padding(.leading, PsycheSpacing.smPlus)
                 }
-                .padding(.horizontal, 2)
-                .padding(.vertical, 8)
+                .padding(.horizontal, PsycheSpacing.xxs)
+                .padding(.vertical, PsycheSpacing.sm)
             }
         }
         .scrollContentBackground(.hidden)
@@ -446,8 +436,7 @@ struct BrowserSheetView: View {
                     Button {
                         _ = pool.closeTab(id: tab.id)
                     } label: {
-                        PsycheIconView(systemName: "xmark")
-                            .font(.system(size: 10, weight: .bold))
+                        PsycheIconView(systemName: "xmark", size: PsycheIconMetrics.badge)
                             .foregroundStyle(PsycheColors.iconSecondary)
                     }
                     .buttonStyle(PsychePressableButtonStyle())
@@ -564,8 +553,7 @@ private struct BrowserAddressBarIcon: View {
 
     var body: some View {
         ZStack {
-            PsycheIconView(systemName: "globe")
-                .font(.system(size: 14))
+            PsycheIconView(systemName: "globe", size: PsycheIconMetrics.badge)
                 .foregroundStyle(isLoading ? PsycheColors.iconAccent : PsycheColors.iconSecondary)
                 .accessibilityHidden(true)
 
@@ -605,7 +593,7 @@ private struct AgentBrowsingOverlay: View {
             // The indicator pulses while the browser is in use.
             HStack(spacing: PsycheSpacing.md) {
                 Circle()
-                    .fill(PsycheColors.streamingHighlight)
+                    .fill(PsycheColors.messageHighlight)
                     .frame(width: PsycheSpacing.sm, height: PsycheSpacing.sm)
                     .opacity(!reduceMotion && breathing ? 1.0 : 0.65)
                     .accessibilityHidden(true)
@@ -617,7 +605,7 @@ private struct AgentBrowsingOverlay: View {
                 if let onTakeover {
                     Divider()
                         .frame(height: 14)
-                        .overlay(PsycheColors.separator.opacity(0.65))
+                        .overlay(PsycheColors.hairline)
 
                     Button("Takeover") {
                         onTakeover()
@@ -695,8 +683,7 @@ struct BrowserDownloadFloatingButton: View {
             let badge = center.badgeCount(for: sessionId)
             let downloading = items.contains { $0.state == .downloading }
             Button(action: action) {
-                PsycheIconView(systemName: "arrow.down.circle")
-                    .font(.system(size: 15, weight: .semibold))
+                PsycheIconView(systemName: "arrow.down.circle", size: PsycheIconMetrics.compact)
                     .foregroundStyle(FloatingCircleButtonSurface.glyphStyle)
                     .modifier(DownloadPulseModifier(active: downloading, legacyPulse: $legacyPulse))
                     .frame(width: 36, height: 36)
@@ -704,12 +691,12 @@ struct BrowserDownloadFloatingButton: View {
                     .overlay(alignment: .topTrailing) {
                         if badge > 0 {
                             Text("\(badge)")
-                                .font(.system(size: 10, weight: .bold))
+                                .font(PsycheTypography.micro.bold())
                                 .monospacedDigit()
-                                .foregroundStyle(.white)
+                                .foregroundStyle(PsycheColors.glassButtonLabel)
                                 .padding(.horizontal, badge > 9 ? 4 : 0)
                                 .frame(minWidth: 16, minHeight: 16)
-                                .background(Color.red, in: Capsule())
+                                .background(PsycheColors.glassButtonGold, in: Capsule())
                                 .offset(x: 5, y: -5)
                         }
                     }
@@ -768,8 +755,7 @@ struct BrowserDownloadPanelSheet: View {
                     .sorted { $0.startedAt > $1.startedAt }
                 if items.isEmpty {
                     VStack(spacing: PsycheSpacing.md) {
-                        PsycheIconView(systemName: "arrow.down.circle")
-                            .font(.system(size: 28, weight: .medium))
+                        PsycheIconView(systemName: "arrow.down.circle", size: PsycheIconMetrics.listIconColumn)
                             .foregroundStyle(PsycheColors.iconTertiary)
                             .frame(width: PsycheSpacing.s56, height: PsycheSpacing.s56)
                             .accessibilityHidden(true)
@@ -847,7 +833,6 @@ private struct BrowserDownloadPanelRow: View {
     var body: some View {
         HStack(spacing: PsycheSpacing.md) {
             stateIcon
-                .font(.system(size: 24))
                 .frame(width: 28)
                 .accessibilityHidden(true)
 
@@ -885,21 +870,18 @@ private struct BrowserDownloadPanelRow: View {
             switch entry.state {
             case .downloading:
                 Button(action: onCancel) {
-                    PsycheIconView(systemName: "xmark.circle.fill")
-                        .font(.system(size: 20))
+                    PsycheIconView(systemName: "xmark.circle.fill", size: PsycheIconMetrics.menu)
                         .foregroundStyle(PsycheColors.iconSecondary)
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(Text("Cancel"))
             case .completed:
-                PsycheIconView(systemName: "chevron.right")
-                    .font(.system(size: PsycheMetrics.Settings.disclosureSize, weight: .semibold))
+                PsycheIconView(systemName: "chevron.right", size: PsycheIconMetrics.badge)
                     .foregroundStyle(PsycheColors.iconDisclosure)
                     .accessibilityHidden(true)
             case .failed:
                 Button(action: onClear) {
-                    PsycheIconView(systemName: "trash")
-                        .font(.system(size: 15))
+                    PsycheIconView(systemName: "trash", size: PsycheIconMetrics.compact)
                         .foregroundStyle(PsycheColors.iconSecondary)
                 }
                 .buttonStyle(.borderless)
@@ -928,7 +910,7 @@ private struct BrowserDownloadPanelRow: View {
                 .symbolEffectPulseIfAvailable()
         case .completed:
             PsycheIconView(systemName: "checkmark.circle.fill")
-                .foregroundStyle(PsycheColors.connectionReady)
+                .foregroundStyle(PsycheColors.statusSuccessText)
         case .failed:
             PsycheIconView(systemName: "xmark.circle.fill")
                 .foregroundStyle(PsycheColors.statusErrorText)
@@ -958,7 +940,6 @@ struct BrowserDownloadCardRow: View {
         let shape = RoundedRectangle(cornerRadius: PsycheRadius.surface, style: .continuous)
         HStack(spacing: PsycheSpacing.smPlus) {
             stateIcon
-                .font(.system(size: 22))
                 .frame(width: 26)
                 .accessibilityHidden(true)
 
@@ -977,8 +958,7 @@ struct BrowserDownloadCardRow: View {
 
             if let onDismiss {
                 Button(action: onDismiss) {
-                    PsycheIconView(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
+                    PsycheIconView(systemName: "xmark", size: PsycheIconMetrics.badge)
                         .foregroundStyle(PsycheColors.iconSecondary)
                         .padding(PsycheSpacing.xsPlus)
                 }
@@ -1002,7 +982,7 @@ struct BrowserDownloadCardRow: View {
                 .symbolEffectPulseIfAvailable()
         case .completed:
             PsycheIconView(systemName: "checkmark.circle.fill")
-                .foregroundStyle(PsycheColors.connectionReady)
+                .foregroundStyle(PsycheColors.statusSuccessText)
         case .failed:
             PsycheIconView(systemName: "xmark.circle.fill")
                 .foregroundStyle(PsycheColors.statusErrorText)

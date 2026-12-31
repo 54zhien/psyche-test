@@ -15,7 +15,7 @@ extension View {
             .frame(minHeight: 38)
             .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 20))
             .listRowSeparator(.visible, edges: .bottom)
-            .listRowSeparatorTint(PsycheSettingsPalette.separator)
+            .listRowSeparatorTint(PsycheColors.settingsDivider)
             .listSectionSeparator(.hidden)
             .listRowBackground(Color.clear)
     }

@@ -230,10 +230,9 @@ enum ScheduledTaskDetailModel {
 
 // MARK: - Presentation
 
-/// Amber accent shared with the chat card (`AgentCallbackCellView` uses
-/// `.orange` for `kind == .scheduled`).
+/// Shared accent for the scheduled task banner and detail view.
 enum ScheduledAccent {
-    static let color = Color.orange
+    static let color = PsycheColors.messageHighlight
     static let icon = "calendar.badge.clock"
 }
 
@@ -823,9 +822,9 @@ struct ScheduledTaskDetailView: View {
             Circle().fill(ScheduledAccent.color).frame(width: 8, height: 8)
                 .modifier(PulseModifier())
         } else if r.ok == false {
-            PsycheIconView(systemName: "xmark.circle.fill", size: PsycheIconMetrics.inline).foregroundStyle(.red)
+            PsycheIconView(systemName: "xmark.circle.fill", size: PsycheIconMetrics.inline).foregroundStyle(PsycheColors.statusErrorText)
         } else if r.ok == true {
-            PsycheIconView(systemName: "checkmark.circle.fill", size: PsycheIconMetrics.inline).foregroundStyle(.green)
+            PsycheIconView(systemName: "checkmark.circle.fill", size: PsycheIconMetrics.inline).foregroundStyle(PsycheColors.statusSuccessText)
         } else {
             PsycheIconView(systemName: "questionmark.circle", size: PsycheIconMetrics.inline).foregroundStyle(.secondary)
         }
@@ -852,9 +851,9 @@ struct ScheduledTaskDetailView: View {
         case .running: return (AppLocalized("Running now"), ScheduledAccent.color)
         case .disabled: return (AppLocalized("Paused"), .secondary)
         case .cancelled: return (AppLocalized("Cancelled"), .secondary)
-        case .failed: return (AppLocalized("Failed"), .red)
-        case .timedOut: return (AppLocalized("Timed out"), .red)
-        case .completed: return (AppLocalized("Completed"), .green)
+        case .failed: return (AppLocalized("Failed"), PsycheColors.destructiveLabel)
+        case .timedOut: return (AppLocalized("Timed out"), PsycheColors.destructiveLabel)
+        case .completed: return (AppLocalized("Completed"), PsycheColors.statusSuccessText)
         case .stopped: return (AppLocalized("Stopped"), .secondary)
         case .unknown: return (AppLocalized("Outcome unknown"), .secondary)
         }

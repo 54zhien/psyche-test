@@ -172,7 +172,7 @@ func attributedShellLine(_ text: String) -> AttributedString {
         mutable.addAttributes([
             .link: url,
             .underlineStyle: NSUnderlineStyle.single.rawValue,
-            .foregroundColor: UIColor.cyan,
+            .foregroundColor: PsycheUIColors.roomAccent,
         ], range: m.range)
     }
     return AttributedString(mutable)
@@ -253,21 +253,21 @@ struct LazyRevealChunks<ChunkView: View>: View {
     var footer: some View {
         let remaining = chunks.count - revealed
         let nextBatch = min(LazyRenderTuning.batchChunks, remaining)
-        return HStack(spacing: 16) {
+        return HStack(spacing: PsycheSpacing.lg) {
             Button {
                 revealed = min(revealed + LazyRenderTuning.batchChunks, chunks.count)
             } label: {
-                PsycheLabel("Load more (\(nextBatch * LazyRenderTuning.chunkLines) lines)", icon: .chevronDown, iconSize: 13)
-                    .font(.system(size: 13, weight: .medium))
+                PsycheLabel("Load more (\(nextBatch * LazyRenderTuning.chunkLines) lines)", icon: .chevronDown, iconSize: PsycheIconMetrics.badge)
+                    .font(PsycheTypography.bodySmall.weight(.medium))
             }
             Button {
                 revealed = chunks.count
             } label: {
                 Text("Load all")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(PsycheTypography.bodySmall.weight(.medium))
             }
         }
-        .padding(.vertical, 12)
+        .padding(.vertical, PsycheSpacing.md)
         .frame(maxWidth: .infinity)
         // Auto-load when the footer scrolls into view so the user can just
         // keep scrolling to reveal more without tapping.
@@ -285,14 +285,15 @@ struct CopyableURLCapsule: View {
 
     var body: some View {
         Text(showCopied ? "Copied!" : url)
-            .font(.system(size: 12, weight: showCopied ? .semibold : .regular))
-            .foregroundStyle(showCopied ? Color.white : Color(white: 0.35))
+            .font(showCopied ? PsycheTypography.captionBold : PsycheTypography.bodySmall)
+            .foregroundStyle(showCopied ? PsycheColors.statusSuccessText : PsycheColors.textSecondary)
             .lineLimit(1)
             .truncationMode(.middle)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(showCopied ? Color.green : Color(white: 0.85))
+            .padding(.horizontal, PsycheSpacing.smPlus)
+            .padding(.vertical, PsycheSpacing.xs)
+            .background(showCopied ? PsycheColors.statusSuccessBg : PsycheColors.bgRecess)
             .clipShape(Capsule())
+            .overlay(Capsule().stroke(PsycheColors.borderLight, lineWidth: PsycheSpacing.px))
             .changeEffect(.shine, value: showCopied, isEnabled: showCopied && !reduceMotion)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showCopied)
             .onTapGesture {
@@ -307,6 +308,23 @@ struct CopyableURLCapsule: View {
 
 /// Resizable live tool sheet with navigation, output and a persistent status bar.
 struct ToolLiveSheet: View {
+    /// Clip headers, scroll content and status overlays to one shared outline.
+    struct InspectorSurface: ViewModifier {
+        var fill = PsycheColors.bgRecess
+        var radius = PsycheRadius.control
+
+        func body(content: Content) -> some View {
+            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+            content
+                .background(fill)
+                .clipShape(shape)
+                .overlay {
+                    shape.strokeBorder(PsycheColors.borderLight, lineWidth: PsycheSpacing.px)
+                        .allowsHitTesting(false)
+                }
+        }
+    }
+
     let toolBlocks: [AssistantBlock]
     @State var currentIdx: Int
     var toolSnapshots: [ToolSnapshotItem] = []

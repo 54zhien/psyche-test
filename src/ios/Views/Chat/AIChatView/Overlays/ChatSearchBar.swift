@@ -61,9 +61,9 @@ struct ChatSearchBar: View {
             }
             .padding(.horizontal, PsycheSpacing.md)
             .frame(height: PsycheControlHeight.compact)
-            .background(fieldShape.fill(PsycheSettingsHairline.cardFill))
+            .background(fieldShape.fill(PsycheColors.settingsCardFill))
             .overlay {
-                fieldShape.strokeBorder(PsycheSettingsHairline.strokeColor, lineWidth: PsycheSpacing.px)
+                fieldShape.strokeBorder(PsycheColors.hairline, lineWidth: PsycheSpacing.px)
                     .allowsHitTesting(false)
             }
 

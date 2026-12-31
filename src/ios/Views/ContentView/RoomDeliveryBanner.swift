@@ -20,13 +20,19 @@ struct RoomDeliveryBanner: View {
     @State private var selected: RoomDelivery?
     @State private var original = ""
     @State private var hidden = Set<RoomDelivery.ID>()
+    // The embedded banner owns the settings sheet. Keep it mounted when
+    // opening Settings clears showBanner while a delivery still needs review.
+    @State private var combinedID: RoomDelivery.ID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var bots = BotStore.shared
+    @ObservedObject private var interruption = BackgroundInterruptionTracker.shared
 
     var body: some View {
         notices.onChange(of: room.deliveries) { deliveries in
             // A retry keeps its delivery ID. Let a new failure show again.
-            hidden.formIntersection(deliveries.filter(\.needsAttention).map(\.id))
+            let recoverable = Set(deliveries.filter(\.needsAttention).map(\.id))
+            hidden.formIntersection(recoverable)
+            if let combinedID, !recoverable.contains(combinedID) { self.combinedID = nil }
         }
     }
 
@@ -36,60 +42,22 @@ struct RoomDeliveryBanner: View {
         // not mask the outcome of the message the user just sent.
         let pending = room.deliveries.reversed().filter { $0.needsAttention && !hidden.contains($0.id) }
         if let first = pending.first {
-            HStack(spacing: 8) {
-                PsycheIconView(.warning, size: 20)
-                    .foregroundStyle(PsycheColors.statusErrorText)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: bots.bot(id: first.botId)?.name ?? AppLocalized("Bot"))
-                        .font(.footnote.weight(.semibold))
-                        .lineLimit(1)
-                    Text(verbatim: first.explanation).font(.footnote).lineLimit(2)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .combine)
-                if pending.count > 1 {
-                    Menu {
-                        ForEach(pending) { item in
-                            Button { review(item) } label: {
-                                Text(verbatim: (bots.bot(id: item.botId)?.name ?? AppLocalized("Bot")) + " · " +
-                                    item.createdAt.formatted(date: .abbreviated, time: .standard))
-                            }
-                        }
-                    } label: {
-                        Text("Review (\(pending.count))")
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
+            Group {
+                if pending.count == 1 && !interruption.showBanner && combinedID != first.id {
+                    PsycheNotice(
+                        title: Text(verbatim: bots.bot(id: first.botId)?.name ?? AppLocalized("Bot")),
+                        message: Text(verbatim: first.explanation),
+                        tone: .error,
+                        actionTitle: Text("Review"),
+                        action: { review(first) },
+                        dismiss: { hide(first) }
+                    )
+                    .lineLimit(2)
                 } else {
-                    Button { review(first) } label: {
-                        Text("Review")
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
+                    combinedNotice(first, pending: pending)
+                        .onAppear { combinedID = first.id }
                 }
-                // Close just this notice for this visit. Only the explicit
-                // Dismiss action in Review discards a recoverable task.
-                Button {
-                    withAnimation(PsycheMotion.resolved(PsycheMotion.quick, reduceMotion: reduceMotion)) {
-                        _ = hidden.insert(first.id)
-                        BackgroundInterruptionTracker.shared.dismiss()
-                    }
-                } label: {
-                    PsycheIconView(.close, size: 20)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel(Text("Close"))
-                .accessibilityIdentifier("room.delivery.close")
             }
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(PsycheColors.textPrimary)
-            .buttonStyle(.plain)
-            .padding(.vertical, PsycheSpacing.xs)
-            .padding(.leading, PsycheSpacing.lg)
-            .padding(.trailing, PsycheSpacing.xs)
-            .modifier(ConversationNoticeGlass())
             .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("room.delivery")
@@ -114,8 +82,65 @@ struct RoomDeliveryBanner: View {
         } else {
             BackgroundInterruptionBanner()
             if !isRoundActive, room.deliveries.contains(where: { $0.state == .queued }) {
-                Text("Queued for the next turn").font(.caption).foregroundStyle(.secondary)
+                PsycheStatusBadge(title: Text("Queued for the next turn"), icon: .clock)
             }
+        }
+    }
+
+    // Keep the review menu and the background actions on one glass surface.
+    private func combinedNotice(_ first: RoomDelivery, pending: [RoomDelivery]) -> some View {
+        HStack(spacing: PsycheSpacing.sm) {
+            PsycheIconView(.warning, size: PsycheIconMetrics.menu)
+                .foregroundStyle(PsycheColors.statusErrorText)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: PsycheSpacing.xxs) {
+                Text(verbatim: bots.bot(id: first.botId)?.name ?? AppLocalized("Bot"))
+                    .font(PsycheTypography.sectionHeader.weight(.semibold))
+                    .lineLimit(1)
+                Text(verbatim: first.explanation).font(PsycheTypography.sectionHeader).lineLimit(2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            if pending.count > 1 {
+                Menu {
+                    ForEach(pending) { item in
+                        Button { review(item) } label: {
+                            Text(verbatim: (bots.bot(id: item.botId)?.name ?? AppLocalized("Bot")) + " · " +
+                                item.createdAt.formatted(date: .abbreviated, time: .standard))
+                        }
+                    }
+                } label: {
+                    Text("Review (\(pending.count))")
+                        .frame(minWidth: PsycheControlHeight.standard, minHeight: PsycheControlHeight.standard)
+                        .contentShape(Rectangle())
+                }
+            } else {
+                Button { review(first) } label: {
+                    Text("Review")
+                        .frame(minWidth: PsycheControlHeight.standard, minHeight: PsycheControlHeight.standard)
+                        .contentShape(Rectangle())
+                }
+            }
+            PsycheIconButton(icon: .close, label: Text("Close"), emphasis: .plain,
+                             iconSize: PsycheIconMetrics.menu) {
+                hide(first)
+            }
+            .accessibilityIdentifier("room.delivery.close")
+        }
+        .font(PsycheTypography.sectionHeader.weight(.semibold))
+        .foregroundStyle(PsycheColors.textPrimary)
+        .buttonStyle(.plain)
+        .padding(.vertical, PsycheSpacing.xs)
+        .padding(.leading, PsycheSpacing.lg)
+        .padding(.trailing, PsycheSpacing.xs)
+        .modifier(ConversationNoticeGlass(tint: PsycheColors.glassErrorTint, opaqueFallback: PsycheColors.statusErrorBg))
+    }
+
+    // Only the explicit Dismiss action in Review discards a recoverable task.
+    private func hide(_ item: RoomDelivery) {
+        withAnimation(PsycheMotion.resolved(PsycheMotion.quick, reduceMotion: reduceMotion)) {
+            _ = hidden.insert(item.id)
+            interruption.dismiss()
         }
     }
 

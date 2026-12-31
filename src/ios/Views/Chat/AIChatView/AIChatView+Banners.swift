@@ -22,31 +22,31 @@ extension AIChatView {
         switch vm.kernelStatus {
         case .booting:
             ZStack {
-                ChatColors.background
+                PsycheColors.bgCanvas
                     .ignoresSafeArea()
-                VStack(spacing: 16) {
+                VStack(spacing: PsycheSpacing.lg) {
                     // Same three-dot language as SessionLoadingCard — this
                     // overlay can appear right after the loading card on a
                     // cold entry, so a system spinner here read as "the old
                     // spinner came back".
-                    LoadingDotsView(dotSize: 9, color: ChatColors.secondaryText)
+                    LoadingDotsView(dotSize: 9, color: PsycheColors.textSecondary)
                         .frame(height: 20)
                     Text("Booting Kernel")
-                        .font(.subheadline)
-                        .foregroundStyle(ChatColors.secondaryText)
+                        .font(PsycheTypography.bodyMedium)
+                        .foregroundStyle(PsycheColors.textSecondary)
                 }
             }
             .transition(.opacity)
         case .failed(let msg):
             ZStack {
-                ChatColors.background
+                PsycheColors.bgCanvas
                     .ignoresSafeArea()
-                VStack(spacing: 12) {
+                VStack(spacing: PsycheSpacing.md) {
                     PsycheIconView(systemName: "exclamationmark.circle.fill")
-                        .foregroundStyle(.red)
+                        .foregroundStyle(PsycheColors.destructiveLabel)
                     Text(msg)
-                        .font(.subheadline)
-                        .foregroundStyle(.red)
+                        .font(PsycheTypography.bodyMedium)
+                        .foregroundStyle(PsycheColors.destructiveLabel)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 40)
                 }
@@ -98,12 +98,16 @@ extension AIChatView {
             // Transient notice (e.g. request-level image budget
             // elision). Auto-dismisses after ~4s.
             if let notice = vm.transientNotice {
+                let shape = RoundedRectangle(cornerRadius: PsycheRadius.surface, style: .continuous)
                 Text(notice)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .font(PsycheTypography.bodySmall)
+                    .foregroundStyle(PsycheColors.textPrimary)
+                    .padding(.horizontal, PsycheSpacing.md).padding(.vertical, PsycheSpacing.sm)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.black.opacity(0.75))
+                    .modifier(PsycheFloatingGlassSurface(shape: shape, interactive: false))
+                    .background(PsycheColors.bgElevatedPrimary, in: shape)
+                    .padding(.horizontal, ChatHeaderLayout.sideInset)
+                    .padding(.vertical, PsycheSpacing.xs)
                     .onAppear {
                         let captured = notice
                         DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
@@ -122,21 +126,22 @@ extension AIChatView {
         // [T-error-detail-visible issue #368] `.top` alignment and `.lineLimit(8)`
         // so multi-line fallback trails + upstream reasons stay readable.
         let summary = RecoveryErrorSummary.parse(error)
-        return HStack(alignment: .top, spacing: 6) {
+        let shape = RoundedRectangle(cornerRadius: PsycheRadius.surface, style: .continuous)
+        return HStack(alignment: .top, spacing: PsycheSpacing.xsPlus) {
             HStack(alignment: .top, spacing: PsycheSpacing.smPlus) {
-                PsycheIconView(.warning, size: 24)
+                PsycheIconView(.warning, size: PsycheIconMetrics.prominent)
                     .foregroundStyle(PsycheColors.statusErrorText)
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: PsycheSpacing.xxs) {
                     Text(verbatim: summary.title)
-                        .font(.footnote.weight(summary.detail == nil ? .medium : .semibold))
+                        .font(PsycheTypography.sectionHeader.weight(summary.detail == nil ? .medium : .semibold))
                         .foregroundStyle(PsycheColors.textPrimary)
                         .lineLimit(8)
                         .lineSpacing(2)
                     if let detail = summary.detail {
                         Text(verbatim: detail)
-                            .font(.caption)
-                            .foregroundStyle(PsycheColors.textPrimary.opacity(0.8))
+                            .font(PsycheTypography.bodySmall)
+                            .foregroundStyle(PsycheColors.textSecondary)
                             .lineLimit(8)
                             .lineSpacing(1.5)
                     }
@@ -157,7 +162,7 @@ extension AIChatView {
                 PsycheToast.showCopied(in: nil)
             }
             Button { vm.errorMessage = nil } label: {
-                PsycheIconView(.close, size: 18)
+                PsycheIconView(.close, size: PsycheIconMetrics.inline)
                     .foregroundStyle(PsycheColors.textPrimary)
                     .frame(width: 32, height: 32)
                     .contentShape(Rectangle().inset(by: -8))
@@ -170,14 +175,15 @@ extension AIChatView {
         .padding(.trailing, PsycheSpacing.xsPlus)
         .padding(.vertical, PsycheSpacing.smPlus)
         .modifier(PsycheFloatingGlassSurface(
-            shape: RoundedRectangle(cornerRadius: 20, style: .continuous),
+            shape: shape,
             interactive: false,
             tint: PsycheColors.glassErrorTint,
             opaqueFallback: PsycheColors.statusErrorBg
         ))
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 4)
+        .background(PsycheColors.statusErrorBg, in: shape)
+        .padding(.horizontal, PsycheSpacing.md)
+        .padding(.top, PsycheSpacing.xsPlus)
+        .padding(.bottom, PsycheSpacing.xs)
     }
 
     #if DEBUG
@@ -242,10 +248,10 @@ extension AIChatView {
             Divider()
             HStack {
                 PsycheIconView(systemName: "eye")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PsycheColors.textSecondary)
                 Text("Read-only session from another device")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .font(PsycheTypography.bodyMedium)
+                    .foregroundStyle(PsycheColors.textSecondary)
                 Spacer()
                 Button {
                     guard let sid = sessionId, let devId = remoteDeviceId else { return }
@@ -262,15 +268,15 @@ extension AIChatView {
                         }
                     }
                 } label: {
-                    PsycheLabel("Fork to Continue", icon: .routeSplit, iconSize: 15)
-                        .font(.subheadline.weight(.medium))
+                    PsycheLabel("Fork to Continue", icon: .routeSplit, iconSize: PsycheIconMetrics.compact)
+                        .font(PsycheTypography.bodyMedium.weight(.medium))
                 }
                 .buttonStyle(PsychePrimaryCapsuleButtonStyle())
                 .controlSize(.small)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .background(.ultraThinMaterial)
+            .padding(.horizontal, PsycheSpacing.lg)
+            .padding(.vertical, PsycheSpacing.md)
+            .background(PsycheColors.bgCanvas)
         }
     }
     #endif
@@ -287,6 +293,11 @@ private struct ConversationRecoveryNotice: View {
     @ObservedObject private var retryLog = RetryLogStore.shared
     @State private var showRetryLog = false
     private static let failureDetailLineLimit = 2
+    // Match the 26pt outline used by ConversationNoticeGlass and its standalone banner.
+    private static let noticeShape = RoundedRectangle(
+        cornerRadius: PsycheRadius.concentric(inner: PsycheRadius.card, padding: PsycheSpacing.xxs),
+        style: .continuous
+    )
 
     private var retrying: Bool {
         vm.autoRetryAttempt > 0 || (vm.isProcessing && retryLog.isRetrying(key: vm.retryLogKey))
@@ -322,7 +333,9 @@ private struct ConversationRecoveryNotice: View {
                 notice
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             } else {
+                // Keep the opaque surface attached to the banner as it swipes away.
                 BackgroundInterruptionBanner()
+                    .environment(\.psycheReduceTransparency, true)
             }
         }
         .animation(PsycheMotion.resolved(PsycheMotion.quick, reduceMotion: reduceMotion), value: visible)
@@ -352,7 +365,7 @@ private struct ConversationRecoveryNotice: View {
                             Text("Retrying")
                         }
                     }
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .frame(maxWidth: .infinity, minHeight: PsycheControlHeight.standard)
                     .contentShape(Capsule())
                 }
                 .accessibilityHint(Text("Retry details"))
@@ -365,38 +378,38 @@ private struct ConversationRecoveryNotice: View {
                         else { editBot() }
                     } label: {
                         HStack(spacing: PsycheSpacing.sm) {
-                            PsycheIconView(.warning, size: 20)
+                            PsycheIconView(.warning, size: PsycheIconMetrics.menu)
                                 .foregroundStyle(PsycheColors.statusWarningText)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(verbatim: issue.message).font(.subheadline.weight(.medium))
+                            VStack(alignment: .leading, spacing: PsycheSpacing.glassRim) {
+                                Text(verbatim: issue.message).font(PsycheTypography.bodyMedium.weight(.medium))
                                 Text(provider ? AppLocalized("Settings") : AppLocalized("Select Model"))
-                                    .font(.caption.weight(.semibold))
+                                    .font(PsycheTypography.labelMedium)
                             }
                             .multilineTextAlignment(.leading)
                         }
-                        .frame(minHeight: 44)
+                        .frame(minHeight: PsycheControlHeight.standard)
                         .contentShape(Rectangle())
                     }
                 } else if interrupted {
-                    PsycheIconView(systemName: "pause.circle.fill", size: 20)
+                    PsycheIconView(systemName: "pause.circle.fill", size: PsycheIconMetrics.menu)
                         .foregroundStyle(PsycheColors.statusWarningText)
                     Text("Interrupted — tap Resume to continue")
                 } else if let failure {
                     let summary = RecoveryErrorSummary.parse(failure)
                     HStack(alignment: .center, spacing: PsycheSpacing.smPlus) {
-                        PsycheIconView(.warning, size: 26)
+                        PsycheIconView(.warning, size: PsycheIconMetrics.prominent)
                             .foregroundStyle(PsycheColors.statusErrorText)
                             .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: PsycheSpacing.xxs) {
                             Text(verbatim: summary.title)
-                                .font(.footnote.weight(summary.detail == nil ? .medium : .semibold))
+                                .font(PsycheTypography.sectionHeader.weight(summary.detail == nil ? .medium : .semibold))
                                 .foregroundStyle(PsycheColors.textPrimary)
                                 .lineLimit(summary.detail == nil ? 3 : 1)
                                 .lineSpacing(2)
                             if let detail = summary.detail {
                                 Text(verbatim: detail)
-                                    .font(.caption)
-                                    .foregroundStyle(PsycheColors.textPrimary.opacity(0.8))
+                                    .font(PsycheTypography.bodySmall)
+                                    .foregroundStyle(PsycheColors.textSecondary)
                                     .lineLimit(Self.failureDetailLineLimit)
                                     .lineSpacing(1.5)
                             }
@@ -404,7 +417,7 @@ private struct ConversationRecoveryNotice: View {
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: PsycheControlHeight.standard, alignment: .leading)
                     .contentShape(Rectangle())
                     .onLongPressGesture(minimumDuration: 0.4) {
                         UIPasteboard.general.string = failure
@@ -416,7 +429,7 @@ private struct ConversationRecoveryNotice: View {
                         PsycheToast.showCopied(in: nil)
                     }
                 } else {
-                    PsycheIconView(.checkCircle, size: 20)
+                    PsycheIconView(.checkCircle, size: PsycheIconMetrics.menu)
                     Text(peer ? AppLocalized("Ask the requesting Bot to try again.") : AppLocalized("Model ready. Retry your message."))
                 }
                 if !isFailure {
@@ -429,17 +442,17 @@ private struct ConversationRecoveryNotice: View {
                             if vm.isProcessing { PsycheHaptics.play(.tap) }
                             vm.forceScrollToBottom.send()
                         } label: {
-                            HStack(spacing: 4) {
-                                PsycheIconView(systemName: interrupted ? "play.fill" : "arrow.clockwise", size: 14)
+                            HStack(spacing: PsycheSpacing.xs) {
+                                PsycheIconView(systemName: interrupted ? "play.fill" : "arrow.clockwise", size: PsycheIconMetrics.badge)
                                 Text(interrupted ? AppLocalized("Resume") : AppLocalized("Retry"))
-                                    .font(.footnote.weight(.semibold))
+                                    .font(PsycheTypography.sectionHeader.weight(.semibold))
                             }
                             .fixedSize()
-                            .foregroundStyle(Color.black)
+                            .foregroundStyle(PsycheColors.glassButtonLabel)
                             .padding(.horizontal, PsycheSpacing.md)
                             .frame(minHeight: 34)
-                            .background(Color.yellow, in: Capsule())
-                            .frame(minHeight: 44)
+                            .background(PsycheColors.glassButtonGold, in: Capsule())
+                            .frame(minHeight: PsycheControlHeight.standard)
                             .contentShape(Rectangle())
                         }
                         .disabled(vm.isProcessing)
@@ -449,7 +462,7 @@ private struct ConversationRecoveryNotice: View {
                         BackgroundInterruptionTracker.shared.dismiss()
                         if modelNotice { vm.errorMessage = nil }
                     } label: {
-                        PsycheIconView(.close, size: 20)
+                        PsycheIconView(.close, size: PsycheIconMetrics.menu)
                             .frame(width: 32, height: 44)
                             .contentShape(Rectangle().inset(by: -6))
                     }
@@ -458,7 +471,7 @@ private struct ConversationRecoveryNotice: View {
             }
         }
         .accessibilityIdentifier("chat.recovery")
-        .font(.footnote)
+        .font(PsycheTypography.sectionHeader)
         .foregroundStyle(PsycheColors.textPrimary)
         .buttonStyle(.plain)
         .padding(.vertical, isFailure ? PsycheSpacing.sm : PsycheSpacing.xs)
@@ -469,6 +482,9 @@ private struct ConversationRecoveryNotice: View {
             tint: isFailure ? PsycheColors.glassErrorTint : nil,
             opaqueFallback: isFailure ? PsycheColors.statusErrorBg : nil
         ))
+        // Back the entire glass, including its embedded interruption actions,
+        // with a solid surface so scrolling glyphs cannot show through.
+        .background(isFailure ? PsycheColors.statusErrorBg : PsycheColors.bgElevatedPrimary, in: Self.noticeShape)
     }
 }
 

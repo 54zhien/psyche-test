@@ -84,14 +84,14 @@ struct ISHTerminalView: View {
                 }
             )
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(PsycheColors.bgCanvas.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if showCloseButton {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button { dismiss() } label: {
                         PsycheIconView(systemName: "xmark")
-                            .foregroundStyle(Color.white)
+                            .foregroundStyle(PsycheColors.textPrimary)
                     }
                     .accessibilityLabel(Text("Close"))
                     .environment(\.colorScheme, .dark)
@@ -105,7 +105,7 @@ struct ISHTerminalView: View {
                     viewModel.clearScreen()
                 } label: {
                     PsycheIconView(systemName: "paintbrush")
-                        .foregroundStyle(Color.white)
+                        .foregroundStyle(PsycheColors.textPrimary)
                 }
                 .accessibilityLabel(Text("Clear"))
                 .environment(\.colorScheme, .dark)
@@ -425,25 +425,20 @@ class ISHTerminalViewModel: ObservableObject, @unchecked Sendable {
 
 // MARK: - Terminal chrome
 
-enum TerminalChrome {
-    static let stone = Color(red: 0.96, green: 0.95, blue: 0.92)
-}
-
 private struct TerminalTitle: View {
     let keyboardVisible: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: PsycheSpacing.sm) {
             // A prompt in the title only. The shell owns the actual prompt and cursor.
-            HStack(alignment: .bottom, spacing: 1) {
+            HStack(alignment: .bottom, spacing: PsycheSpacing.px) {
                 Text(verbatim: "Ψ")
-                    .font(.system(size: 19, weight: .semibold, design: .serif))
+                    .font(PsycheTypography.titleMedium)
                 Rectangle()
-                    .fill(keyboardVisible ? PsycheColors.glassButtonGold : Color.white.opacity(0.35))
-                    .frame(width: 7, height: 2)
-                    .padding(.bottom, 4)
+                    .fill(keyboardVisible ? PsycheColors.glassButtonGold : PsycheColors.textPrimary.opacity(0.35))
+                    .frame(width: PsycheSpacing.xsPlus, height: PsycheSpacing.px)
+                    .padding(.bottom, PsycheSpacing.xs)
                     .animation(PsycheMotion.resolved(.easeOut(duration: 0.16), reduceMotion: reduceMotion),
                                value: keyboardVisible)
             }
@@ -454,9 +449,9 @@ private struct TerminalTitle: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
-        .foregroundStyle(contrast == .increased ? Color.white : TerminalChrome.stone)
-        .padding(.horizontal, 15)
-        .frame(height: 44)
+        .foregroundStyle(PsycheColors.textPrimary)
+        .padding(.horizontal, PsycheSpacing.lg)
+        .frame(minHeight: PsycheControlHeight.standard)
         .modifier(PsycheFloatingGlassSurface(shape: Capsule(), interactive: false))
         .accessibilityAddTraits(.isHeader)
         .environment(\.colorScheme, .dark)

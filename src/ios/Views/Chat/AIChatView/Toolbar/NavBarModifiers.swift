@@ -39,11 +39,11 @@ struct NavBarStyleModifier: ViewModifier {
             content
                 .ignoresSafeArea(.container, edges: .top)
                 .scrollEdgeEffectStyle(.soft, for: .top)
-                .modifier(MacOS27OpaqueNavigationBar(background: ChatColors.background))
+                .modifier(MacOS27OpaqueNavigationBar(background: PsycheColors.bgCanvas))
         } else {
             // iOS 16–18: opaque navbar background
             content
-                .toolbarBackground(ChatColors.background, for: .navigationBar)
+                .toolbarBackground(PsycheColors.bgCanvas, for: .navigationBar)
                 .toolbarBackground(.visible, for: .navigationBar)
         }
     }

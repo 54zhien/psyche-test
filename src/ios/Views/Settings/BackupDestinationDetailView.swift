@@ -328,11 +328,7 @@ struct BackupDestinationDetailView: View {
                     if isTesting {
                         ProgressView()
                     } else if testOK, let testResult {
-                        // Text only — the leading badge already says which
-                        // action this is, and the colour carries the outcome.
-                        Text(testResult)
-                            .font(.footnote)
-                            .foregroundStyle(.green)
+                        PsycheStatusBadge(title: Text(testResult), tone: .success)
                     }
                 }
             }
@@ -344,9 +340,7 @@ struct BackupDestinationDetailView: View {
             // crush the button's own label. The thing that went wrong is also
             // what the user needs to read, so it gets the width.
             if !testOK, let testResult {
-                PsycheLabel(testResult, icon: .warningFilled, iconSize: 14)
-                    .font(.footnote)
-                    .foregroundStyle(.orange)
+                PsycheNotice(title: Text(testResult), tone: .warning)
             }
 
             // Sits here rather than at the bottom of the screen: the list of
@@ -657,9 +651,9 @@ struct RcloneFolderBrowser: View {
                                 .font(PsycheTypography.bodyLarge)
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color(.secondarySystemFill), in: Capsule())
+                                .padding(.horizontal, PsycheSpacing.smPlus)
+                                .padding(.vertical, PsycheSpacing.xs)
+                                .background(PsycheColors.bgRecess, in: Capsule())
                         }
                         Button {
                             newFolderName = ""

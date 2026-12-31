@@ -11,15 +11,12 @@ extension ToolLiveSheet {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 bottomBar
             }
+            .background(PsycheColors.bgCanvas)
             .navigationTitle("Psyche Computer")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: {
-                        PsycheIconView(.close, size: PsycheIconMetrics.action)
-                            .foregroundStyle(PsycheColors.iconPrimary)
-                    }
-                    .accessibilityLabel(Text("Close"))
+                    PsycheIconButton(icon: .close, label: Text("Close"), action: { dismiss() })
                 }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     toolSheetActions
@@ -59,75 +56,57 @@ extension ToolLiveSheet {
                 activeSheet = .takeoverBrowser
             } label: {
                 ZStack {
-                    PsycheIconView(systemName: "hand.point.up.left", size: 13)
+                    PsycheIconView(systemName: "hand.point.up.left", size: PsycheIconMetrics.badge)
                         .offset(x: -2, y: -1)
                     PsycheIconView(systemName: "globe", size: PsycheIconMetrics.decoration)
                         .offset(x: 5, y: 5)
                 }
-                .foregroundStyle(ChatColors.primaryText)
+                .foregroundStyle(PsycheColors.textPrimary)
             }
             .accessibilityLabel(Text("Open Browser"))
+            .floatingGlassControl(in: Circle())
         } else if case .browserTool = block.kind, browserPool != nil {
             Button { activeSheet = .takeoverBrowser } label: {
                 toolIcon
-                    .font(.body)
-                    .foregroundStyle(ChatColors.primaryText)
+                    .font(PsycheTypography.titleSmall)
+                    .foregroundStyle(PsycheColors.textPrimary)
             }
             .accessibilityLabel(Text("Open Browser"))
+            .floatingGlassControl(in: Circle())
         } else if case .fileWriteTool = block.kind {
-            Button {
+            PsycheIconButton(icon: .copy, label: Text("Copy")) {
                 let text = block.streamingFileContent
                     ?? extractWriteContent()
                     ?? block.content
                 UIPasteboard.general.string = text
                 PsycheToast.showCopied(in: nil)
-            } label: {
-                PsycheIconView(.copy, size: PsycheIconMetrics.action)
-                    .foregroundStyle(PsycheColors.iconPrimary)
-                    .accessibilityLabel(Text("Copy"))
             }
         } else if case .fileReadTool = block.kind {
-            Button {
+            PsycheIconButton(icon: .copy, label: Text("Copy")) {
                 UIPasteboard.general.string = block.content
                 PsycheToast.showCopied(in: nil)
-            } label: {
-                PsycheIconView(.copy, size: PsycheIconMetrics.action)
-                    .foregroundStyle(PsycheColors.iconPrimary)
-                    .accessibilityLabel(Text("Copy"))
             }
         } else if case .fileEditTool = block.kind {
-            Button {
+            PsycheIconButton(icon: .copy, label: Text("Copy")) {
                 let editStrings = extractEditStrings()
                 let text = editStrings.map { "OLD:\n\($0.oldString)\n\nNEW:\n\($0.newString)" } ?? block.content
                 UIPasteboard.general.string = text
                 PsycheToast.showCopied(in: nil)
-            } label: {
-                PsycheIconView(.copy, size: PsycheIconMetrics.action)
-                    .foregroundStyle(PsycheColors.iconPrimary)
-                    .accessibilityLabel(Text("Copy"))
             }
         } else if case .readImageTool = block.kind {
-            Button {
+            PsycheIconButton(icon: .copy, label: Text("Copy")) {
                 guard let path = block.imageFilePath else { return }
                 Task { @MainActor in
                     guard let image = await loadOriginalImageFile(URL(fileURLWithPath: path)) else { return }
                     UIPasteboard.general.image = image
                     PsycheToast.showCopied(in: nil)
                 }
-            } label: {
-                PsycheIconView(.copy, size: PsycheIconMetrics.action)
-                    .foregroundStyle(PsycheColors.iconPrimary)
-                    .accessibilityLabel(Text("Copy"))
             }
         } else if case .memoryTool = block.kind {
-            Button {
+            PsycheIconButton(icon: .copy, label: Text("Copy")) {
                 let text = memoryWriteContentFromArgs() ?? block.content
                 UIPasteboard.general.string = text
                 PsycheToast.showCopied(in: nil)
-            } label: {
-                PsycheIconView(.copy, size: PsycheIconMetrics.action)
-                    .foregroundStyle(PsycheColors.iconPrimary)
-                    .accessibilityLabel(Text("Copy"))
             }
         } else if case .delegateTool = block.kind {
             // [T-sub-agents-resume] Only for a run the app lost when it
@@ -135,7 +114,7 @@ extension ToolLiveSheet {
             // not offered this: those ended by decision, and a button
             // inviting the user around that decision would be wrong.
             if isInterruptedAgent(block) {
-                Button {
+                PsycheIconButton(icon: .refresh, label: Text("Resume sub agent", comment: "VoiceOver label for the button that restarts an interrupted sub agent")) {
                     let childId = block.helperChildSessionId
                         ?? (AIChatViewModel.parseDelegateResult(block.content)?["child_session_id"] as? String)
                     guard let childId, let sid = sessionId,
@@ -147,16 +126,12 @@ extension ToolLiveSheet {
                             AppLogger(category: "ToolLiveSheet").warning("[agent] resume refused — \(why)")
                         }
                     }
-                } label: {
-                    PsycheIconView(systemName: "arrow.clockwise", size: PsycheIconMetrics.action)
-                        .foregroundStyle(PsycheColors.iconPrimary)
                 }
-                .accessibilityLabel(Text("Resume sub agent", comment: "VoiceOver label for the button that restarts an interrupted sub agent"))
             }
             // An agent block has no shell
             // command to prefill; its top-right action is the child's
             // live conversation, behind a chat-bubble glyph.
-            Button {
+            PsycheIconButton(icon: .chatBubbles, label: Text(AppLocalized("Open live agent conversation"))) {
                 // [T-subagent-link-survives-reload] Last resort: the live
                 // job that this block started, by tool_use id.
                 let childId = block.helperChildSessionId
@@ -183,19 +158,15 @@ extension ToolLiveSheet {
                 // root of the body, so a block re-render cannot reach it.
                 let title = block.toolSummary ?? block.toolDescription
                 activeSheet = .agentTranscript(HelperSheetTarget(id: childId, title: title))
-            } label: {
-                PsycheIconView(.textBubble, size: PsycheIconMetrics.action)
-                    .foregroundStyle(ChatColors.primaryText)
             }
-            .accessibilityLabel(AppLocalized("Open live agent conversation"))
             .accessibilityIdentifier("agentTranscriptButton")
         } else if terminalUnlocked {
             Button { showTerminal = true } label: {
                 toolIcon
-                    .font(.body)
-                    .foregroundStyle(ChatColors.primaryText)
+                    .foregroundStyle(PsycheColors.textPrimary)
             }
             .accessibilityLabel(Text("Open Terminal"))
+            .floatingGlassControl(in: Circle())
         }
     }
 
@@ -348,25 +319,26 @@ extension ToolLiveSheet {
         let script: String? = browserScriptFromArgs()
 
         return ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: PsycheSpacing.md) {
                 // Action + URL capsules
                 if !action.isEmpty || !url.isEmpty {
-                    HStack(spacing: 8) {
+                    HStack(spacing: PsycheSpacing.sm) {
                         if !action.isEmpty {
                             Text(action)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color.blue)
+                                .font(PsycheTypography.captionBold)
+                                .foregroundStyle(PsycheColors.roomAccent)
+                                .padding(.horizontal, PsycheSpacing.smPlus)
+                                .padding(.vertical, PsycheSpacing.xs)
+                                .background(PsycheColors.bgRecess)
+                                .overlay(Capsule().stroke(PsycheColors.borderLight, lineWidth: PsycheSpacing.px))
                                 .clipShape(Capsule())
                         }
                         if !url.isEmpty {
                             CopyableURLCapsule(url: url)
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.top, 12)
+                    .padding(.horizontal, PsycheSpacing.md)
+                    .padding(.top, PsycheSpacing.md)
                 }
 
                 // JS script card for execute_js
@@ -385,10 +357,8 @@ extension ToolLiveSheet {
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10)
-                        .stroke(Color(UIColor.separator).opacity(0.5), lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.18), radius: 8, x: 0, y: 3)
+                    .modifier(InspectorSurface(fill: .clear))
+                    .shadow(color: PsycheColors.textPrimary.opacity(0.12), radius: PsycheSpacing.sm, x: 0, y: PsycheSpacing.xxs)
                     .contextMenu {
                         Button {
                             Task { @MainActor in
@@ -398,24 +368,24 @@ extension ToolLiveSheet {
                             PsycheLabel("Copy Image", icon: .copy)
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.top, action.isEmpty && url.isEmpty ? 12 : 0)
+                    .padding(.horizontal, PsycheSpacing.md)
+                    .padding(.top, action.isEmpty && url.isEmpty ? PsycheSpacing.md : 0)
 
                     // Result text — file editor style card
                     if !text.isEmpty {
                         VStack(spacing: 0) {
                             // Title bar
-                            HStack(spacing: 6) {
+                            HStack(spacing: PsycheSpacing.xsPlus) {
                                 PsycheIconView(systemName: "globe", size: PsycheIconMetrics.badge)
-                                    .foregroundStyle(Color(UIColor.secondaryLabel))
+                                    .foregroundStyle(PsycheColors.textSecondary)
                                 Text("Result")
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(Color(UIColor.label))
+                                    .font(PsycheTypography.bodySmall.weight(.medium))
+                                    .foregroundStyle(PsycheColors.textPrimary)
                                     .lineLimit(1)
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.13, alpha: 1) : UIColor(white: 0.92, alpha: 1) }))
+                            .padding(.vertical, PsycheSpacing.smPlus)
+                            .background(PsycheColors.bgSecondary)
 
                             Divider()
 
@@ -426,22 +396,20 @@ extension ToolLiveSheet {
                             VStack(alignment: .leading, spacing: 0) {
                                 LazyRevealChunks(chunks: Self.chunkedLines(text), resetKey: block.id) { t in
                                     Text(t)
-                                        .font(.system(size: 13, design: .monospaced))
-                                        .foregroundStyle(Color(UIColor.label))
+                                        .font(PsycheTypography.monoCode)
+                                        .foregroundStyle(PsycheColors.textPrimary)
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.horizontal, 14)
+                                        .padding(.horizontal, PsycheSpacing.mdPlus)
                                 }
                             }
                             .textSelection(.enabled)
-                            .padding(.vertical, 14)
+                            .padding(.vertical, PsycheSpacing.mdPlus)
                         }
-                        .background(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.10, alpha: 1) : UIColor(white: 0.94, alpha: 1) }))
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.25, alpha: 1) : UIColor(white: 0.82, alpha: 1) }), lineWidth: 0.5))
-                        .padding(.horizontal, 12)
+                        .modifier(InspectorSurface())
+                        .padding(.horizontal, PsycheSpacing.md)
                     }
             }
-            .padding(.bottom, 16)
+            .padding(.bottom, PsycheSpacing.lg)
         }
     }
 
@@ -455,25 +423,26 @@ extension ToolLiveSheet {
         let script: String? = browserScriptFromArgs()
 
         return ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: PsycheSpacing.md) {
                 // Action + URL capsules
                 if !action.isEmpty || !url.isEmpty {
-                    HStack(spacing: 8) {
+                    HStack(spacing: PsycheSpacing.sm) {
                         if !action.isEmpty {
                             Text(action)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color.blue)
+                                .font(PsycheTypography.captionBold)
+                                .foregroundStyle(PsycheColors.roomAccent)
+                                .padding(.horizontal, PsycheSpacing.smPlus)
+                                .padding(.vertical, PsycheSpacing.xs)
+                                .background(PsycheColors.bgRecess)
+                                .overlay(Capsule().stroke(PsycheColors.borderLight, lineWidth: PsycheSpacing.px))
                                 .clipShape(Capsule())
                         }
                         if !url.isEmpty {
                             CopyableURLCapsule(url: url)
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.top, 12)
+                    .padding(.horizontal, PsycheSpacing.md)
+                    .padding(.top, PsycheSpacing.md)
                 }
 
                 // JS script card for execute_js
@@ -485,17 +454,17 @@ extension ToolLiveSheet {
                 if !text.isEmpty {
                     VStack(spacing: 0) {
                         // Title bar
-                        HStack(spacing: 6) {
+                        HStack(spacing: PsycheSpacing.xsPlus) {
                             PsycheIconView(systemName: "globe", size: PsycheIconMetrics.badge)
-                                .foregroundStyle(Color(UIColor.secondaryLabel))
+                                .foregroundStyle(PsycheColors.textSecondary)
                             Text("Result")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(Color(UIColor.label))
+                                .font(PsycheTypography.bodySmall.weight(.medium))
+                                .foregroundStyle(PsycheColors.textPrimary)
                                 .lineLimit(1)
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.13, alpha: 1) : UIColor(white: 0.92, alpha: 1) }))
+                        .padding(.vertical, PsycheSpacing.smPlus)
+                        .background(PsycheColors.bgSecondary)
 
                         Divider()
 
@@ -504,29 +473,27 @@ extension ToolLiveSheet {
                         VStack(alignment: .leading, spacing: 0) {
                             LazyRevealChunks(chunks: Self.chunkedLines(text), resetKey: block.id) { t in
                                 Text(t)
-                                    .font(.system(size: 13, design: .monospaced))
-                                    .foregroundStyle(Color(UIColor.label))
+                                    .font(PsycheTypography.monoCode)
+                                    .foregroundStyle(PsycheColors.textPrimary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 14)
+                                    .padding(.horizontal, PsycheSpacing.mdPlus)
                             }
                         }
                         .textSelection(.enabled)
-                        .padding(.vertical, 14)
+                        .padding(.vertical, PsycheSpacing.mdPlus)
                     }
-                    .background(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.10, alpha: 1) : UIColor(white: 0.94, alpha: 1) }))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.25, alpha: 1) : UIColor(white: 0.82, alpha: 1) }), lineWidth: 0.5))
-                    .padding(.horizontal, 12)
+                    .modifier(InspectorSurface())
+                    .padding(.horizontal, PsycheSpacing.md)
                 }
             }
-            .padding(.bottom, 16)
+            .padding(.bottom, PsycheSpacing.lg)
         }
     }
 
     /// Rendered snapshot text (last N lines of tool output).
     func snapshotTextContent(_ text: String) -> some View {
         GeometryReader { geo in
-            let cardWidth = geo.size.width - 24 // 12pt horizontal padding each side
+            let cardWidth = geo.size.width - 2 * PsycheSpacing.md
             let cardMinHeight = cardWidth * 3.0 / 4.0
             Group {
                 if case .shellTool(let cmd) = block.kind {
@@ -538,40 +505,39 @@ extension ToolLiveSheet {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 0) {
                             Text("$ \(cmd)")
-                                .font(.system(size: 13, weight: .bold, design: .monospaced))
-                                .foregroundColor(.white)
+                                .font(PsycheTypography.monoCode.weight(.bold))
+                                .foregroundColor(PsycheColors.glassButtonGold)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 14)
-                                .padding(.top, 14)
+                                .padding(.horizontal, PsycheSpacing.mdPlus)
+                                .padding(.top, PsycheSpacing.mdPlus)
 
                             LazyRevealChunks(chunks: chunks, resetKey: block.id) { text in
                                 Text(attributedShellLine(text))
-                                    .font(.system(size: 13, design: .monospaced))
+                                    .font(PsycheTypography.monoCode)
                                     .foregroundColor(accentColor)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 14)
+                                    .padding(.horizontal, PsycheSpacing.mdPlus)
                             }
                         }
                         .textSelection(.enabled)
-                        .padding(.bottom, 14)
+                        .padding(.bottom, PsycheSpacing.mdPlus)
                         .frame(maxWidth: .infinity, minHeight: cardMinHeight, alignment: .topLeading)
-                        .background(Color.black)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.25, alpha: 1) : UIColor(white: 0.82, alpha: 1) }), lineWidth: 0.5))
-                        .padding(.horizontal, 12)
-                        .padding(.top, 12)
-                        .padding(.bottom, 16)
+                        .modifier(InspectorSurface(fill: PsycheColors.bgCanvas))
+                        .environment(\.colorScheme, .dark)
+                        .padding(.horizontal, PsycheSpacing.md)
+                        .padding(.top, PsycheSpacing.md)
+                        .padding(.bottom, PsycheSpacing.lg)
                     }
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 0) {
                             if !contentHeader.isEmpty {
                                 Text(contentHeader)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(ChatColors.secondaryText)
-                                    .padding(.horizontal, 16)
-                                    .padding(.top, 16)
-                                    .padding(.bottom, 8)
+                                    .font(PsycheTypography.bodySmall.weight(.medium))
+                                    .foregroundStyle(PsycheColors.textSecondary)
+                                    .padding(.horizontal, PsycheSpacing.lg)
+                                    .padding(.top, PsycheSpacing.lg)
+                                    .padding(.bottom, PsycheSpacing.sm)
                                     .frame(maxWidth: .infinity, alignment: .center)
                             }
 
@@ -582,20 +548,19 @@ extension ToolLiveSheet {
                             VStack(alignment: .leading, spacing: 0) {
                                 LazyRevealChunks(chunks: Self.chunkedLines(text.isEmpty ? " " : text), resetKey: block.id) { t in
                                     Text(t)
-                                        .font(.system(size: 13, design: .monospaced))
+                                        .font(PsycheTypography.monoCode)
                                         .foregroundStyle(accentColor)
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.horizontal, 14)
+                                        .padding(.horizontal, PsycheSpacing.mdPlus)
                                 }
                             }
                             .frame(maxWidth: .infinity, minHeight: cardMinHeight, alignment: .topLeading)
                             .textSelection(.enabled)
-                            .padding(.vertical, 14)
-                            .background(Color(white: 0.12))
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .padding(.horizontal, 12)
+                            .padding(.vertical, PsycheSpacing.mdPlus)
+                            .modifier(InspectorSurface())
+                            .padding(.horizontal, PsycheSpacing.md)
                         }
-                        .padding(.bottom, 16)
+                        .padding(.bottom, PsycheSpacing.lg)
                     }
                 }
             }

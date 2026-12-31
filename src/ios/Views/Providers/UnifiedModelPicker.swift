@@ -468,23 +468,13 @@ struct UnifiedModelPicker: View {
                         HStack(spacing: PsycheSpacing.sm) {
                             ForEach(filters) { filter in
                                 let isSelected = capabilityFilter == filter
-                                Button {
+                                PsycheFilterChip(title: Text(filter.title), selected: isSelected) {
                                     guard capabilityFilter != filter else { return }
                                     PsycheHaptics.play(.selection)
                                     withAnimation(PsycheMotion.resolved(PsycheMotion.quick, reduceMotion: reduceMotion)) {
                                         capabilityFilter = filter
                                     }
-                                } label: {
-                                    Text(filter.title)
-                                        .font(PsycheTypography.labelMedium)
-                                        .foregroundStyle(usesSettingsChrome ? PsycheColors.textPrimary :
-                                            (isSelected ? PsycheColors.interactivePrimaryLabel : PsycheColors.textSecondary))
-                                        .padding(.horizontal, PsycheSpacing.md)
-                                        .frame(minHeight: PsycheControlHeight.sm)
-                                        .modifier(ModelPickerFilterSurface(settings: usesSettingsChrome, selected: isSelected))
                                 }
-                                .buttonStyle(PsychePressableButtonStyle())
-                                .accessibilityAddTraits(isSelected ? .isSelected : [])
                             }
                         }
                         .padding(.vertical, PsycheSpacing.xxs)
@@ -499,15 +489,8 @@ struct UnifiedModelPicker: View {
 
             if let note = config.headerNote {
                 Section {
-                    HStack(alignment: .top, spacing: PsycheSpacing.sm) {
-                        PsycheIconView(systemName: "info.circle", size: PsycheIconMetrics.compact)
-                            .foregroundStyle(PsycheColors.iconSecondary)
-                            .accessibilityHidden(true)
-                        Text(note)
-                            .font(PsycheTypography.bodySmall)
-                            .foregroundStyle(PsycheColors.textSecondary)
-                    }
-                    .modelPickerNote(settings: usesSettingsChrome)
+                    PsycheNotice(title: Text(verbatim: note), tone: .info)
+                        .modelPickerNote(settings: usesSettingsChrome)
                 }
                 .listSectionSeparator(.hidden)
             }
@@ -560,7 +543,12 @@ struct UnifiedModelPicker: View {
 
         }
         .modifier(ModelPickerCanvasChrome(settings: usesSettingsChrome))
-        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search models")
+        .safeAreaInset(edge: .top, spacing: 0) {
+            PsycheSearchField(query: $searchText, prompt: Text("Search models"))
+                .padding(.horizontal, PsycheSpacing.lg)
+                .padding(.vertical, PsycheSpacing.sm)
+                .background(usesSettingsChrome ? PsycheColors.bgCanvas : PsycheColors.bgGrouped)
+        }
         // Drive the debounced query (GH#271).
         //
         // Each keystroke cancels the pending task, so a burst of typing runs the
@@ -640,7 +628,7 @@ struct UnifiedModelPicker: View {
         } label: {
             PsycheIconView(systemName: "bolt.badge.checkmark", size: PsycheIconMetrics.action)
                 .foregroundStyle(PsycheColors.iconSecondary)
-                .frame(width: 44, height: 44)
+                .frame(width: PsycheControlHeight.standard, height: PsycheControlHeight.standard)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
@@ -661,7 +649,7 @@ struct UnifiedModelPicker: View {
                     config.onAddMulti?(selectedEntryIds)
                     dismiss()
                 }
-                .font(.body.weight(.semibold))
+                .font(PsycheTypography.titleMedium)
                 .disabled(selectedEntryIds.isEmpty)
             }
         } else if let clear = config.onClear {
@@ -880,7 +868,7 @@ struct UnifiedModelPicker: View {
                         VStack(alignment: .leading, spacing: PsycheSpacing.xs) {
                             entryRowSubtitle(entry, traits: traits)
                             if !badges.isEmpty || disabled {
-                                HStack(spacing: 4) {
+                                HStack(spacing: PsycheSpacing.xs) {
                                     entryRowTags(badges, disabled: disabled)
                                 }
                             }
@@ -939,12 +927,7 @@ struct UnifiedModelPicker: View {
             PsycheModalityCapsule(text: badge)
         }
         if disabled {
-            Text("unavailable", comment: "Modality-incompatible model tag")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(PsycheColors.statusWarningText)
-                .padding(.horizontal, PsycheSpacing.xs)
-                .padding(.vertical, 1)
-                .background(PsycheColors.statusWarningBg, in: Capsule())
+            PsycheStatusBadge(title: Text("unavailable", comment: "Modality-incompatible model tag"), tone: .warning)
         }
     }
 
@@ -953,12 +936,12 @@ struct UnifiedModelPicker: View {
     private var emptySection: some View {
         let isUnfiltered = searchText.isEmpty && capabilityFilter == .all
         return Section {
-            PsycheEmptyStateCard(
-                systemImage: isUnfiltered ? "cpu" : "magnifyingglass",
-                title: isUnfiltered ? "No models available" : "No results",
-                subtitle: isUnfiltered
+            PsycheEmptyState(
+                icon: isUnfiltered ? .cpu : .search,
+                title: Text(isUnfiltered ? "No models available" : "No results"),
+                message: Text(isUnfiltered
                     ? "Configure providers in Settings to see models here."
-                    : "Try a different search term."
+                    : "Try a different search term.")
             )
             .modelPickerNote(settings: usesSettingsChrome)
         }
@@ -1050,23 +1033,6 @@ struct UnifiedModelPicker: View {
             ids.insert(item.instance.id)
         }
         collapsedInstanceIds = ids
-    }
-}
-
-private struct ModelPickerFilterSurface: ViewModifier {
-    let settings: Bool
-    let selected: Bool
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if settings {
-            content
-                .fontWeight(selected ? .semibold : .regular)
-                .foregroundStyle(PsycheColors.textPrimary)
-                .modifier(PsycheFloatingGlassSurface(shape: Capsule()))
-        } else {
-            content.background(selected ? PsycheColors.interactivePrimaryBg : PsycheColors.bgSecondary, in: Capsule())
-        }
     }
 }
 

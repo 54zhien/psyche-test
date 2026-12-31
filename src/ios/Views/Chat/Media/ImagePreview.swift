@@ -312,7 +312,7 @@ struct ImagePreviewView: View {
                     } label: {
                         PsycheIconView(systemName: "xmark")
                             .font(.body.weight(.semibold))
-                            .foregroundStyle(ChatColors.primaryText)
+                            .foregroundStyle(PsycheColors.textPrimary)
                             .frame(width: 44, height: 44)
                             .contentShape(Circle())
                             .modifier(PsycheFloatingGlassSurface(shape: Circle()))
@@ -331,7 +331,7 @@ struct ImagePreviewView: View {
                     } label: {
                         PsycheInlineIcon(copyDone ? "checkmark" : "doc.on.doc")
                             .font(.body.weight(.semibold))
-                            .foregroundStyle(copyDone ? .green : ChatColors.primaryText)
+                            .foregroundStyle(copyDone ? PsycheColors.statusSuccessText : PsycheColors.textPrimary)
                             .frame(width: 44, height: 44)
                             .contentShape(Circle())
                             .modifier(PsycheFloatingGlassSurface(shape: Circle()))
@@ -349,16 +349,16 @@ struct ImagePreviewView: View {
                                     .offset(y: -1)
                             case .saving:
                                 ProgressView()
-                                    .tint(ChatColors.primaryText)
+                                    .tint(PsycheColors.textPrimary)
                             case .saved:
                                 PsycheIconView(systemName: "checkmark")
-                                    .foregroundStyle(.green)
+                                    .foregroundStyle(PsycheColors.statusSuccessText)
                             case .failed:
                                 PsycheIconView(systemName: "exclamationmark.triangle")
                             }
                         }
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(ChatColors.primaryText)
+                        .foregroundStyle(PsycheColors.textPrimary)
                         .frame(width: 44, height: 44)
                         .contentShape(Circle())
                         .modifier(PsycheFloatingGlassSurface(shape: Circle()))
@@ -373,7 +373,7 @@ struct ImagePreviewView: View {
                         }
                     } label: {
                         PsycheIconView(systemName: "printer", size: 17)
-                            .foregroundStyle(ChatColors.primaryText)
+                            .foregroundStyle(PsycheColors.textPrimary)
                             .frame(width: 44, height: 44)
                             .contentShape(Circle())
                             .modifier(PsycheFloatingGlassSurface(shape: Circle()))
@@ -389,7 +389,7 @@ struct ImagePreviewView: View {
                         PsycheIconView(systemName: "square.and.arrow.up")
                             .offset(y: -1)
                             .font(.body.weight(.semibold))
-                            .foregroundStyle(ChatColors.primaryText)
+                            .foregroundStyle(PsycheColors.textPrimary)
                             .frame(width: 44, height: 44)
                             .contentShape(Circle())
                             .modifier(PsycheFloatingGlassSurface(shape: Circle()))

@@ -16,18 +16,19 @@ struct MCPJSONImportSheet: View {
         NavigationStack {
             List {
                 Section {
-                    TextEditor(text: $text)
-                        .font(PsycheTypography.code)
-                        .foregroundStyle(PsycheColors.textPrimary)
-                        .scrollContentBackground(.hidden)
-                        .background(PsycheSettingsPalette.recess, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .frame(minHeight: 220)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .onChange(of: text) { _ in
-                            parsed = []
-                            errorMessage = nil
-                        }
+                    PsycheCard(surface: .inset, padding: PsycheSpacing.xs, spacing: 0) {
+                        TextEditor(text: $text)
+                            .font(PsycheTypography.code)
+                            .foregroundStyle(PsycheColors.textPrimary)
+                            .scrollContentBackground(.hidden)
+                            .frame(minHeight: 220)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .onChange(of: text) { _ in
+                                parsed = []
+                                errorMessage = nil
+                            }
+                    }
                         .psycheSettingsFlatRow()
                 } header: {
                     Text(AppLocalized("Paste MCP JSON"))
@@ -37,9 +38,8 @@ struct MCPJSONImportSheet: View {
 
                 if let errorMessage {
                     Section {
-                        Text(errorMessage)
-                            .foregroundStyle(PsycheColors.statusErrorText)
-                            .settingsSectionFooter()
+                        PsycheNotice(title: Text(errorMessage), tone: .error)
+                            .psycheSettingsFlatRow()
                     }
                     .listSectionSeparator(.hidden)
                 }
@@ -60,10 +60,7 @@ struct MCPJSONImportSheet: View {
                                     .font(PsycheTypography.bodyLarge)
                                     .foregroundStyle(PsycheColors.textPrimary)
                                 Spacer()
-                                PsycheStatusPill(
-                                    localized: server.isSTDIO ? "STDIO" : "HTTP",
-                                    tone: .neutral
-                                )
+                                PsycheStatusBadge(title: Text(verbatim: server.isSTDIO ? "STDIO" : "HTTP"))
                             }
                             .psycheSettingsFlatRow()
                         }

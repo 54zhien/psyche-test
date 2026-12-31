@@ -5,7 +5,8 @@ enum PsycheMotion {
     static let layout = Animation.spring(response: 0.25, dampingFraction: 1.0)
     static let quick = Animation.spring(response: 0.15, dampingFraction: 0.85, blendDuration: 0.25)
 
-    static let pressedOpacity: Double = 0.60
+    static let pressedScale: CGFloat = 0.97
+    static let pressedOpacity: Double = 0.84
     static let disabledOpacity: Double = 0.55
     static let longPressDuration: Double = 0.35
     static let shimmerCycleSeconds: Double = 1.4

@@ -253,7 +253,7 @@ private struct PsycheQuestionPanel: View {
                 UserAskPendingCard(ask: ask, blockId: target.id, closePanel: close)
                     .frame(maxWidth: 500)
                     .modifier(PsycheFloatingGlassSurface(
-                        shape: RoundedRectangle(cornerRadius: 28, style: .continuous), interactive: false
+                        shape: RoundedRectangle(cornerRadius: PsycheRadius.card, style: .continuous), interactive: false
                     ))
                     .accessibilityElement(children: .contain)
                     .accessibilityAddTraits(.isModal)

@@ -5,27 +5,20 @@ struct BotProviderActions: View {
     @Binding var adding: Bool
 
     var body: some View {
-        VStack(spacing: 8) {
-            Button {
-                PsycheHaptics.play(.panel)
+        VStack(spacing: PsycheSpacing.sm) {
+            PsycheActionButton("Add AI Provider", icon: .plus, emphasis: .accent, feedback: .panel) {
                 adding = true
-            } label: {
-                PsycheLabel("Add AI Provider", icon: .plus, iconSize: 17)
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, minHeight: 46)
-                    .floatingGlassControl(in: Capsule(), style: .selected)
             }
-            .buttonStyle(.plain)
             if hasProviders {
                 NavigationLink { ProviderInstancesView() } label: {
                     Text("Model Providers")
-                        .font(.subheadline.weight(.medium))
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .font(PsycheTypography.bodyMedium.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: PsycheControlHeight.standard)
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, PsycheSpacing.sm)
     }
 }
 
@@ -59,6 +52,8 @@ struct BotModelChooser: View {
 
     var body: some View {
         PsycheSettingsScrollPage {
+            PsycheSearchField(query: $query)
+                .padding(.horizontal, PsycheMetrics.Settings.pageInset)
             PsycheSettingsSection("Select a model") {
                 let entries = matchingEntries
                 if allowDefault && query.isEmpty {
@@ -68,23 +63,23 @@ struct BotModelChooser: View {
                     let name = entry.model.displayName
                     let provider = providers.instance(for: entry.providerInstanceId)?.label ?? ""
                     if (allowDefault && query.isEmpty) || entry.id != entries.first?.id {
-                        PsycheSettingsDivider(leadingInset: 0)
+                        PsycheRule()
                     }
                     choice(entry, title: name, provider: provider)
                 }
                 if entries.isEmpty {
-                    Text(LocalizedStringKey(query.isEmpty ? "No available models" : "No matches"))
-                        .foregroundStyle(.secondary)
-                        .frame(minHeight: 52)
+                    PsycheEmptyState(
+                        icon: query.isEmpty ? .cpu : .search,
+                        title: query.isEmpty ? Text("No available models") : Text("No matches")
+                    )
                 }
             }
             BotProviderActions(hasProviders: !providers.instances.isEmpty, adding: $addingProvider)
-                .padding(.horizontal, 18)
+                .padding(.horizontal, PsycheMetrics.Settings.pageInset)
         }
         .sheet(isPresented: $addingProvider) {
             AddProviderView().psycheEditorPresentation()
         }
-        .searchable(text: $query)
         .navigationTitle("Select a model")
         .navigationBarTitleDisplayMode(.inline)
         .environment(\.psycheSettingsSectionGap, PsycheMetrics.Settings.sectionGap)
@@ -98,22 +93,22 @@ struct BotModelChooser: View {
             }
             dismiss()
         } label: {
-            HStack(spacing: 12) {
+            HStack(spacing: PsycheSpacing.md) {
                 if let entry { BotModelMark(entry: entry) }
-                else { PsycheIconView(systemName: "slider.horizontal.3", size: 20) }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: title).font(.body)
+                else { PsycheIconView(systemName: "slider.horizontal.3", size: PsycheIconMetrics.menu) }
+                VStack(alignment: .leading, spacing: PsycheSpacing.xxs) {
+                    Text(verbatim: title).font(PsycheTypography.bodyLarge)
                     if !provider.isEmpty {
-                        Text(verbatim: provider).font(.caption).foregroundStyle(.secondary)
+                        Text(verbatim: provider).font(PsycheTypography.bodySmall).foregroundStyle(PsycheColors.textSecondary)
                     }
                 }
-                Spacer(minLength: 4)
+                Spacer(minLength: PsycheSpacing.xs)
                 if entry?.id == selection {
-                    PsycheIconView(systemName: "checkmark", size: 18).foregroundStyle(.tint)
+                    PsycheIconView(systemName: "checkmark", size: PsycheIconMetrics.inline).foregroundStyle(PsycheColors.iconAccent)
                 }
             }
-            .padding(.vertical, 8)
-            .frame(minHeight: 56)
+            .padding(.vertical, PsycheSpacing.sm)
+            .frame(minHeight: PsycheControlHeight.settingsRow)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

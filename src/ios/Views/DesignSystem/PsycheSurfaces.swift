@@ -105,8 +105,9 @@ private struct PsychePressFeedback: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .scaleEffect(isEnabled && isPressed && !reduceMotion ? PsycheMotion.pressedScale : 1)
             .opacity(opacity)
-            .animation(PsycheMotion.resolved(.easeOut(duration: 0.12), reduceMotion: reduceMotion), value: isPressed)
+            .animation(PsycheMotion.resolved(PsycheMotion.quick, reduceMotion: reduceMotion), value: isPressed)
     }
 }
 

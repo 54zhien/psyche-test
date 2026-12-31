@@ -272,7 +272,7 @@ struct PhotoLibraryReviewView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         LibraryNotice(message: AppLocalized("Only photos you shared with Psyche can be scanned."))
                         Button(AppLocalized("Change selected photos")) { showLimitedPicker = true }
-                            .font(.subheadline.weight(.semibold))
+                            .font(PsycheTypography.labelLarge)
                     }.libraryCard()
                 }
                 VStack(alignment: .leading, spacing: 8) {
@@ -326,7 +326,7 @@ struct PhotoLibraryReviewView: View {
                 Text(String(format: AppLocalized("%ld compared · %ld groups"), result.inspected - result.skipped, model.groups.count))
                     .font(.headline).monospacedDigit()
                 Spacer()
-                Button(AppLocalized("Scan again")) { filter = .all; model.reset() }.font(.subheadline.weight(.semibold))
+                Button(AppLocalized("Scan again")) { filter = .all; model.reset() }.font(PsycheTypography.labelLarge)
             }
             if result.skipped > 0 {
                 LibraryNotice(message: String(format: AppLocalized("%ld could not be read. Check access or include iCloud downloads."), result.skipped))
@@ -341,7 +341,7 @@ struct PhotoLibraryReviewView: View {
             if model.canSaveKeepers {
                 Button { makingAlbum = true } label: {
                     Label(AppLocalized("Save keepers to a new album"), systemImage: "rectangle.stack.badge.plus")
-                        .font(.subheadline.weight(.semibold))
+                        .font(PsycheTypography.labelLarge)
                 }
             }
         }.libraryCard()
@@ -416,7 +416,7 @@ private struct LibraryPhotoGroupView: View {
                 Spacer()
                 if !group.selected.isEmpty {
                     Text(String(format: AppLocalized("%ld selected"), group.selected.count))
-                        .font(.footnote.weight(.medium)).foregroundStyle(.red)
+                        .font(PsycheTypography.sectionHeader.weight(.medium)).foregroundStyle(PsycheColors.destructiveLabel)
                 }
             }
             ScrollView(.horizontal, showsIndicators: false) {
@@ -426,7 +426,7 @@ private struct LibraryPhotoGroupView: View {
                             Button { preview(photo) } label: {
                                 LibraryPhotoImage(photo: photo, network: network, pixels: 480)
                                     .frame(width: 144, height: 144)
-                                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .clipShape(RoundedRectangle(cornerRadius: PsycheRadius.surface, style: .continuous))
                                     .overlay(alignment: .topLeading) {
                                         if photo.id == group.keeperID {
                                             Text(AppLocalized("Keeper")).font(.caption.weight(.semibold))
@@ -437,8 +437,8 @@ private struct LibraryPhotoGroupView: View {
                                     }
                                     .overlay {
                                         if group.selected.contains(photo.id) {
-                                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                                .strokeBorder(Color.red, lineWidth: 2.5)
+                                            RoundedRectangle(cornerRadius: PsycheRadius.surface, style: .continuous)
+                                                .strokeBorder(PsycheColors.statusErrorText, lineWidth: 2.5)
                                         }
                                     }
                             }
@@ -466,7 +466,7 @@ private struct LibraryPhotoGroupView: View {
                                         Button { group.toggle(photo) } label: {
                                             Image(systemName: selected ? "checkmark.circle.fill" : "trash")
                                                 .font(.body.weight(.semibold))
-                                                .foregroundStyle(selected ? Color.red : Color.primary)
+                                                .foregroundStyle(selected ? PsycheColors.destructiveLabel : PsycheColors.textPrimary)
                                                 .frame(width: 42, height: 42)
                                                 .floatingGlassControl(in: Circle())
                                         }

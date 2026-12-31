@@ -1,10 +1,10 @@
 # Psyche UI 设计与组件手册
 
-**iOS · SwiftUI · 1.0**
+**iOS · SwiftUI · 2.0**
 
 打开 Psyche，用户应该能一眼看出谁在等自己、哪件事还在进行、下一步可以做什么。读消息时，让文字和角色占据注意力。只有当操作需要被发现或确认时，才让控件浮到内容上方。
 
-本手册与「Psyche UI」原生展示中心一起使用。设计师从场景看取舍，开发者在组件页搜索类型名，评审时用准则页切换外观、字号和辅助显示。规范覆盖新增和重做的界面。迁移已有页面时保留原来的导航、手势、数据来源和权限边界。
+离线手册提供可搜索的 SwiftUI 组件用法与明暗色板。规范覆盖新增和重做的界面。迁移已有页面时保留原来的导航、手势、数据来源和权限边界。
 
 ## 01　如何做设计决定
 
@@ -33,9 +33,7 @@
 | --- | --- | --- |
 | 基础变量 | `src/ios/Views/DesignSystem/Psyche*.swift` | 颜色、字体、尺寸、动效、触感、图标和原有表面 |
 | 复用组件 | `src/ios/Views/DesignSystem/Components/` | 接收显示值、绑定和回调，负责布局、触控和可访问性 |
-| 展示中心 | `PsycheDesignGallery.swift` 和同目录下的 `Catalog/` | 独立示例、场景联动、使用说明和预览选项 |
 | 业务页面 | `ContentView`、`Chat`、`Settings`、`Agent` | 真实数据、权限、导航、持久化、任务提交与取消 |
-| 独立宿主 | `design/PsycheCatalog/` | 编译目标、示例资源、中文文案及少量宿主适配 |
 
 同一个语义优先读 Swift 定义。`tokens.json` 中 `native` 是生成时的快照，`proposal` 记录早期设计提案。演示数据和网页近似效果都不作为正式业务状态来源。
 
@@ -66,19 +64,21 @@
 - 小号正文和操作文字按至少 4.5∶1 的设计目标检查。对大号或加粗文字、关键图形和边界，目标至少 3∶1。透明材质按合成后的实际背景复核。
 - 深字与金色填充的静态颜色对比约 11.68∶1，浅色画布上的深金文字约 5.90∶1。浅色 `textTertiary` 对白底约 3.23∶1，不能承担必要的说明、错误原因或操作。
 - 浅色 `statusErrorText` 适合小图标与轮廓。浅红底上的危险操作文字改用 `destructiveLabel`，静态对比约 6.08∶1。成功、警告和错误提示同时保留图形、标题和具体原因。
-- 发送气泡沿用 `UserBubbleSurface` 的黑色或深灰底及白字。`bgUserBubble` 是半透明辅助底，用途不同。高亮不改变引用、代码或文件内容的可读性。
-- 在「准则 → 色彩与对比」点色板可复制当前外观的十六进制值。半透明色显示为 `#RRGGBBAA`。
+- 发送气泡使用 `bgUserBubble` 的黑色或深灰底及白字。嵌入式控件和附件底色使用 `bgRecess`。高亮不改变引用、代码或文件内容的可读性。
+- 在「色板」点色值可复制当前外观的十六进制值。半透明色显示为 `#RRGGBBAA`。
 
 ## 03　字体、数字与长内容
 
 | 层级 | 语义样式 | 建议用法 |
 | --- | --- | --- |
+| 大标题 | `display` | largeTitle 粗体 |
 | 页面重点 | `headlineSmall` | title2 粗体，用于重要标题或当前模型 |
 | 分组标题 | `titleLarge` | title3 半粗，用于独立章节 |
 | 标题与动作 | `titleMedium`、`titleSmall` | 会话名、按钮、选择标题与较紧凑的行标题 |
 | 文字内容 | `bodyLarge`、`bodyMedium`、`bodySmall` | 正文、摘要、脚注，分别对应 body、subheadline、caption |
 | 标签 | `labelLarge`、`labelMedium`、`labelSmall` | 表单标签、状态与低优先级元信息 |
-| 特殊文本 | `sectionHeader`、`code` | footnote 与等宽 footnote |
+| 小字 | `micro`、`captionBold` | 次要标注和状态徽标 |
+| 特殊文本 | `sectionHeader`、`monoCode`、`monoMeta` | 分组标题、代码正文、等宽元信息。自定基准字号使用 `scaledMono(_:)` |
 
 同一页先安排标题、正文、辅助信息三个层次。数量、时间、进度用等宽数字，减少更新时的横向跳动。文件名在紧凑行中间截断，保留扩展名，在详情里给出完整名称。授权对象、删除范围和错误原因需要完整显示。
 
@@ -103,7 +103,6 @@
 | 对话 | 消息行侧边 16，Bot 头像 42、预留列 50，末端留白 24，气泡水平内边距 14、垂直 9，连续消息间距 2 pt |
 | 输入栏 | 静止高 48，圆角 24，发送视觉面 46 × 36，垂直触控至少 44 pt。多行向上增长，键盘只补偿一次 |
 | 设置 | 页面侧边 22，分组间距 28，图标列 26、文字间隙 14，带图标的分隔线从 40 pt 处开始 |
-| 展示中心 | 阅读区最宽 680 pt。宽屏居中，窄屏先让文本换行，再把同行操作改为上下排 |
 
 ## 05　材质、玻璃和层级
 
@@ -115,7 +114,7 @@
 | 普通悬浮控件 | `.glass`，中性图标，系统光照 | 给所有工具统一染金 |
 | 已约定的强调控件 | `.accent`，内缩 3 pt 的不透明金色前景，保留清透边缘 | 给整块玻璃上色、再套白色描边 |
 | 系统半屏面板 | 保留系统材质和全屏过渡 | 额外叠一张圆角白底或强制透明 |
-| 页内浮层 | `psycheFloatingPanel` 管理遮罩、把手、背景交互与关闭 | 整块内容抢占下拉手势 |
+| 页内浮层 | `psycheFloatingGlassSheet` 管理遮罩、把手、背景交互与关闭 | 整块内容抢占下拉手势 |
 
 `PsycheFloatingGlassSurface` 在支持且适用的 iOS 26 及以上环境使用系统 Liquid Glass。较早系统使用 `regularMaterial`。用户降低透明度或触发现有平台兼容分支时使用不透明浮层色。减少动态效果时保留选择标记，不依赖动画传达结果。宿主预览只可要求更多保护，不能关闭用户已开启的系统辅助设置。
 
@@ -124,60 +123,23 @@
 对已有语义优先使用 `PsycheIconView`。需要处理持久化的系统符号名时从 `PsycheGlyphCatalog` 映射。找不到资源时显示稳定的问号占位并检查映射，避免一组图标里出现两种线条风格。
 
 - 常见图标按 14、16、18、20、22、24 pt 递进，分别用于徽标、紧凑箭头、行内、菜单、操作和突出显示。空状态 32 pt，结果标记 44 pt。外围尺寸和内部的视觉补偿分开。
-- 单色图标跟随内容色。14 种彩色文件图标保留原色并按文件名或目录状态映射。展示中心可按中文用途、资源名、系统别名搜索 250 枚单色图标。
+- 单色图标跟随内容色。14 种彩色文件图标保留原色并按文件名或目录状态映射。
 - 20 个 Olympus 角色共用正式动作数据，每个角色 15 种任务姿态。保留角色身份、默认颜色、可见轮廓和原来的眼睛变化。旧形状沿用 `olympusShape` 映射。
 - 首页群头像使用透明轮廓挖空。分隔宽度为 `max(2, min(4, size × 0.09))`，露出真实背景。聊天标题的单头像不加首页的分隔环。深色下保留角色本来的对比修正。
-- 新页面可用 `PsychePortrait` 接收已经解析的角色与动作。已有订阅和复用机制的会话继续使用 `BloubAvatar`。批量缩略图使用静态帧，前台当前角色才按需播放，减少动态效果时停止。
+- 角色头像使用 `BloubAvatar`。批量缩略图使用静态帧，前台当前角色才按需播放，减少动态效果时停止。
 
 ## 07　组件选用索引
 
-在展示中心的「组件」页输入中文名称或 Swift 类型名。点星标可在本次会话内收藏，展开「SwiftUI 用法」可复制片段。下表的 26 组按照使用场合组织，同一组可以包含多个类型。
+在「组件用法」中按类型名检索实现位置和可复制的 SwiftUI 片段。数据和动作由业务页面提供。
 
 | 场合 | 复用入口 | 使用边界 |
 | --- | --- | --- |
-| 按钮与操作组 | `PsycheActionButton`、`PsycheActionPair` | 默认主操作是中性实心。忙碌时保留标题、阻止重复点按。双按钮放不下时纵排 |
-| 图标按钮与菜单 | `PsycheIconButton`、`PsycheToolMenu` | 只有图标也要有可朗读的动作名。次要操作收进菜单 |
-| 筛选标签 | `PsycheFilterChip` | 数量来自过滤后的真实数据。明确是互斥、多选还是重置 |
-| 选择行与菜单 | `PsycheOption`、`PsycheChoiceList`、`PsycheChoiceRow`、`PsycheChoiceMenu` | 用稳定 ID 持有选择，选项刷新后校正失效值 |
-| 分段选择 | `PsycheSegments` | 最多四个短选项。超长、过多或辅助字号改用菜单 |
-| 文本输入 | `PsycheField`、`PsycheFieldFeedback` | 支持标题、提示、普通、地址、密钥、多行和校验结果 |
-| 搜索框 | `PsycheSearchField` | 同一输入框跨越空、输入和结果状态。清除只改变查询 |
-| 开关与强度 | `PsycheControlRow`、`PsycheEffortPicker` | 有多档思考强度时沿用对话中的石纹滑块与金色粒子。只有开关能力时显示开关 |
-| 设置分组 | `PsycheSettingsSection`、`PsycheSettingsNavRow`、`PsycheSettingsToggleRow`、`PsycheSettingsActionRow` | 保持设置页范围、图标列和分隔线一致 |
-| 卡片与分组 | `PsycheSection`、`PsycheCard`、`PsycheRule` | 标题和内容可以独立存在，有明确边界时才用卡片 |
-| 标题栏与列表 | `PsycheBar`、`PsycheListRow` | 行本身提供标签，交互交给外层 Button 或 NavigationLink |
-| 文件与附件 | `PsycheFileRow`、`PsycheFileTypeIconView` | 打开和移除使用独立热区。区分从草稿移除与永久删除 |
-| 媒体与查看器 | `PsycheMediaTile`、`PsycheMediaViewer` | 缩略图由宿主下采样，全屏查看本地静态图，支持缩放和关闭 |
-| 状态与未读 | `PsycheStatusBadge`、`PsycheUnreadCount`、`PsycheConversationStatus` | 未读零隐藏，超过 99 显示 99+，读屏保留完整值 |
-| 加载与恢复 | `PsycheLoadable`、`PsycheEmptyState`、`PsycheSkeletonView`、`PsycheProgressBar` | 首次加载、空、失败和内容分开，刷新保留已有结果 |
-| 提示与回执 | `PsycheNotice`、`PsycheTransientNotice` | 需要用户操作的提示留在原处。已经确认的轻量反馈可以短暂出现 |
-| 系统面板 | `PsycheFittedSheet`、`PsycheChoiceSheet`、`PsycheEditorSheet` | 区分内容自适应、即时选择与提交草稿 |
-| 悬浮面板 | `psycheFloatingPanel`、`psycheFloatingGlassSheet` | 适合就地调节。前者处理交互，后者只提供表面 |
-| 确认与撤销 | `confirmationDialog`、`alert`、`PsycheNotice` | 复用系统确认语义，说明影响范围，为可恢复操作保留撤销 |
-| 会话与置顶 | `PsycheConversationRow`、`PsychePinnedConversation` | 调用方持有排序、预览偏好、未读和跳转 |
-| 消息气泡 | `PsycheMessageBubble`、`BubbleGroups`、`ChatBubbleShape` | 用真实 ID、时间和发送者计算分组。复杂消息继续走正式渲染器 |
-| 消息输入栏 | `PsycheComposer`、`ComposerInputRowLayout`、`ComposerSurface` | 简洁文本输入与附件入口，发送、停止和清草稿由页面决定 |
-| 工具与代码 | `PsycheToolCard`、`PsycheCodeBlock` | 摘要先显示，过程可展开。提供给组件的内容必须已经可展示、可选择 |
-| 工具授权 | `PsycheApprovalCard`、`PsycheApprovalState` | 组件只发出请求 ID 和决定。正式回执与工具运行结果分别展示 |
-| 图标浏览器 | `PsycheIconView`、`PsycheGlyphView`、`PsycheGlyphCatalog` | 优先按语义引用，查看资源名、别名、尺寸与原色表现 |
-| Olympus 角色 | `PsychePortrait`、`PsychePortraitGroup` | 显示已解析的形状，支持独立动作、静态帧和真实透明轮廓 |
-
-### 组合一个带校验的编辑入口
-
-`PsycheEditorSheet` 适用于值类型草稿和同步保存。把它放到 `.sheet` 的内容中。下面的 `name` 由父视图持有。保存是异步操作时，使用宿主自己的编辑器和 `psycheEditorPresentation()`，等待真实成功回执后再关闭。
-
-```swift
-.sheet(isPresented: $editing) {
-    PsycheEditorSheet(
-        title: Text("Rename"),
-        value: name,
-        validate: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty },
-        save: { name = $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-    ) { draft in
-        PsycheField(label: Text("Name"), text: draft)
-    }
-}
-```
+| 操作 | `PsycheActionButton`、`PsycheIconButton`、`PsycheActionSurface`、`PsycheActionEmphasis` | 忙碌时保留标题并阻止重复点按。图标按钮提供朗读名称 |
+| 搜索 | `PsycheSearchField` | 嵌入式搜索使用微凹底色，浮动搜索使用玻璃表面 |
+| 筛选与分段 | `PsycheFilterChip`、`PsycheSegments` | 选择绑定到稳定 ID。长标签、过多选项或辅助字号改用菜单 |
+| 状态与反馈 | `PsycheTone`、`PsycheStatusBadge`、`PsycheNotice`、`PsycheEmptyState` | 同时提供图形和文字。保留重试、关闭和恢复入口 |
+| 卡片与分隔 | `PsycheCard`、`PsycheRule` | 内容按需分组，分隔线按屏幕比例绘制一个像素 |
+| 设置分组 | `PsycheSettingsSection`、`PsycheSettingsNavRow`、`PsycheSettingsToggleRow`、`PsycheSettingsActionRow` | 统一使用平铺行，分隔线与正文对齐，输入框使用微凹底色 |
 
 ## 08　输入、选择与面板
 
@@ -194,23 +156,23 @@
 | --- | --- | --- |
 | 0 或 1 | 隐藏调节 | 固定行为如需说明，写在模型描述中 |
 | 仅开关 | 原生 Toggle | 仅用于模型明确提供的启用与关闭。关闭不算强度档位 |
-| 至少两个有效思考档位 | `PsycheEffortPicker` | 复用 `BotThinkingControl`。所有可用档位都能点按，支持拖动吸附、分档触感与读屏调节 |
+| 至少两个有效思考档位 | `BotThinkingControl` | 所有可用档位都能点按，支持拖动吸附、分档触感与读屏调节 |
 | 无顺序的多项 | 菜单或可搜索选择页 | 保留稳定 ID、当前勾选与禁用原因，长列表独立滚动 |
 
-切换模型时按各自支持的选项找回最近有效值。切换到无独立参数的模型后不要提交旧档位。列表搜索只过滤可见内容，不清除已有选择。展示中心的四个模型只用于比较能力组合。
+切换模型时按各自支持的选项找回最近有效值。切换到无独立参数的模型后不要提交旧档位。列表搜索只过滤可见内容，不清除已有选择。
 
 **思考强度条。** 对话里的 `BotThinkingControl` 是这一交互的原始实现。保留 32 pt 大理石滑块、44 pt 轨道和下方 34 pt 档位区。按当前模型可选档位的相对位置着色。希腊字母靠近石块时化成金色粒子，流入逐渐展开的金色裂纹，降档时粒子向回散开。低档缓慢呼吸，最高档保持常亮。勿用系统滑杆、实心进度条或金色圆点替换。系统开启减弱动态效果时保留静态纹理和选中位置。
 
-正式对话由输入栏负责返回和写回。Bot 编辑页保留默认值菜单。展示中心独立保存样例选择，左上角返回只收起强度条。各入口沿用原有作用范围。
+正式对话由输入栏负责返回和写回。Bot 编辑页保留默认值菜单。各入口沿用原有作用范围。
 
 ### 面板选择
 
 | 用户意图 | 宿主 | 完成和取消 |
 | --- | --- | --- |
 | 看简短说明或调整单个开关 | `PsycheFittedSheet` | 由实测内容和标题决定高度。即时开关可直接关闭 |
-| 从一组值中挑选 | `PsycheChoiceSheet` 或 `psychePanelPresentation` | 中等和大高度。选择提交后关闭，取消不改值 |
-| 长表单及二级设置 | `PsycheEditorSheet` 或 `psycheEditorPresentation` | 初始高度约 76%，可以展开。草稿有修改时防止误下拉并提供放弃确认 |
-| 边看对话边调整模型 | `psycheFloatingPanel` | 原页背景停止交互。把手下拉、点外部、关闭键、读屏退出都能收起 |
+| 从一组值中挑选 | `psychePanelPresentation` | 中等和大高度。选择提交后关闭，取消不改值 |
+| 长表单及二级设置 | `psycheEditorPresentation` | 初始高度约 76%，可以展开。草稿有修改时防止误下拉并提供放弃确认 |
+| 边看对话边调整模型 | `psycheFloatingGlassSheet` | 原页背景停止交互。把手下拉、点外部、关闭键、读屏退出都能收起 |
 | 长期浏览或继续向下导航 | `NavigationStack` | 保留标准返回、滚动位置和系统返回手势 |
 | 放大查看静态图片 | `fullScreenCover` | 保留明显的关闭与适应屏幕操作，切换尺寸时重新适配 |
 
@@ -231,7 +193,7 @@
 | 定时任务 | 已安排未来执行 | 计划与最近一次结果 |
 | 空闲 | 没有需要说明的活动 | 只保留消息摘要和时间 |
 
-展示中心优先保留需要人工处理的状态。待处理数按请求去重，未读数按消息计算。进入会话可以清除未读，不能替用户作出授权。正式首页的聚合和排序仍由 `HomeStatusResolver.swift` 等现有代码负责，接入时保留原有状态来源。
+优先保留需要人工处理的状态。待处理数按请求去重，未读数按消息计算。进入会话可以清除未读，不能替用户作出授权。正式首页的聚合和排序仍由 `HomeStatusResolver.swift` 等现有代码负责，接入时保留原有状态来源。
 
 ### 会话连续性
 
@@ -244,7 +206,7 @@
 
 ### 一次性授权
 
-`PsycheApprovalCard` 接收已经允许展示的标题、摘要、请求 ID、状态和回调。用户决定只可能是 `allowOnce` 或 `deny`。请求的真实生命周期由协调器持有。
+授权视图接收已经允许展示的标题、摘要、请求 ID、状态和回调。用户决定只可能是 `allowOnce` 或 `deny`。请求的真实生命周期由协调器持有。
 
 | 展示状态 | 页面动作 | 何时离开 |
 | --- | --- | --- |
@@ -260,7 +222,6 @@
 - **对话** 可以在已有权限范围内展示完整的安全参数预览。代码块即使没有复制按钮也允许选中文字，必须在传入之前脱敏。
 - **收件箱和 Bot 设置** 只接收长度受限的摘要。避免将完整命令藏在折叠区、无障碍标签、剪贴板或日志里。
 - **并发更新** 先核对请求 ID 和待决状态，再提交一次。同一请求的其他入口立即切换到等待回执。迟到的旧响应不能覆盖新请求。
-- **独立展示** 「组件 → 工具授权」提供状态切换器，「场景」中的对话、设置、收件箱共用另一份决定，两者互不影响。
 
 ### 工具与文件
 
@@ -288,7 +249,7 @@
 | 点按与短状态变化 | `PsycheMotion.quick` | 响应 0.15 秒，阻尼 0.85，混合 0.25 秒 |
 | 尺寸或位置变化 | `PsycheMotion.layout` | 响应 0.25 秒，阻尼 1.0，适合展开和吸附 |
 | 有层次的页面过渡 | `PsycheMotion.house` | 响应 0.30 秒，阻尼 0.825 |
-| 按下与不可用 | `PsychePressableButtonStyle` | 按下不透明度 0.60，禁用 0.55。不要再从外层重复淡化 |
+| 按下与不可用 | `PsychePressableButtonStyle` | 按下缩放至 0.97，不透明度 0.84。减少动态效果时只改变不透明度。禁用时不透明度 0.55 |
 | 骨架高光 | `PsycheSkeletonView` | 周期 1.4 秒，起始和休息各 0.304 秒。非前台或减少动态效果时回落到静态表面 |
 
 弹簧响应值和完成所需的总时间有区别。动画应能被新输入中断，尤其是输入栏多行展开、键盘和交互式返回。消息流式显示沿用 `PsycheMotion.StreamingPreset`，不要在每个字上再叠一段入场动画。
@@ -333,9 +294,9 @@
 
 1. 从最接近的场景开始，确认目标状态、下一步操作和关闭行为。记录需要保留的现有手势、导航和数据归属。
 2. 在组件页按中文用途或类型名搜索，优先组合已有组件。给组件传入最少的展示数据和回调，不传整个业务模型。
-3. 新控件写在 `DesignSystem/Components`。基础色、排版、尺寸、触感仍在原有 Swift 文件维护。把示例登记到 `Catalog/PsycheCatalogIndex.swift`，在 `PsycheCatalogDestination.swift` 连接可操作状态和使用片段。
-4. 重新生成独立工程与文档。组件目录和展示中心由同一份源文件编译。库按 App 内部类型共享，单独拷贝 `Components` 目录会缺少基础变量、绘制资源和少量宿主声明。
-5. 按页面逐个接入。展示中心不创建正式路由，不修改账号、模型服务、数据库、日历或文件权限。正式业务是否已接入以调用方和真机结果为准。
+3. 在 `DesignSystem/Components` 维护复用控件。颜色、排版、尺寸和触感沿用各自的 Swift 定义。
+4. 运行 `node design/PsycheUI/build.cjs` 更新网页和变量快照，再运行 `python3 design/PsycheUI/handbook.py` 更新手册。
+5. 检查调用页面的真实数据、交互、辅助功能和明暗外观。
 
 ### 真机验收清单
 
@@ -351,4 +312,4 @@
 | 恢复与隐私 | 触发错误、重试、撤销、切后台并返回 | 有明确恢复入口，密钥重新遮盖，临时提示不会吞掉错误 |
 | 读屏与触感 | 打开 VoiceOver，完成一次编辑和一次拒绝 | 焦点可进可退，操作有标签，结果不依赖颜色或震动 |
 
-这张表供人工核对。编译、安装包完整性和设备体验分开记录。展示中心可以验证组件组合，真实模型回复、授权执行和持久化仍需在已接入的正式功能中确认。
+这张表供人工核对。编译、安装包完整性和设备体验分开记录。真实模型回复、授权执行和持久化仍需在已接入的正式功能中确认。

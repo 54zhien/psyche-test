@@ -118,21 +118,19 @@ struct CloudSyncSettingsV2View: View {
             footer: "Other items continue syncing. Retrying uses the latest local changes.") {
             ForEach(issues.prefix(issueLimit)) { issue in
                 if issue.id != issues.first?.id { PsycheSettingsDivider() }
-                HStack(spacing: PsycheSpacing.sm) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        let kind = issue.direction == "download" ? AppLocalized("Download") : (issue.operation == "delete" ? AppLocalized("Delete") : AppLocalized("Upload"))
-                        let name = issue.record.type == "MessageV2" ? AppLocalized("Message") : issue.record.type
-                        Text(verbatim: "\(kind) · \(name) · \(issue.record.id.prefix(8))")
-                            .font(PsycheTypography.bodySmall).lineLimit(2)
-                        let downloadError = issue.reason == "deferred"
-                            ? AppLocalized("Wait for the chat to sync and finish running, then retry.")
-                            : AppLocalized("A cloud message could not be decoded.")
-                        Text(verbatim: issue.direction == "download" ? downloadError : issue.reason)
-                            .font(.caption).foregroundStyle(PsycheColors.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 4)
-                    Button {
+                VStack(alignment: .leading, spacing: PsycheSpacing.xs) {
+                    let kind = issue.direction == "download" ? AppLocalized("Download") : (issue.operation == "delete" ? AppLocalized("Delete") : AppLocalized("Upload"))
+                    let name = issue.record.type == "MessageV2" ? AppLocalized("Message") : issue.record.type
+                    let downloadError = issue.reason == "deferred"
+                        ? AppLocalized("Wait for the chat to sync and finish running, then retry.")
+                        : AppLocalized("A cloud message could not be decoded.")
+                    PsycheNotice(
+                        title: Text(verbatim: "\(kind) · \(name) · \(issue.record.id.prefix(8))"),
+                        message: Text(verbatim: issue.direction == "download" ? downloadError : issue.reason),
+                        tone: .warning
+                    )
+                    PsycheActionButton(Text("Retry"), emphasis: .secondary,
+                                       fillsWidth: false, busy: retrying.contains(issue.id)) {
                         guard retrying.insert(issue.id).inserted else { return }
                         Task { @MainActor in
                             defer { retrying.remove(issue.id) }
@@ -140,14 +138,10 @@ struct CloudSyncSettingsV2View: View {
                             catch { retryError = error.localizedDescription }
                             issues = await ChatStore.shared.transferIssues()
                         }
-                    } label: {
-                        if retrying.contains(issue.id) { ProgressView() }
-                        else { Text("Retry") }
                     }
-                    .disabled(retrying.contains(issue.id))
-                    .buttonStyle(PsycheSecondaryActionStyle())
                 }
-                .padding(.horizontal, 16).padding(.vertical, 12)
+                .padding(.horizontal, PsycheSpacing.lg)
+                .padding(.vertical, PsycheSpacing.md)
             }
             if issues.count > issueLimit {
                 Button("Show more") { issueLimit += 10 }.padding(.vertical, 12)
@@ -161,11 +155,11 @@ struct CloudSyncSettingsV2View: View {
             cancel: { showDeviceNameEditor = false }, confirm: saveDeviceName, spacing: 10
         ) {
             TextField("Device name", text: $deviceNameDraft)
-                .font(.body)
+                .font(PsycheTypography.bodyLarge)
                 .textInputAutocapitalization(.words)
                 .submitLabel(.done)
                 .onSubmit(saveDeviceName)
-                .frame(minHeight: 44)
+                .frame(minHeight: PsycheControlHeight.standard)
             PsycheSettingsDivider(leadingInset: 0)
             Text("Friendly name shown to your other Psyche devices.")
                 .settingsFooter()
@@ -287,8 +281,11 @@ struct CloudSyncSettingsV2View: View {
     @ViewBuilder
     private var remoteDevicesSection: some View {
         if remoteDevices.isEmpty {
-            Text("No other devices found yet. Devices appear here once they enable iCloud Sync.")
-                .settingsFooter()
+            PsycheEmptyState(
+                icon: .cloudSync,
+                title: Text("Other Devices"),
+                message: Text("No other devices found yet. Devices appear here once they enable iCloud Sync.")
+            )
         } else {
             PsycheSettingsSection("Other Devices") {
                 ForEach(remoteDevices, id: \.id) { device in

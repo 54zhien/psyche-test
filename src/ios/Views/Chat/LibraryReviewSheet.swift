@@ -69,8 +69,8 @@ struct LibraryReviewSheet: View {
                             subtitle: AppLocalized("Find duplicates and similar photos on this device."))
             }
             .libraryCard(padding: 0)
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
+            .padding(.horizontal, PsycheSpacing.lg)
+            .padding(.top, PsycheSpacing.md)
         }
         .navigationTitle(AppLocalized("Library tools"))
         .navigationBarTitleDisplayMode(.inline)
@@ -78,20 +78,20 @@ struct LibraryReviewSheet: View {
 
     private func destination(_ page: Page, icon: String, title: String, subtitle: String) -> some View {
         NavigationLink(value: page) {
-            HStack(spacing: 12) {
+            HStack(spacing: PsycheSpacing.md) {
                 Image(systemName: icon)
-                    .font(.system(size: 19, weight: .medium))
+                    .font(PsycheTypography.titleLarge.weight(.medium))
                     .frame(width: 42, height: 42)
                     .floatingGlassControl(in: Circle(), interactive: false)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(.body.weight(.semibold))
-                    Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: PsycheSpacing.xs) {
+                    Text(title).font(PsycheTypography.titleMedium)
+                    Text(subtitle).font(PsycheTypography.bodyMedium).foregroundStyle(PsycheColors.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.secondary)
+                Image(systemName: "chevron.right").font(PsycheTypography.sectionHeader.bold()).foregroundStyle(PsycheColors.textSecondary)
             }
-            .padding(16)
+            .padding(PsycheSpacing.lg)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -99,10 +99,10 @@ struct LibraryReviewSheet: View {
 }
 
 extension View {
-    func libraryCard(padding: CGFloat = 15) -> some View {
+    func libraryCard(padding: CGFloat = PsycheSpacing.lg) -> some View {
         self.padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(PsycheSettingsPalette.recess, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .background(PsycheColors.bgRecess, in: RoundedRectangle(cornerRadius: PsycheRadius.card, style: .continuous))
     }
 }
 
@@ -115,20 +115,20 @@ struct LibraryAction: View {
 
     var body: some View {
         Button(role: destructive ? .destructive : nil, action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: PsycheSpacing.sm) {
                 if let symbol { Image(systemName: symbol) }
                 Text(title).multilineTextAlignment(.center)
             }
-            .font(.body.weight(.semibold))
-            .foregroundStyle(destructive && enabled ? Color.red : enabled ? PsycheColors.glassButtonLabel : Color.secondary)
+            .font(PsycheTypography.titleMedium)
+            .foregroundStyle(destructive && enabled ? PsycheColors.destructiveLabel : enabled ? PsycheColors.glassButtonLabel : PsycheColors.textSecondary)
             .padding(.horizontal, 18)
             .frame(maxWidth: .infinity, minHeight: 50)
             .floatingGlassControl(in: Capsule(), style: enabled && !destructive ? .selected : .standard)
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.horizontal, PsycheSpacing.lg)
+        .padding(.vertical, PsycheSpacing.smPlus)
     }
 }
 
@@ -138,14 +138,14 @@ struct LibraryNotice: View {
     var icon = "info.circle"
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: PsycheSpacing.sm) {
             Label { Text(message).fixedSize(horizontal: false, vertical: true) } icon: {
                 Image(systemName: icon)
             }
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
+            .font(PsycheTypography.bodyMedium)
+            .foregroundStyle(PsycheColors.textSecondary)
             if settings, let url = URL(string: UIApplication.openSettingsURLString) {
-                Link(AppLocalized("Open Settings"), destination: url).font(.subheadline.bold())
+                Link(AppLocalized("Open Settings"), destination: url).font(PsycheTypography.bodyMedium.bold())
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

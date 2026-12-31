@@ -304,7 +304,7 @@ struct BackupSettingsView: View {
     private var actionSection: some View {
         VStack(alignment: .leading, spacing: PsycheSpacing.sm) {
             PsycheSettingsSection {
-                backupActionRow
+                backupAction
                     .settingsControlRow()
                 transferRows
             }
@@ -570,32 +570,18 @@ struct BackupSettingsView: View {
     /// putting the device in the filename was meant to solve. Typing a name
     /// solves it without an entitlement.
     @ViewBuilder
-    private var backupActionRow: some View {
-        if runController.isRunning {
-            backupAction.buttonStyle(PsychePressableButtonStyle())
-        } else {
-            backupAction.buttonStyle(PsychePrimaryCapsuleButtonStyle())
-        }
-    }
-
     private var backupAction: some View {
-        Button(role: runController.isRunning ? .destructive : nil) {
+        PsycheActionButton(
+            Text(runController.isRunning ? "Stop Backup" : "Start Backup"),
+            icon: runController.isRunning ? .stop : .storage,
+            emphasis: runController.isRunning ? .destructive : .primary
+        ) {
             if runController.isRunning {
                 BackupRunController.shared.stop()
                 return
             }
             let t = Task { await runExport() }
             BackupRunController.shared.started(task: t)
-        } label: {
-            HStack(spacing: PsycheSpacing.sm) {
-                PsycheInlineIcon(runController.isRunning ? "stop.fill" : "externaldrive.badge.timemachine")
-                    .accessibilityHidden(true)
-                Text(runController.isRunning ? "Stop Backup" : "Start Backup")
-            }
-            .font(PsycheTypography.titleMedium)
-            .frame(maxWidth: .infinity, minHeight: PsycheControlHeight.standard - 2 * PsycheSpacing.smPlus)
-            .foregroundStyle(runController.isRunning ? PsycheColors.statusErrorText : PsycheColors.interactivePrimaryLabel)
-            .contentShape(Rectangle())
         }
         // Stop stays available even when a requirement for starting is no longer met.
         .disabled(!runController.isRunning && (selected.isEmpty || !passphraseValid || !hasDestination))

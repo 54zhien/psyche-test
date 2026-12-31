@@ -25,10 +25,7 @@ struct BotFindingsView: View {
             List {
                 if let notice {
                     Section {
-                        Text(verbatim: notice)
-                            .font(PsycheTypography.bodySmall)
-                            .foregroundStyle(PsycheColors.statusErrorText)
-                            .fixedSize(horizontal: false, vertical: true)
+                        PsycheNotice(title: Text(verbatim: notice), tone: .error)
                     }
                     .settingsOutlinedListRows()
                 }
@@ -45,19 +42,12 @@ struct BotFindingsView: View {
                     .settingsOutlinedListRows()
                 } else if items.isEmpty {
                     Section {
-                        VStack(alignment: .leading, spacing: PsycheSpacing.xsPlus) {
-                            Text("No findings yet")
-                                .font(PsycheTypography.bodyMedium)
-                                .foregroundStyle(PsycheColors.textPrimary)
-                            if showResolved {
-                                Text("Nothing has been recorded for this Bot yet.")
-                            } else {
-                                Text("Open findings from this Bot's routines and check-ins appear here.")
-                            }
-                        }
-                        .font(PsycheTypography.bodySmall)
-                        .foregroundStyle(PsycheColors.textSecondary)
-                        .padding(.vertical, PsycheSpacing.sm)
+                        PsycheEmptyState(
+                            icon: .search,
+                            title: Text("No findings yet"),
+                            message: showResolved ? Text("Nothing has been recorded for this Bot yet.")
+                                : Text("Open findings from this Bot's routines and check-ins appear here.")
+                        )
                     }
                     .settingsOutlinedListRows()
                 } else {
@@ -103,9 +93,8 @@ struct BotFindingsView: View {
                     .font(PsycheTypography.bodyMedium)
                     .foregroundStyle(PsycheColors.textPrimary)
                 Spacer(minLength: 0)
-                Text(verbatim: statusLabel(item.status))
-                    .font(PsycheTypography.labelSmall)
-                    .foregroundStyle(item.isOpen ? PsycheColors.textAccent : PsycheColors.textTertiary)
+                PsycheStatusBadge(title: Text(verbatim: statusLabel(item.status)),
+                                  tone: item.isOpen ? .info : .neutral)
             }
 
             if !item.detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -120,18 +109,9 @@ struct BotFindingsView: View {
                 .foregroundStyle(PsycheColors.textTertiary)
 
             if item.isOpen {
-                Button {
+                PsycheActionButton("Mark Resolved", emphasis: .secondary, fillsWidth: false, busy: isBusy) {
                     Task { await resolve(item) }
-                } label: {
-                    if isBusy {
-                        ProgressView()
-                    } else {
-                        Text("Mark Resolved")
-                    }
                 }
-                .buttonStyle(.borderless)
-                .font(PsycheTypography.labelSmall)
-                .disabled(isBusy)
             }
         }
         .padding(.vertical, PsycheSpacing.xxs)

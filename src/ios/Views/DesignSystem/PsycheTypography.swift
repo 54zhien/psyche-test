@@ -2,18 +2,36 @@ import SwiftUI
 import UIKit
 
 enum PsycheTypography {
-    static let labelSmall: Font = .caption2
+    // MARK: - Display and headings
+
+    static let display: Font = .largeTitle.weight(.bold)
+    static let headlineSmall: Font = .title2.weight(.bold)
+    static let titleLarge: Font = .title3.weight(.semibold)
+    static let titleMedium: Font = .body.weight(.semibold)
+    static let titleSmall: Font = .callout.weight(.medium)
+    static let sectionHeader: Font = .footnote
+
+    // MARK: - Labels and body
+
+    static let micro: Font = .caption2
+    static let captionBold: Font = .caption.weight(.bold)
+    static let labelSmall = micro
     static let labelMedium: Font = .caption.weight(.semibold)
     static let labelLarge: Font = .subheadline.weight(.semibold)
     static let bodySmall: Font = .caption
     static let bodyMedium: Font = .subheadline
     static let bodyLarge: Font = .body
-    static let titleSmall: Font = .callout.weight(.medium)
-    static let titleMedium: Font = .body.weight(.semibold)
-    static let titleLarge: Font = .title3.weight(.semibold)
-    static let headlineSmall: Font = .title2.weight(.bold)
-    static let sectionHeader: Font = .footnote
-    static let code = Font.system(.footnote, design: .monospaced)
+
+    // MARK: - Code and metadata
+
+    static let monoCode = Font.system(.footnote, design: .monospaced)
+    static let monoMeta = Font.system(.caption, design: .monospaced)
+    static let code = monoCode
+
+    /// Custom base sizes still follow the view's Dynamic Type environment.
+    static func scaledMono(_ size: CGFloat) -> Font {
+        .custom("Menlo", size: size, relativeTo: .footnote)
+    }
 }
 
 enum PsycheProseMetrics {

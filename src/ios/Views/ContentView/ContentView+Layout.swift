@@ -153,8 +153,7 @@ extension ContentView {
             BotRoomChatView(roomId: room.id)
                 .onAppear { SessionBadgeStore.shared.remove(.unread, for: sessionID) }
         } else if botRoomStore.hasBootstrapped {
-            Text("Group room was not found.")
-                .foregroundStyle(.secondary)
+            PsycheEmptyState(icon: .groupChat, title: Text("Group room was not found."))
                 .toolbar(.visible, for: .navigationBar)
         } else {
             ProgressView().task { await botRoomStore.bootstrapIfNeeded() }

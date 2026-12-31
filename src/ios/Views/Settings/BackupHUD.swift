@@ -16,19 +16,9 @@ struct BackupHUD: View {
     var isError: Bool = true
 
     var body: some View {
-        HStack(spacing: 10) {
-            PsycheInlineIcon(isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(isError ? .orange : .green)
-            Text(text)
-                .font(.footnote)
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .modifier(PsycheFloatingGlassSurface(shape: RoundedRectangle(cornerRadius: 12), interactive: false))
-        .padding(.horizontal, 24)
-        .transition(.move(edge: .top).combined(with: .opacity))
+        PsycheNotice(title: Text(text), tone: isError ? .error : .success)
+            .padding(.horizontal, PsycheSpacing.xxl)
+            .transition(.move(edge: .top).combined(with: .opacity))
     }
 }
 
@@ -41,7 +31,7 @@ extension View {
         overlay(alignment: .top) {
             if let text = message.wrappedValue {
                 BackupHUD(text: text, isError: isError)
-                    .padding(.top, 8)
+                    .padding(.top, PsycheSpacing.sm)
                     .onAppear {
                         // Auto-dismiss: the message is informational, and a
                         // banner that needs manual clearing is another thing

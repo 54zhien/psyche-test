@@ -70,17 +70,14 @@ struct QuotaDetailSheet: View {
                         .listSectionSeparator(.hidden)
                     case .failed(let err):
                         Section {
-                            Text(ProviderQuotaSection.message(for: err))
-                                .font(PsycheTypography.bodyMedium)
-                                .foregroundStyle(PsycheColors.statusWarningText)
-                                .settingsSectionFooter()
+                            PsycheNotice(title: Text(ProviderQuotaSection.message(for: err)), tone: .warning)
+                                .psycheSettingsFlatRow()
                         }
                         .listSectionSeparator(.hidden)
                     case .empty:
                         Section {
-                            Text("The provider reported no balance or quota for this key.")
-                                .font(PsycheTypography.bodyMedium)
-                                .settingsSectionFooter()
+                            PsycheEmptyState(icon: .chart, title: Text("The provider reported no balance or quota for this key."))
+                                .psycheSettingsFlatRow()
                         }
                         .listSectionSeparator(.hidden)
                     case .hidden:
@@ -108,12 +105,9 @@ struct QuotaDetailSheet: View {
                     if quota.isRefreshing(instanceId) {
                         ProgressView()
                     } else {
-                        Button {
+                        PsycheIconButton(icon: .refresh, label: Text("Refresh quota"), emphasis: .plain) {
                             Task { await refresh() }
-                        } label: {
-                            PsycheIconView(systemName: "arrow.clockwise")
                         }
-                        .accessibilityLabel(Text("Refresh quota"))
                     }
                 }
             }
@@ -158,9 +152,11 @@ struct QuotaDetailSheet: View {
                     .settingsListCardRow()
             }
             if let err = subject?.lastRefresh?.error {
-                Text(String(format: String(localized: "Last refresh failed: %@"), ProviderQuotaSection.message(for: err)))
-                    .foregroundStyle(PsycheColors.statusWarningText)
-                    .settingsSectionFooter()
+                PsycheNotice(
+                    title: Text(String(format: String(localized: "Last refresh failed: %@"), ProviderQuotaSection.message(for: err))),
+                    tone: .warning
+                )
+                .psycheSettingsFlatRow()
             }
             if let blockedMessage {
                 Text(blockedMessage)

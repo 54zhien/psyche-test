@@ -226,7 +226,7 @@ private struct MusicCatalogDetail: View {
                 VStack(spacing: 16) {
                     if let artwork = item.artwork {
                         ArtworkImage(artwork, width: 138, height: 138)
-                            .clipShape(RoundedRectangle(cornerRadius: 21, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: PsycheRadius.card, style: .continuous))
                     }
                     VStack(spacing: 5) {
                         Text(item.title).font(.title3.weight(.semibold))
@@ -360,7 +360,7 @@ private struct MusicCatalogDetail: View {
     private func row(_ change: Action, _ symbol: String) -> some View {
         Button { confirmation = UUID(); action = change } label: {
             Label(change.title, systemImage: symbol).frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-                .foregroundStyle(change.destructive ? Color.red : Color.primary)
+                .foregroundStyle(change.destructive ? PsycheColors.destructiveLabel : PsycheColors.textPrimary)
         }
     }
 

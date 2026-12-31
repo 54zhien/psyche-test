@@ -394,7 +394,7 @@ private struct TestCard: View {
         }
         .padding(.vertical, PsycheSpacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .top) { PsycheSettingsDivider(leadingInset: 0) }
+        .overlay(alignment: .top) { PsycheRule() }
         .onChange(of: run.state) { newState in
             if case .audio(let data) = newState, !autoPlayed {
                 autoPlayed = true
@@ -416,20 +416,13 @@ private struct TestCard: View {
             ProgressView()
                 .controlSize(.small)
         case .failure:
-            PsycheIconView(.xmarkOctagonFilled, size: 17)
-                .foregroundStyle(PsycheColors.statusErrorText)
-                .accessibilityLabel(Text("Failed"))
+            PsycheStatusBadge(title: Text("Failed"), tone: .error)
         default:
-            HStack(spacing: PsycheSpacing.xs) {
-                PsycheIconView(systemName: "checkmark.seal.fill")
-                    .foregroundStyle(PsycheColors.connectionReady)
-                    .accessibilityHidden(true)
-                if run.elapsed > 0 {
-                    Text(String(format: "%.1fs", run.elapsed))
-                        .font(PsycheTypography.labelSmall.monospacedDigit())
-                        .foregroundStyle(PsycheColors.textTertiary)
-                }
-            }
+            PsycheStatusBadge(
+                title: run.elapsed > 0 ? Text(verbatim: String(format: "%.1fs", run.elapsed)) : Text("Succeeded"),
+                tone: .success
+            )
+            .monospacedDigit()
         }
     }
 
@@ -441,7 +434,7 @@ private struct TestCard: View {
                 .foregroundStyle(PsycheColors.textSecondary)
 
         case .text(let reply):
-            codeStyledBlock {
+            PsycheCard(surface: .inset, padding: PsycheSpacing.md) {
                 Text(reply)
                     .font(PsycheTypography.bodyMedium)
                     .foregroundStyle(PsycheColors.textPrimary)
@@ -461,16 +454,12 @@ private struct TestCard: View {
             }
 
         case .audio(let data):
-            Button {
+            PsycheActionButton("Play", icon: .playCircleFilled, fillsWidth: false) {
                 onPlay(data)
-            } label: {
-                PsycheLabel("Play", icon: .playCircleFilled)
-                    .font(PsycheTypography.labelLarge)
             }
-            .buttonStyle(PsychePrimaryCapsuleButtonStyle())
 
         case .transcript(let spoken, let heard):
-            codeStyledBlock {
+            PsycheCard(surface: .inset, padding: PsycheSpacing.md) {
                 VStack(alignment: .leading, spacing: PsycheSpacing.sm) {
                     labeled("Spoken (test clip)", spoken)
                     labeled("Transcribed", heard)
@@ -478,27 +467,9 @@ private struct TestCard: View {
             }
 
         case .failure(let message):
-            let shape = RoundedRectangle(cornerRadius: PsycheRadius.md, style: .continuous)
-            Text(message)
-                .font(PsycheTypography.bodySmall)
-                .foregroundStyle(PsycheColors.statusErrorText)
+            PsycheNotice(title: Text(verbatim: message), tone: .error)
                 .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(PsycheSpacing.md)
-                .background(shape.fill(PsycheColors.statusErrorBg))
         }
-    }
-
-    private func codeStyledBlock<Content: View>(@ViewBuilder body: () -> Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: PsycheRadius.control, style: .continuous)
-        return body()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(PsycheSpacing.md)
-            .background(shape.fill(PsycheColors.bgCodeBlock))
-            .overlay {
-                shape.strokeBorder(PsycheColors.borderLight, lineWidth: PsycheSpacing.px)
-                    .allowsHitTesting(false)
-            }
     }
 
     private func labeled(_ title: LocalizedStringKey, _ text: String) -> some View {

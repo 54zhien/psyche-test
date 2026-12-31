@@ -48,20 +48,20 @@ enum PsycheToast {
         label.text = message
         label.font = .preferredFont(forTextStyle: .subheadline)
         label.adjustsFontForContentSizeCategory = true
-        label.textColor = .white
+        label.textColor = PsycheUIColors.interactivePrimaryLabel
         // Wraps instead of truncating: a hint that names where to find a
         // setting is useless cut off. Short messages still take one line.
         label.numberOfLines = 0
         label.translatesAutoresizingMaskIntoConstraints = false
 
         let check = UIImageView(image: PsycheIcon.uiImage(for: systemImage, pointSize: 17))
-        check.tintColor = .white
+        check.tintColor = PsycheUIColors.interactivePrimaryLabel
         check.contentMode = .scaleAspectFit
         check.translatesAutoresizingMaskIntoConstraints = false
 
         let capsule = UIView()
-        capsule.backgroundColor = UIColor.black.withAlphaComponent(0.8)
-        capsule.layer.cornerRadius = 18
+        capsule.backgroundColor = PsycheUIColors.interactivePrimaryBg
+        capsule.layer.cornerRadius = PsycheRadius.surface
         capsule.layer.cornerCurve = .continuous
         capsule.translatesAutoresizingMaskIntoConstraints = false
         capsule.alpha = 0
@@ -115,7 +115,7 @@ private final class CopyCapsule: UIView {
         if #available(iOS 26.0, *), !MacOS27GlassWorkaround.isActive, !UIAccessibility.isReduceTransparencyEnabled {
             glass.effect = UIGlassEffect(style: .regular)
         } else if UIAccessibility.isReduceTransparencyEnabled || MacOS27GlassWorkaround.isActive {
-            glass.backgroundColor = .secondarySystemBackground
+            glass.backgroundColor = PsycheUIColors.bgElevatedPrimary
         } else {
             glass.effect = UIBlurEffect(style: .systemMaterial)
         }
@@ -124,11 +124,11 @@ private final class CopyCapsule: UIView {
         title.text = AppLocalized("Copied")
         title.font = .preferredFont(forTextStyle: .subheadline)
         title.adjustsFontForContentSizeCategory = true
-        title.textColor = .label
+        title.textColor = PsycheUIColors.textPrimary
         title.translatesAutoresizingMaskIntoConstraints = false
         let check = UIImageView(image: PsycheIcon.check.uiImage(pointSize: 16))
         check.contentMode = .scaleAspectFit
-        check.tintColor = .label
+        check.tintColor = PsycheUIColors.iconPrimary
         check.translatesAutoresizingMaskIntoConstraints = false
         glass.contentView.addSubview(check)
         glass.contentView.addSubview(title)

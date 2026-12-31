@@ -85,7 +85,7 @@ private struct PsycheRecognitionView: View {
                 Text("Text and tables are recognized on this device, up to 32 pages at a time.")
             }
             if let error {
-                Text(verbatim: error).font(.callout).foregroundStyle(.red)
+                Text(verbatim: error).font(PsycheTypography.titleSmall).foregroundStyle(PsycheColors.destructiveLabel)
             }
             if let result {
                 Section {
@@ -248,7 +248,7 @@ private struct PsycheRecognizedTable: View {
                                 .lineLimit(4)
                                 .padding(6)
                                 .frame(width: 132 * CGFloat(min(cell.columnSpan, 12)), alignment: .leading)
-                                .background(ChatColors.secondaryBg)
+                                .background(PsycheColors.bgSecondary)
                                 .textSelection(.enabled)
                                 .offset(x: CGFloat(cell.column) * 133)
                         }

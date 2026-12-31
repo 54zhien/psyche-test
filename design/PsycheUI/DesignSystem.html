@@ -152,43 +152,23 @@ pre code{padding:0;white-space:pre;font-size:14px;color:var(--ink)}
 <a href="#chapter-11" data-group="guide"><small>11</small>动效与触感</a>
 <a href="#chapter-12" data-group="guide"><small>12</small>文字、隐私与无障碍</a>
 <a href="#chapter-13" data-group="guide"><small>13</small>接入、维护与真机验收</a>
-<a href="#example-actions" data-group="code"><small>01</small>按钮与操作组</a>
-<a href="#example-menu" data-group="code"><small>02</small>图标按钮与菜单</a>
-<a href="#example-filters" data-group="code"><small>03</small>筛选标签</a>
-<a href="#example-selection" data-group="code"><small>04</small>选择行与菜单</a>
-<a href="#example-segments" data-group="code"><small>05</small>分段选择</a>
-<a href="#example-fields" data-group="code"><small>06</small>文本输入</a>
-<a href="#example-search" data-group="code"><small>07</small>搜索框</a>
-<a href="#example-effort" data-group="code"><small>08</small>开关与强度</a>
-<a href="#example-settings" data-group="code"><small>09</small>设置分组</a>
-<a href="#example-layout" data-group="code"><small>10</small>卡片与分组</a>
-<a href="#example-navigation" data-group="code"><small>11</small>标题栏与列表</a>
-<a href="#example-files" data-group="code"><small>12</small>文件与附件</a>
-<a href="#example-artwork" data-group="code"><small>13</small>媒体与查看器</a>
-<a href="#example-status" data-group="code"><small>14</small>状态与未读</a>
-<a href="#example-loading" data-group="code"><small>15</small>加载与恢复</a>
-<a href="#example-notices" data-group="code"><small>16</small>提示与回执</a>
-<a href="#example-sheets" data-group="code"><small>17</small>系统面板</a>
-<a href="#example-floating" data-group="code"><small>18</small>悬浮面板</a>
-<a href="#example-confirmations" data-group="code"><small>19</small>确认与撤销</a>
-<a href="#example-conversations" data-group="code"><small>20</small>会话与置顶</a>
-<a href="#example-bubbles" data-group="code"><small>21</small>消息气泡</a>
-<a href="#example-composer" data-group="code"><small>22</small>消息输入栏</a>
-<a href="#example-tools" data-group="code"><small>23</small>工具与代码</a>
-<a href="#example-approvals" data-group="code"><small>24</small>工具授权</a>
-<a href="#example-symbols" data-group="code"><small>25</small>图标浏览器</a>
-<a href="#example-portraits" data-group="code"><small>26</small>Olympus 角色</a>
+<a href="#example-actions" data-group="code"><small>01</small>操作按钮</a>
+<a href="#example-feedback" data-group="code"><small>02</small>状态和反馈</a>
+<a href="#example-fields" data-group="code"><small>03</small>搜索框</a>
+<a href="#example-selection" data-group="code"><small>04</small>筛选和分段</a>
+<a href="#example-structure" data-group="code"><small>05</small>卡片和分隔线</a>
 <a href="#color-1" data-group="palette"><small>01</small>内容表面</a>
 <a href="#color-2" data-group="palette"><small>02</small>边界与分隔</a>
 <a href="#color-3" data-group="palette"><small>03</small>文字与图标</a>
 <a href="#color-4" data-group="palette"><small>04</small>操作与强调</a>
-<a href="#color-5" data-group="palette"><small>05</small>状态与加载</a></nav>
+<a href="#color-5" data-group="palette"><small>05</small>代码差异</a>
+<a href="#color-6" data-group="palette"><small>06</small>状态与加载</a></nav>
         <p id="empty" hidden>没有匹配内容，换个关键词试试。</p>
       </div>
     </aside>
     <main>
       <article id="chapter-01" data-group="guide"><div class="eyebrow">设计准则  /  01</div><h1 tabindex="-1">如何做设计决定</h1><p>打开 Psyche，用户应该能一眼看出谁在等自己、哪件事还在进行、下一步可以做什么。读消息时，让文字和角色占据注意力。只有当操作需要被发现或确认时，才让控件浮到内容上方。</p>
-<p>本手册与「Psyche UI」原生展示中心一起使用。设计师从场景看取舍，开发者在组件页搜索类型名，评审时用准则页切换外观、字号和辅助显示。规范覆盖新增和重做的界面。迁移已有页面时保留原来的导航、手势、数据来源和权限边界。</p>
+<p>离线手册提供可搜索的 SwiftUI 组件用法与明暗色板。规范覆盖新增和重做的界面。迁移已有页面时保留原来的导航、手势、数据来源和权限边界。</p>
 <h3>先确定当前任务</h3>
 <div class="table"><table>
 <thead>
@@ -264,19 +244,9 @@ pre code{padding:0;white-space:pre;font-size:14px;color:var(--ink)}
 <td>接收显示值、绑定和回调，负责布局、触控和可访问性</td>
 </tr>
 <tr>
-<td>展示中心</td>
-<td><code>PsycheDesignGallery.swift</code> 和同目录下的 <code>Catalog/</code></td>
-<td>独立示例、场景联动、使用说明和预览选项</td>
-</tr>
-<tr>
 <td>业务页面</td>
 <td><code>ContentView</code>、<code>Chat</code>、<code>Settings</code>、<code>Agent</code></td>
 <td>真实数据、权限、导航、持久化、任务提交与取消</td>
-</tr>
-<tr>
-<td>独立宿主</td>
-<td><code>design/PsycheCatalog/</code></td>
-<td>编译目标、示例资源、中文文案及少量宿主适配</td>
 </tr>
 </tbody>
 </table></div>
@@ -379,8 +349,8 @@ pre code{padding:0;white-space:pre;font-size:14px;color:var(--ink)}
 <li>小号正文和操作文字按至少 4.5∶1 的设计目标检查。对大号或加粗文字、关键图形和边界，目标至少 3∶1。透明材质按合成后的实际背景复核。</li>
 <li>深字与金色填充的静态颜色对比约 11.68∶1，浅色画布上的深金文字约 5.90∶1。浅色 <code>textTertiary</code> 对白底约 3.23∶1，不能承担必要的说明、错误原因或操作。</li>
 <li>浅色 <code>statusErrorText</code> 适合小图标与轮廓。浅红底上的危险操作文字改用 <code>destructiveLabel</code>，静态对比约 6.08∶1。成功、警告和错误提示同时保留图形、标题和具体原因。</li>
-<li>发送气泡沿用 <code>UserBubbleSurface</code> 的黑色或深灰底及白字。<code>bgUserBubble</code> 是半透明辅助底，用途不同。高亮不改变引用、代码或文件内容的可读性。</li>
-<li>在「准则 → 色彩与对比」点色板可复制当前外观的十六进制值。半透明色显示为 <code>#RRGGBBAA</code>。</li>
+<li>发送气泡使用 <code>bgUserBubble</code> 的黑色或深灰底及白字。嵌入式控件和附件底色使用 <code>bgRecess</code>。高亮不改变引用、代码或文件内容的可读性。</li>
+<li>在「色板」点色值可复制当前外观的十六进制值。半透明色显示为 <code>#RRGGBBAA</code>。</li>
 </ul>
 </article>
 <article id="chapter-03" data-group="guide"><div class="eyebrow">设计准则  /  03</div><h1 tabindex="-1">字体、数字与长内容</h1><div class="table"><table>
@@ -392,6 +362,11 @@ pre code{padding:0;white-space:pre;font-size:14px;color:var(--ink)}
 </tr>
 </thead>
 <tbody>
+<tr>
+<td>大标题</td>
+<td><code>display</code></td>
+<td>largeTitle 粗体</td>
+</tr>
 <tr>
 <td>页面重点</td>
 <td><code>headlineSmall</code></td>
@@ -418,9 +393,14 @@ pre code{padding:0;white-space:pre;font-size:14px;color:var(--ink)}
 <td>表单标签、状态与低优先级元信息</td>
 </tr>
 <tr>
+<td>小字</td>
+<td><code>micro</code>、<code>captionBold</code></td>
+<td>次要标注和状态徽标</td>
+</tr>
+<tr>
 <td>特殊文本</td>
-<td><code>sectionHeader</code>、<code>code</code></td>
-<td>footnote 与等宽 footnote</td>
+<td><code>sectionHeader</code>、<code>monoCode</code>、<code>monoMeta</code></td>
+<td>分组标题、代码正文、等宽元信息。自定基准字号使用 <code>scaledMono(_:)</code></td>
 </tr>
 </tbody>
 </table></div>
@@ -493,10 +473,6 @@ pre code{padding:0;white-space:pre;font-size:14px;color:var(--ink)}
 <td>设置</td>
 <td>页面侧边 22，分组间距 28，图标列 26、文字间隙 14，带图标的分隔线从 40 pt 处开始</td>
 </tr>
-<tr>
-<td>展示中心</td>
-<td>阅读区最宽 680 pt。宽屏居中，窄屏先让文本换行，再把同行操作改为上下排</td>
-</tr>
 </tbody>
 </table></div>
 </article>
@@ -532,7 +508,7 @@ pre code{padding:0;white-space:pre;font-size:14px;color:var(--ink)}
 </tr>
 <tr>
 <td>页内浮层</td>
-<td><code>psycheFloatingPanel</code> 管理遮罩、把手、背景交互与关闭</td>
+<td><code>psycheFloatingGlassSheet</code> 管理遮罩、把手、背景交互与关闭</td>
 <td>整块内容抢占下拉手势</td>
 </tr>
 </tbody>
@@ -542,13 +518,13 @@ pre code{padding:0;white-space:pre;font-size:14px;color:var(--ink)}
 <article id="chapter-06" data-group="guide"><div class="eyebrow">设计准则  /  06</div><h1 tabindex="-1">图标与 Olympus 角色</h1><p>对已有语义优先使用 <code>PsycheIconView</code>。需要处理持久化的系统符号名时从 <code>PsycheGlyphCatalog</code> 映射。找不到资源时显示稳定的问号占位并检查映射，避免一组图标里出现两种线条风格。</p>
 <ul>
 <li>常见图标按 14、16、18、20、22、24 pt 递进，分别用于徽标、紧凑箭头、行内、菜单、操作和突出显示。空状态 32 pt，结果标记 44 pt。外围尺寸和内部的视觉补偿分开。</li>
-<li>单色图标跟随内容色。14 种彩色文件图标保留原色并按文件名或目录状态映射。展示中心可按中文用途、资源名、系统别名搜索 250 枚单色图标。</li>
+<li>单色图标跟随内容色。14 种彩色文件图标保留原色并按文件名或目录状态映射。</li>
 <li>20 个 Olympus 角色共用正式动作数据，每个角色 15 种任务姿态。保留角色身份、默认颜色、可见轮廓和原来的眼睛变化。旧形状沿用 <code>olympusShape</code> 映射。</li>
 <li>首页群头像使用透明轮廓挖空。分隔宽度为 <code>max(2, min(4, size × 0.09))</code>，露出真实背景。聊天标题的单头像不加首页的分隔环。深色下保留角色本来的对比修正。</li>
-<li>新页面可用 <code>PsychePortrait</code> 接收已经解析的角色与动作。已有订阅和复用机制的会话继续使用 <code>BloubAvatar</code>。批量缩略图使用静态帧，前台当前角色才按需播放，减少动态效果时停止。</li>
+<li>角色头像使用 <code>BloubAvatar</code>。批量缩略图使用静态帧，前台当前角色才按需播放，减少动态效果时停止。</li>
 </ul>
 </article>
-<article id="chapter-07" data-group="guide"><div class="eyebrow">设计准则  /  07</div><h1 tabindex="-1">组件选用索引</h1><p>在展示中心的「组件」页输入中文名称或 Swift 类型名。点星标可在本次会话内收藏，展开「SwiftUI 用法」可复制片段。下表的 26 组按照使用场合组织，同一组可以包含多个类型。</p>
+<article id="chapter-07" data-group="guide"><div class="eyebrow">设计准则  /  07</div><h1 tabindex="-1">组件选用索引</h1><p>在「组件用法」中按类型名检索实现位置和可复制的 SwiftUI 片段。数据和动作由业务页面提供。</p>
 <div class="table"><table>
 <thead>
 <tr>
@@ -559,150 +535,37 @@ pre code{padding:0;white-space:pre;font-size:14px;color:var(--ink)}
 </thead>
 <tbody>
 <tr>
-<td>按钮与操作组</td>
-<td><code>PsycheActionButton</code>、<code>PsycheActionPair</code></td>
-<td>默认主操作是中性实心。忙碌时保留标题、阻止重复点按。双按钮放不下时纵排</td>
+<td>操作</td>
+<td><code>PsycheActionButton</code>、<code>PsycheIconButton</code>、<code>PsycheActionSurface</code>、<code>PsycheActionEmphasis</code></td>
+<td>忙碌时保留标题并阻止重复点按。图标按钮提供朗读名称</td>
 </tr>
 <tr>
-<td>图标按钮与菜单</td>
-<td><code>PsycheIconButton</code>、<code>PsycheToolMenu</code></td>
-<td>只有图标也要有可朗读的动作名。次要操作收进菜单</td>
-</tr>
-<tr>
-<td>筛选标签</td>
-<td><code>PsycheFilterChip</code></td>
-<td>数量来自过滤后的真实数据。明确是互斥、多选还是重置</td>
-</tr>
-<tr>
-<td>选择行与菜单</td>
-<td><code>PsycheOption</code>、<code>PsycheChoiceList</code>、<code>PsycheChoiceRow</code>、<code>PsycheChoiceMenu</code></td>
-<td>用稳定 ID 持有选择，选项刷新后校正失效值</td>
-</tr>
-<tr>
-<td>分段选择</td>
-<td><code>PsycheSegments</code></td>
-<td>最多四个短选项。超长、过多或辅助字号改用菜单</td>
-</tr>
-<tr>
-<td>文本输入</td>
-<td><code>PsycheField</code>、<code>PsycheFieldFeedback</code></td>
-<td>支持标题、提示、普通、地址、密钥、多行和校验结果</td>
-</tr>
-<tr>
-<td>搜索框</td>
+<td>搜索</td>
 <td><code>PsycheSearchField</code></td>
-<td>同一输入框跨越空、输入和结果状态。清除只改变查询</td>
+<td>嵌入式搜索使用微凹底色，浮动搜索使用玻璃表面</td>
 </tr>
 <tr>
-<td>开关与强度</td>
-<td><code>PsycheControlRow</code>、<code>PsycheEffortPicker</code></td>
-<td>有多档思考强度时沿用对话中的石纹滑块与金色粒子。只有开关能力时显示开关</td>
+<td>筛选与分段</td>
+<td><code>PsycheFilterChip</code>、<code>PsycheSegments</code></td>
+<td>选择绑定到稳定 ID。长标签、过多选项或辅助字号改用菜单</td>
+</tr>
+<tr>
+<td>状态与反馈</td>
+<td><code>PsycheTone</code>、<code>PsycheStatusBadge</code>、<code>PsycheNotice</code>、<code>PsycheEmptyState</code></td>
+<td>同时提供图形和文字。保留重试、关闭和恢复入口</td>
+</tr>
+<tr>
+<td>卡片与分隔</td>
+<td><code>PsycheCard</code>、<code>PsycheRule</code></td>
+<td>内容按需分组，分隔线按屏幕比例绘制一个像素</td>
 </tr>
 <tr>
 <td>设置分组</td>
 <td><code>PsycheSettingsSection</code>、<code>PsycheSettingsNavRow</code>、<code>PsycheSettingsToggleRow</code>、<code>PsycheSettingsActionRow</code></td>
-<td>保持设置页范围、图标列和分隔线一致</td>
-</tr>
-<tr>
-<td>卡片与分组</td>
-<td><code>PsycheSection</code>、<code>PsycheCard</code>、<code>PsycheRule</code></td>
-<td>标题和内容可以独立存在，有明确边界时才用卡片</td>
-</tr>
-<tr>
-<td>标题栏与列表</td>
-<td><code>PsycheBar</code>、<code>PsycheListRow</code></td>
-<td>行本身提供标签，交互交给外层 Button 或 NavigationLink</td>
-</tr>
-<tr>
-<td>文件与附件</td>
-<td><code>PsycheFileRow</code>、<code>PsycheFileTypeIconView</code></td>
-<td>打开和移除使用独立热区。区分从草稿移除与永久删除</td>
-</tr>
-<tr>
-<td>媒体与查看器</td>
-<td><code>PsycheMediaTile</code>、<code>PsycheMediaViewer</code></td>
-<td>缩略图由宿主下采样，全屏查看本地静态图，支持缩放和关闭</td>
-</tr>
-<tr>
-<td>状态与未读</td>
-<td><code>PsycheStatusBadge</code>、<code>PsycheUnreadCount</code>、<code>PsycheConversationStatus</code></td>
-<td>未读零隐藏，超过 99 显示 99+，读屏保留完整值</td>
-</tr>
-<tr>
-<td>加载与恢复</td>
-<td><code>PsycheLoadable</code>、<code>PsycheEmptyState</code>、<code>PsycheSkeletonView</code>、<code>PsycheProgressBar</code></td>
-<td>首次加载、空、失败和内容分开，刷新保留已有结果</td>
-</tr>
-<tr>
-<td>提示与回执</td>
-<td><code>PsycheNotice</code>、<code>PsycheTransientNotice</code></td>
-<td>需要用户操作的提示留在原处。已经确认的轻量反馈可以短暂出现</td>
-</tr>
-<tr>
-<td>系统面板</td>
-<td><code>PsycheFittedSheet</code>、<code>PsycheChoiceSheet</code>、<code>PsycheEditorSheet</code></td>
-<td>区分内容自适应、即时选择与提交草稿</td>
-</tr>
-<tr>
-<td>悬浮面板</td>
-<td><code>psycheFloatingPanel</code>、<code>psycheFloatingGlassSheet</code></td>
-<td>适合就地调节。前者处理交互，后者只提供表面</td>
-</tr>
-<tr>
-<td>确认与撤销</td>
-<td><code>confirmationDialog</code>、<code>alert</code>、<code>PsycheNotice</code></td>
-<td>复用系统确认语义，说明影响范围，为可恢复操作保留撤销</td>
-</tr>
-<tr>
-<td>会话与置顶</td>
-<td><code>PsycheConversationRow</code>、<code>PsychePinnedConversation</code></td>
-<td>调用方持有排序、预览偏好、未读和跳转</td>
-</tr>
-<tr>
-<td>消息气泡</td>
-<td><code>PsycheMessageBubble</code>、<code>BubbleGroups</code>、<code>ChatBubbleShape</code></td>
-<td>用真实 ID、时间和发送者计算分组。复杂消息继续走正式渲染器</td>
-</tr>
-<tr>
-<td>消息输入栏</td>
-<td><code>PsycheComposer</code>、<code>ComposerInputRowLayout</code>、<code>ComposerSurface</code></td>
-<td>简洁文本输入与附件入口，发送、停止和清草稿由页面决定</td>
-</tr>
-<tr>
-<td>工具与代码</td>
-<td><code>PsycheToolCard</code>、<code>PsycheCodeBlock</code></td>
-<td>摘要先显示，过程可展开。提供给组件的内容必须已经可展示、可选择</td>
-</tr>
-<tr>
-<td>工具授权</td>
-<td><code>PsycheApprovalCard</code>、<code>PsycheApprovalState</code></td>
-<td>组件只发出请求 ID 和决定。正式回执与工具运行结果分别展示</td>
-</tr>
-<tr>
-<td>图标浏览器</td>
-<td><code>PsycheIconView</code>、<code>PsycheGlyphView</code>、<code>PsycheGlyphCatalog</code></td>
-<td>优先按语义引用，查看资源名、别名、尺寸与原色表现</td>
-</tr>
-<tr>
-<td>Olympus 角色</td>
-<td><code>PsychePortrait</code>、<code>PsychePortraitGroup</code></td>
-<td>显示已解析的形状，支持独立动作、静态帧和真实透明轮廓</td>
+<td>统一使用平铺行，分隔线与正文对齐，输入框使用微凹底色</td>
 </tr>
 </tbody>
 </table></div>
-<h3>组合一个带校验的编辑入口</h3>
-<p><code>PsycheEditorSheet</code> 适用于值类型草稿和同步保存。把它放到 <code>.sheet</code> 的内容中。下面的 <code>name</code> 由父视图持有。保存是异步操作时，使用宿主自己的编辑器和 <code>psycheEditorPresentation()</code>，等待真实成功回执后再关闭。</p>
-<pre><code class="language-swift">.sheet(isPresented: $editing) {
-    PsycheEditorSheet(
-        title: Text(&quot;Rename&quot;),
-        value: name,
-        validate: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty },
-        save: { name = $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-    ) { draft in
-        PsycheField(label: Text(&quot;Name&quot;), text: draft)
-    }
-}
-</code></pre>
 </article>
 <article id="chapter-08" data-group="guide"><div class="eyebrow">设计准则  /  08</div><h1 tabindex="-1">输入、选择与面板</h1><h3>输入与保存</h3>
 <ul>
@@ -733,8 +596,8 @@ pre code{padding:0;white-space:pre;font-size:14px;color:var(--ink)}
 </tr>
 <tr>
 <td>至少两个有效思考档位</td>
-<td><code>PsycheEffortPicker</code></td>
-<td>复用 <code>BotThinkingControl</code>。所有可用档位都能点按，支持拖动吸附、分档触感与读屏调节</td>
+<td><code>BotThinkingControl</code></td>
+<td>所有可用档位都能点按，支持拖动吸附、分档触感与读屏调节</td>
 </tr>
 <tr>
 <td>无顺序的多项</td>
@@ -743,9 +606,9 @@ pre code{padding:0;white-space:pre;font-size:14px;color:var(--ink)}
 </tr>
 </tbody>
 </table></div>
-<p>切换模型时按各自支持的选项找回最近有效值。切换到无独立参数的模型后不要提交旧档位。列表搜索只过滤可见内容，不清除已有选择。展示中心的四个模型只用于比较能力组合。</p>
+<p>切换模型时按各自支持的选项找回最近有效值。切换到无独立参数的模型后不要提交旧档位。列表搜索只过滤可见内容，不清除已有选择。</p>
 <p><strong>思考强度条。</strong> 对话里的 <code>BotThinkingControl</code> 是这一交互的原始实现。保留 32 pt 大理石滑块、44 pt 轨道和下方 34 pt 档位区。按当前模型可选档位的相对位置着色。希腊字母靠近石块时化成金色粒子，流入逐渐展开的金色裂纹，降档时粒子向回散开。低档缓慢呼吸，最高档保持常亮。勿用系统滑杆、实心进度条或金色圆点替换。系统开启减弱动态效果时保留静态纹理和选中位置。</p>
-<p>正式对话由输入栏负责返回和写回。Bot 编辑页保留默认值菜单。展示中心独立保存样例选择，左上角返回只收起强度条。各入口沿用原有作用范围。</p>
+<p>正式对话由输入栏负责返回和写回。Bot 编辑页保留默认值菜单。各入口沿用原有作用范围。</p>
 <h3>面板选择</h3>
 <div class="table"><table>
 <thead>
@@ -763,17 +626,17 @@ pre code{padding:0;white-space:pre;font-size:14px;color:var(--ink)}
 </tr>
 <tr>
 <td>从一组值中挑选</td>
-<td><code>PsycheChoiceSheet</code> 或 <code>psychePanelPresentation</code></td>
+<td><code>psychePanelPresentation</code></td>
 <td>中等和大高度。选择提交后关闭，取消不改值</td>
 </tr>
 <tr>
 <td>长表单及二级设置</td>
-<td><code>PsycheEditorSheet</code> 或 <code>psycheEditorPresentation</code></td>
+<td><code>psycheEditorPresentation</code></td>
 <td>初始高度约 76%，可以展开。草稿有修改时防止误下拉并提供放弃确认</td>
 </tr>
 <tr>
 <td>边看对话边调整模型</td>
-<td><code>psycheFloatingPanel</code></td>
+<td><code>psycheFloatingGlassSheet</code></td>
 <td>原页背景停止交互。把手下拉、点外部、关闭键、读屏退出都能收起</td>
 </tr>
 <tr>
@@ -833,7 +696,7 @@ pre code{padding:0;white-space:pre;font-size:14px;color:var(--ink)}
 </tr>
 </tbody>
 </table></div>
-<p>展示中心优先保留需要人工处理的状态。待处理数按请求去重，未读数按消息计算。进入会话可以清除未读，不能替用户作出授权。正式首页的聚合和排序仍由 <code>HomeStatusResolver.swift</code> 等现有代码负责，接入时保留原有状态来源。</p>
+<p>优先保留需要人工处理的状态。待处理数按请求去重，未读数按消息计算。进入会话可以清除未读，不能替用户作出授权。正式首页的聚合和排序仍由 <code>HomeStatusResolver.swift</code> 等现有代码负责，接入时保留原有状态来源。</p>
 <h3>会话连续性</h3>
 <ol>
 <li>通过 <code>BubbleGroups</code> 把时间、发送者和消息 ID 一次投影成相邻关系。同一自然日内间隔 <strong>超过</strong> 300 秒才插入新时间分隔，恰好五分钟仍可连续。跨日重新分组。无时间的辅助行不推进时间游标。</li>
@@ -843,7 +706,7 @@ pre code{padding:0;white-space:pre;font-size:14px;color:var(--ink)}
 </ol>
 </article>
 <article id="chapter-10" data-group="guide"><div class="eyebrow">设计准则  /  10</div><h1 tabindex="-1">授权、工具、文件与恢复</h1><h3>一次性授权</h3>
-<p><code>PsycheApprovalCard</code> 接收已经允许展示的标题、摘要、请求 ID、状态和回调。用户决定只可能是 <code>allowOnce</code> 或 <code>deny</code>。请求的真实生命周期由协调器持有。</p>
+<p>授权视图接收已经允许展示的标题、摘要、请求 ID、状态和回调。用户决定只可能是 <code>allowOnce</code> 或 <code>deny</code>。请求的真实生命周期由协调器持有。</p>
 <div class="table"><table>
 <thead>
 <tr>
@@ -890,7 +753,6 @@ pre code{padding:0;white-space:pre;font-size:14px;color:var(--ink)}
 <li><strong>对话</strong> 可以在已有权限范围内展示完整的安全参数预览。代码块即使没有复制按钮也允许选中文字，必须在传入之前脱敏。</li>
 <li><strong>收件箱和 Bot 设置</strong> 只接收长度受限的摘要。避免将完整命令藏在折叠区、无障碍标签、剪贴板或日志里。</li>
 <li><strong>并发更新</strong> 先核对请求 ID 和待决状态，再提交一次。同一请求的其他入口立即切换到等待回执。迟到的旧响应不能覆盖新请求。</li>
-<li><strong>独立展示</strong> 「组件 → 工具授权」提供状态切换器，「场景」中的对话、设置、收件箱共用另一份决定，两者互不影响。</li>
 </ul>
 <h3>工具与文件</h3>
 <p>工具卡先交代做了什么、做到哪一步和是否可以恢复。详细输出折叠后，摘要仍可独立理解。任务完成、权限批准、文件已发送是三个独立事件。只有能够准确量化时才显示百分比。</p>
@@ -966,7 +828,7 @@ pre code{padding:0;white-space:pre;font-size:14px;color:var(--ink)}
 <tr>
 <td>按下与不可用</td>
 <td><code>PsychePressableButtonStyle</code></td>
-<td>按下不透明度 0.60，禁用 0.55。不要再从外层重复淡化</td>
+<td>按下缩放至 0.97，不透明度 0.84。减少动态效果时只改变不透明度。禁用时不透明度 0.55</td>
 </tr>
 <tr>
 <td>骨架高光</td>
@@ -1057,9 +919,9 @@ pre code{padding:0;white-space:pre;font-size:14px;color:var(--ink)}
 <ol>
 <li>从最接近的场景开始，确认目标状态、下一步操作和关闭行为。记录需要保留的现有手势、导航和数据归属。</li>
 <li>在组件页按中文用途或类型名搜索，优先组合已有组件。给组件传入最少的展示数据和回调，不传整个业务模型。</li>
-<li>新控件写在 <code>DesignSystem/Components</code>。基础色、排版、尺寸、触感仍在原有 Swift 文件维护。把示例登记到 <code>Catalog/PsycheCatalogIndex.swift</code>，在 <code>PsycheCatalogDestination.swift</code> 连接可操作状态和使用片段。</li>
-<li>重新生成独立工程与文档。组件目录和展示中心由同一份源文件编译。库按 App 内部类型共享，单独拷贝 <code>Components</code> 目录会缺少基础变量、绘制资源和少量宿主声明。</li>
-<li>按页面逐个接入。展示中心不创建正式路由，不修改账号、模型服务、数据库、日历或文件权限。正式业务是否已接入以调用方和真机结果为准。</li>
+<li>在 <code>DesignSystem/Components</code> 维护复用控件。颜色、排版、尺寸和触感沿用各自的 Swift 定义。</li>
+<li>运行 <code>node design/PsycheUI/build.cjs</code> 更新网页和变量快照，再运行 <code>python3 design/PsycheUI/handbook.py</code> 更新手册。</li>
+<li>检查调用页面的真实数据、交互、辅助功能和明暗外观。</li>
 </ol>
 <h3>真机验收清单</h3>
 <div class="table"><table>
@@ -1118,274 +980,51 @@ pre code{padding:0;white-space:pre;font-size:14px;color:var(--ink)}
 </tr>
 </tbody>
 </table></div>
-<p>这张表供人工核对。编译、安装包完整性和设备体验分开记录。展示中心可以验证组件组合，真实模型回复、授权执行和持久化仍需在已接入的正式功能中确认。</p>
+<p>这张表供人工核对。编译、安装包完整性和设备体验分开记录。真实模型回复、授权执行和持久化仍需在已接入的正式功能中确认。</p>
 </article>
-<article id="example-actions" data-group="code"><div class="eyebrow">组件用法  /  01</div><h1 tabindex="-1">按钮与操作组</h1><p class="intro">操作与选择 · 主次、强调、危险、忙碌和禁用</p>
-            <div class="names"><code>PsycheActionButton</code><code>PsycheActionPair</code><code>PsycheActionSurface</code></div>
+<article id="example-actions" data-group="code"><div class="eyebrow">组件用法  /  01</div><h1 tabindex="-1">操作按钮</h1><div class="names"><code>PsycheActionEmphasis</code><code>PsycheActionSurface</code><code>PsycheActionButton</code><code>PsycheIconButton</code></div>
             <div class="codecard"><div class="codehead"><b>SwiftUI</b>
               <button type="button" data-example>复制片段</button></div>
-              <pre><code>PsycheActionPair {
-    PsycheActionButton(&quot;Cancel&quot;, emphasis: .secondary, action: cancel)
-} trailing: {
-    PsycheActionButton(&quot;Save&quot;, busy: isSaving, action: save)
-        .disabled(!isValid)
+              <pre><code>PsycheActionButton(&quot;Save&quot;, busy: saving) { save() }</code></pre></div>
+            <p class="note">绑定、模型和动作由调用页面提供。</p>
+            <h3>实现位置</h3><p><code>Views/DesignSystem/Components/PsycheActions.swift</code></p></article>
+<article id="example-feedback" data-group="code"><div class="eyebrow">组件用法  /  02</div><h1 tabindex="-1">状态和反馈</h1><div class="names"><code>PsycheTone</code><code>PsycheStatusBadge</code><code>PsycheNotice</code><code>PsycheEmptyState</code></div>
+            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
+              <button type="button" data-example>复制片段</button></div>
+              <pre><code>PsycheNotice(title: Text(errorMessage), tone: .error)</code></pre></div>
+            <p class="note">绑定、模型和动作由调用页面提供。</p>
+            <h3>实现位置</h3><p><code>Views/DesignSystem/Components/PsycheFeedback.swift</code></p></article>
+<article id="example-fields" data-group="code"><div class="eyebrow">组件用法  /  03</div><h1 tabindex="-1">搜索框</h1><div class="names"><code>PsycheSearchField</code></div>
+            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
+              <button type="button" data-example>复制片段</button></div>
+              <pre><code>PsycheSearchField(query: $query, onCommit: search)</code></pre></div>
+            <p class="note">绑定、模型和动作由调用页面提供。</p>
+            <h3>实现位置</h3><p><code>Views/DesignSystem/Components/PsycheFields.swift</code></p></article>
+<article id="example-selection" data-group="code"><div class="eyebrow">组件用法  /  04</div><h1 tabindex="-1">筛选和分段</h1><div class="names"><code>PsycheFilterChip</code><code>PsycheSegments</code></div>
+            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
+              <button type="button" data-example>复制片段</button></div>
+              <pre><code>PsycheSegments(label: Text(&quot;Import Method&quot;), options: ImportMode.allCases,
+               selection: $importMode) { mode in Text(mode.rawValue) }</code></pre></div>
+            <p class="note">绑定、模型和动作由调用页面提供。</p>
+            <h3>实现位置</h3><p><code>Views/DesignSystem/Components/PsycheSelection.swift</code></p></article>
+<article id="example-structure" data-group="code"><div class="eyebrow">组件用法  /  05</div><h1 tabindex="-1">卡片和分隔线</h1><div class="names"><code>PsycheRule</code><code>PsycheCard</code></div>
+            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
+              <button type="button" data-example>复制片段</button></div>
+              <pre><code>PsycheCard {
+    header
+    PsycheRule()
+    details
 }</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsycheActions.swift</code></li></ul><span hidden>button CTA 胶囊 金色</span></article>
-<article id="example-menu" data-group="code"><div class="eyebrow">组件用法  /  02</div><h1 tabindex="-1">图标按钮与菜单</h1><p class="intro">操作与选择 · 收藏、更多操作和选中反馈</p>
-            <div class="names"><code>PsycheIconButton</code><code>PsycheToolMenu</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>PsycheToolMenu(label: Text(&quot;More&quot;)) {
-    Button(&quot;Rename&quot;, action: rename)
-    Button(&quot;Delete&quot;, role: .destructive, action: askToDelete)
-}</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsycheActions.swift</code></li></ul><span hidden>Menu context menu 浮动</span></article>
-<article id="example-filters" data-group="code"><div class="eyebrow">组件用法  /  03</div><h1 tabindex="-1">筛选标签</h1><p class="intro">操作与选择 · 单选、多选和结果计数</p>
-            <div class="names"><code>PsycheFilterChip</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>PsycheFilterChip(title: Text(&quot;Pinned&quot;), count: pinCount,
-                 selected: pinned) { pinned.toggle() }</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsycheSelection.swift</code></li></ul><span hidden>chips 标签 filter</span></article>
-<article id="example-selection" data-group="code"><div class="eyebrow">组件用法  /  04</div><h1 tabindex="-1">选择行与菜单</h1><p class="intro">操作与选择 · 即时选择、禁用项和行内选项</p>
-            <div class="names"><code>PsycheOption</code><code>PsycheChoiceRow</code><code>PsycheChoiceList</code><code>PsycheChoiceMenu</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>PsycheChoiceList(options: options, selection: $selection) { id in
-    didChoose(id)
-}</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsycheSelection.swift</code></li></ul><span hidden>Picker 单选下拉</span></article>
-<article id="example-segments" data-group="code"><div class="eyebrow">组件用法  /  05</div><h1 tabindex="-1">分段选择</h1><p class="intro">操作与选择 · 比较同一组内容的不同视图</p>
-            <div class="names"><code>PsycheSegments</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>PsycheSegments(label: Text(&quot;View&quot;), options: options, selection: $selection)</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsycheSelection.swift</code></li></ul><span hidden>segmented control 切换</span></article>
-<article id="example-fields" data-group="code"><div class="eyebrow">组件用法  /  06</div><h1 tabindex="-1">文本输入</h1><p class="intro">输入与设置 · 单行、多行、地址、密钥和校验</p>
-            <div class="names"><code>PsycheField</code><code>PsycheFieldFeedback</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>PsycheField(label: Text(&quot;Name&quot;), text: $name,
-            placeholder: Text(&quot;Display name&quot;), feedback: feedback)</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsycheFields.swift</code></li></ul><span hidden>TextField SecureField 密码 错误</span></article>
-<article id="example-search" data-group="code"><div class="eyebrow">组件用法  /  07</div><h1 tabindex="-1">搜索框</h1><p class="intro">输入与设置 · 实时过滤、无结果和清除</p>
-            <div class="names"><code>PsycheSearchField</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>PsycheSearchField(query: $query, prompt: Text(&quot;Search&quot;), floating: true)</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsycheFields.swift</code></li></ul><span hidden>search bar 关键词</span></article>
-<article id="example-effort" data-group="code"><div class="eyebrow">组件用法  /  08</div><h1 tabindex="-1">开关与强度</h1><p class="intro">输入与设置 · 思考强度条的金色粒子、石纹与分档吸附</p>
-            <div class="names"><code>PsycheControlRow</code><code>PsycheEffortPicker</code><code>BotThinkingControl</code><code>ThinkingGoldRail</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>@State private var effort: ThinkingLevel? = .medium
-
-var body: some View {
-    PsycheEffortPicker(levels: [.low, .medium, .high], selection: $effort)
-}</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsycheFields.swift</code></li><li><code>Components/PsycheSelection.swift</code></li></ul><span hidden>Toggle reasoning 思考强度 金色流光 大理石</span></article>
-<article id="example-settings" data-group="code"><div class="eyebrow">组件用法  /  09</div><h1 tabindex="-1">设置分组</h1><p class="intro">输入与设置 · 跳转行、操作行、开关和页脚</p>
-            <div class="names"><code>PsycheSettingsSection</code><code>PsycheSettingsNavRow</code><code>PsycheSettingsActionRow</code><code>PsycheSettingsToggleRow</code><code>PsycheSettingsDivider</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>PsycheSettingsSection(&quot;General&quot;) {
-    PsycheSettingsToggleRow(&quot;Show previews&quot;, isOn: $showPreviews)
-}
-.psycheSettingsScope()</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>PsycheSettingsRows.swift</code></li></ul><span hidden>form 表单</span></article>
-<article id="example-layout" data-group="code"><div class="eyebrow">组件用法  /  10</div><h1 tabindex="-1">卡片与分组</h1><p class="intro">结构与内容 · 内容表面、内嵌层和单像素分隔</p>
-            <div class="names"><code>PsycheCard</code><code>PsycheSection</code><code>PsycheRule</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>PsycheSection(title: Text(&quot;Summary&quot;)) {
-    PsycheCard { summary }
-}</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsycheStructure.swift</code></li></ul><span hidden>divider separator 容器</span></article>
-<article id="example-navigation" data-group="code"><div class="eyebrow">组件用法  /  11</div><h1 tabindex="-1">标题栏与列表</h1><p class="intro">结构与内容 · 返回、更多、摘要值和次级入口</p>
-            <div class="names"><code>PsycheBar</code><code>PsycheListRow</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>NavigationLink {
-    destination
-} label: {
-    PsycheListRow(title: Text(&quot;Files&quot;), icon: .folder, disclosure: true)
-}
-.buttonStyle(PsychePressableButtonStyle())</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsycheStructure.swift</code></li></ul><span hidden>NavigationLink toolbar 导航</span></article>
-<article id="example-files" data-group="code"><div class="eyebrow">组件用法  /  12</div><h1 tabindex="-1">文件与附件</h1><p class="intro">结构与内容 · 类型图标、长文件名、传输和移除</p>
-            <div class="names"><code>PsycheFileRow</code><code>PsycheFileTypeIconView</code><code>PsycheProgressBar</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>PsycheFileRow(name: file.name, progress: progress, open: open, remove: remove)</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsycheStructure.swift</code></li><li><code>PsycheIcons.swift</code></li><li><code>PsycheSurfaces.swift</code></li></ul><span hidden>attachment pdf 图片 附件 目录</span></article>
-<article id="example-artwork" data-group="code"><div class="eyebrow">组件用法  /  13</div><h1 tabindex="-1">媒体与查看器</h1><p class="intro">结构与内容 · 缩略图、全屏查看、缩放与关闭</p>
-            <div class="names"><code>PsycheMediaTile</code><code>PsycheMediaViewer</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>PsycheMediaTile(thumbnail: thumbnail, label: description, open: open)</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsycheMedia.swift</code></li></ul><span hidden>image photo 图片 预览</span></article>
-<article id="example-status" data-group="code"><div class="eyebrow">组件用法  /  14</div><h1 tabindex="-1">状态与未读</h1><p class="intro">状态与反馈 · 任务状态和未读数量分别表达</p>
-            <div class="names"><code>PsycheStatusBadge</code><code>PsycheConversationStatus</code><code>PsycheUnreadCount</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>PsycheStatusBadge(title: Text(&quot;Scheduled&quot;), icon: .clock)</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsycheConversation.swift</code></li><li><code>Components/PsycheFeedback.swift</code></li></ul><span hidden>计数 badge</span></article>
-<article id="example-loading" data-group="code"><div class="eyebrow">组件用法  /  15</div><h1 tabindex="-1">加载与恢复</h1><p class="intro">状态与反馈 · 骨架、空内容、失败重试和进度</p>
-            <div class="names"><code>PsycheLoadable</code><code>PsycheSkeletonView</code><code>PsycheShimmeringText</code><code>PsycheProgressBar</code><code>PsycheEmptyState</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>PsycheLoadable(phase: phase, empty: emptyState, retry: refresh) {
-    results
-}</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsycheFeedback.swift</code></li><li><code>PsycheSkeleton.swift</code></li><li><code>PsycheSurfaces.swift</code></li></ul><span hidden>loading error empty</span></article>
-<article id="example-notices" data-group="code"><div class="eyebrow">组件用法  /  16</div><h1 tabindex="-1">提示与回执</h1><p class="intro">状态与反馈 · 持续提示、短消息和可执行的恢复操作</p>
-            <div class="names"><code>PsycheNotice</code><code>PsycheTransientNotice</code><code>psycheTransientNotice</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>PsycheNotice(title: Text(&quot;Upload failed&quot;), message: reason,
-             tone: .error, actionTitle: Text(&quot;Retry&quot;), action: retry)</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsycheFeedback.swift</code></li></ul><span hidden>toast banner feedback</span></article>
-<article id="example-sheets" data-group="code"><div class="eyebrow">组件用法  /  17</div><h1 tabindex="-1">系统面板</h1><p class="intro">面板与弹窗 · 短表单、可搜索选择器和长编辑器</p>
-            <div class="names"><code>PsycheFittedSheet</code><code>PsycheChoiceSheet</code><code>PsycheEditorSheet</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>.sheet(isPresented: $isEditing) {
-    PsycheEditorSheet(title: Text(&quot;Rename&quot;), value: name,
-                      validate: isValid, save: save) { draft in
-        PsycheField(label: Text(&quot;Name&quot;), text: draft)
-    }
-}</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsychePanels.swift</code></li><li><code>PsycheFloatingGlassSheet.swift</code></li></ul><span hidden>sheet detent 弹层 保存</span></article>
-<article id="example-floating" data-group="code"><div class="eyebrow">组件用法  /  18</div><h1 tabindex="-1">悬浮面板</h1><p class="intro">面板与弹窗 · 点按背景、下拉或按关闭键退出</p>
-            <div class="names"><code>psycheFloatingPanel</code><code>psycheFloatingGlassSheet</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>.psycheFloatingPanel(isPresented: $shown, title: Text(&quot;Model&quot;)) {
-    PsycheChoiceList(options: options, selection: $model)
-}</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsychePanels.swift</code></li><li><code>PsycheFloatingGlassSheet.swift</code></li></ul><span hidden>glass sheet 液态 玻璃</span></article>
-<article id="example-confirmations" data-group="code"><div class="eyebrow">组件用法  /  19</div><h1 tabindex="-1">确认与撤销</h1><p class="intro">面板与弹窗 · 需要明确决定时才中断当前任务</p>
-            <div class="names"><code>Alert</code><code>confirmationDialog</code><code>PsycheNotice</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>.confirmationDialog(&quot;Delete this item?&quot;, isPresented: $confirm,
-                    titleVisibility: .visible) {
-    Button(&quot;Delete&quot;, role: .destructive, action: delete)
-    Button(&quot;Cancel&quot;, role: .cancel) {}
-}</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsycheFeedback.swift</code></li></ul><span hidden>删除 alert 确认框</span></article>
-<article id="example-conversations" data-group="code"><div class="eyebrow">组件用法  /  20</div><h1 tabindex="-1">会话与置顶</h1><p class="intro">会话与任务 · 单聊、群聊、待处理和未读</p>
-            <div class="names"><code>PsycheConversationRow</code><code>PsychePinnedConversation</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>PsycheConversationRow(title: name, summary: lastMessage,
-                      date: date, status: status, unread: count) {
-    avatar
-}</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsycheConversation.swift</code></li></ul><span hidden>home conversation 首页</span></article>
-<article id="example-bubbles" data-group="code"><div class="eyebrow">组件用法  /  21</div><h1 tabindex="-1">消息气泡</h1><p class="intro">会话与任务 · 连续消息、间隔、时间和头像列</p>
-            <div class="names"><code>PsycheMessageBubble</code><code>BubbleGroups</code><code>ChatBubbleShape</code><code>BotBubbleColumn</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>PsycheMessageBubble(side: .incoming, message: bodyText,
-                    sender: name, neighbors: group) { avatar }</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsycheConversation.swift</code></li></ul><span hidden>chat 气泡 分组</span></article>
-<article id="example-composer" data-group="code"><div class="eyebrow">组件用法  /  22</div><h1 tabindex="-1">消息输入栏</h1><p class="intro">会话与任务 · 草稿、多行、附件、发送和停止</p>
-            <div class="names"><code>PsycheComposer</code><code>ComposerInputRowLayout</code><code>ComposerSurface</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>PsycheComposer(draft: $draft, hasAttachment: hasAttachment,
-               add: attach, stop: isRunning ? stop : nil, send: send)</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsycheConversation.swift</code></li></ul><span hidden>chat input 发送框</span></article>
-<article id="example-tools" data-group="code"><div class="eyebrow">组件用法  /  23</div><h1 tabindex="-1">工具与代码</h1><p class="intro">会话与任务 · 折叠执行过程、代码选择和复制</p>
-            <div class="names"><code>PsycheToolCard</code><code>PsycheCodeBlock</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>PsycheToolCard(title: name, summary: status, expanded: $expanded) {
-    PsycheCodeBlock(text: safeOutput, wraps: true)
-}</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsycheTasks.swift</code></li></ul><span hidden>tool Markdown 结果</span></article>
-<article id="example-approvals" data-group="code"><div class="eyebrow">组件用法  /  24</div><h1 tabindex="-1">工具授权</h1><p class="intro">会话与任务 · 一次性决定和请求失效后的回执</p>
-            <div class="names"><code>PsycheApprovalCard</code><code>PsycheApprovalState</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>PsycheApprovalCard(requestID: id, title: title, summary: safeSummary,
-                   state: state, decide: resolve) {
-    EmptyView()
-}</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsycheTasks.swift</code></li></ul><span hidden>approval permission 收件箱</span></article>
-<article id="example-symbols" data-group="code"><div class="eyebrow">组件用法  /  25</div><h1 tabindex="-1">图标浏览器</h1><p class="intro">图标与角色 · 按资源名、系统别名和用途查找</p>
-            <div class="names"><code>PsycheIconView</code><code>PsycheGlyphCatalog</code><code>PsycheGlyphView</code><code>PsycheFileTypeIconView</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>PsycheIconView(.chatBubbles, size: PsycheIconMetrics.action)</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>PsycheGlyphCatalog.swift</code></li><li><code>PsycheIcons.swift</code></li></ul><span hidden>icon svg symbol 文件</span></article>
-<article id="example-portraits" data-group="code"><div class="eyebrow">组件用法  /  26</div><h1 tabindex="-1">Olympus 角色</h1><p class="intro">图标与角色 · 角色、动作和群头像轮廓</p>
-            <div class="names"><code>PsychePortrait</code><code>PsychePortraitGroup</code><code>OlympusMotion</code></div>
-            <div class="codecard"><div class="codehead"><b>SwiftUI</b>
-              <button type="button" data-example>复制片段</button></div>
-              <pre><code>PsychePortrait(shape: .psyche, size: HomeDockMetrics.rowAvatarSize)
-PsychePortraitGroup(faces: [.iris, .atlas], size: HomeDockMetrics.rowAvatarSize)</code></pre></div>
-            <p class="note">将片段放在对应的页面中。绑定、模型和动作由调用页面提供。</p>
-            <h3>实现位置</h3><p>从 <code>src/ios/Views/DesignSystem/</code> 进入</p>
-            <ul class="paths"><li><code>Components/PsychePortrait.swift</code></li></ul><span hidden>Bot Bloub avatar 头像 希腊</span></article>
-<article id="color-1" data-group="palette"><div class="eyebrow">颜色  /  01</div><h1 tabindex="-1">内容表面</h1><p class="intro">左侧为浅色，右侧为深色。点按色值复制，八位色值的末两位表示透明度。</p><div class="color"><code>bgCanvas</code><div class="pair"><button class="light" data-copy="#FFFFFF" aria-label="复制浅色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>浅色</small>#FFFFFF</span></button><button class="dark" data-copy="#141414" aria-label="复制深色值 #141414"><i style="background-color:#141414"></i><span><small>深色</small>#141414</span></button></div></div><div class="color"><code>bgCanvasSubtle</code><div class="pair"><button class="light" data-copy="#FCFCFC" aria-label="复制浅色值 #FCFCFC"><i style="background-color:#FCFCFC"></i><span><small>浅色</small>#FCFCFC</span></button><button class="dark" data-copy="#171717" aria-label="复制深色值 #171717"><i style="background-color:#171717"></i><span><small>深色</small>#171717</span></button></div></div><div class="color"><code>bgPrimary</code><div class="pair"><button class="light" data-copy="#FFFFFF" aria-label="复制浅色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>浅色</small>#FFFFFF</span></button><button class="dark" data-copy="#212121" aria-label="复制深色值 #212121"><i style="background-color:#212121"></i><span><small>深色</small>#212121</span></button></div></div><div class="color"><code>bgSecondary</code><div class="pair"><button class="light" data-copy="#E8E8E8" aria-label="复制浅色值 #E8E8E8"><i style="background-color:#E8E8E8"></i><span><small>浅色</small>#E8E8E8</span></button><button class="dark" data-copy="#303030" aria-label="复制深色值 #303030"><i style="background-color:#303030"></i><span><small>深色</small>#303030</span></button></div></div><div class="color"><code>bgTertiary</code><div class="pair"><button class="light" data-copy="#F3F3F3" aria-label="复制浅色值 #F3F3F3"><i style="background-color:#F3F3F3"></i><span><small>浅色</small>#F3F3F3</span></button><button class="dark" data-copy="#414141" aria-label="复制深色值 #414141"><i style="background-color:#414141"></i><span><small>深色</small>#414141</span></button></div></div><div class="color"><code>bgElevatedPrimary</code><div class="pair"><button class="light" data-copy="#FFFFFF" aria-label="复制浅色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>浅色</small>#FFFFFF</span></button><button class="dark" data-copy="#303030" aria-label="复制深色值 #303030"><i style="background-color:#303030"></i><span><small>深色</small>#303030</span></button></div></div><div class="color"><code>bgGrouped</code><div class="pair"><button class="light" data-copy="#F2F2F7" aria-label="复制浅色值 #F2F2F7"><i style="background-color:#F2F2F7"></i><span><small>浅色</small>#F2F2F7</span></button><button class="dark" data-copy="#16171B" aria-label="复制深色值 #16171B"><i style="background-color:#16171B"></i><span><small>深色</small>#16171B</span></button></div></div><div class="color"><code>bgGroupedSurface</code><div class="pair"><button class="light" data-copy="#FFFFFF" aria-label="复制浅色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>浅色</small>#FFFFFF</span></button><button class="dark" data-copy="#2C2C2E" aria-label="复制深色值 #2C2C2E"><i style="background-color:#2C2C2E"></i><span><small>深色</small>#2C2C2E</span></button></div></div><div class="color"><code>bgListIcon</code><div class="pair"><button class="light" data-copy="#F9F9F9" aria-label="复制浅色值 #F9F9F9"><i style="background-color:#F9F9F9"></i><span><small>浅色</small>#F9F9F9</span></button><button class="dark" data-copy="#181818" aria-label="复制深色值 #181818"><i style="background-color:#181818"></i><span><small>深色</small>#181818</span></button></div></div><div class="color"><code>bgUserBubble</code><div class="pair"><button class="light" data-copy="#0000000D" aria-label="复制浅色值 #0000000D"><i style="background-color:#0000000D"></i><span><small>浅色</small>#0000000D</span></button><button class="dark" data-copy="#FFFFFF21" aria-label="复制深色值 #FFFFFF21"><i style="background-color:#FFFFFF21"></i><span><small>深色</small>#FFFFFF21</span></button></div></div><div class="color"><code>bgCodeBlock</code><div class="pair"><button class="light" data-copy="#F8F8F8" aria-label="复制浅色值 #F8F8F8"><i style="background-color:#F8F8F8"></i><span><small>浅色</small>#F8F8F8</span></button><button class="dark" data-copy="#212121" aria-label="复制深色值 #212121"><i style="background-color:#212121"></i><span><small>深色</small>#212121</span></button></div></div><div class="color"><code>bgInlineCode</code><div class="pair"><button class="light" data-copy="#F2F2F7" aria-label="复制浅色值 #F2F2F7"><i style="background-color:#F2F2F7"></i><span><small>浅色</small>#F2F2F7</span></button><button class="dark" data-copy="#3A3A3C" aria-label="复制深色值 #3A3A3C"><i style="background-color:#3A3A3C"></i><span><small>深色</small>#3A3A3C</span></button></div></div><div class="color"><code>bgScrim</code><div class="pair"><button class="light" data-copy="#E3E3E380" aria-label="复制浅色值 #E3E3E380"><i style="background-color:#E3E3E380"></i><span><small>浅色</small>#E3E3E380</span></button><button class="dark" data-copy="#0D0D0D80" aria-label="复制深色值 #0D0D0D80"><i style="background-color:#0D0D0D80"></i><span><small>深色</small>#0D0D0D80</span></button></div></div><div class="color"><code>bgProgressTrack</code><div class="pair"><button class="light" data-copy="#0D0D0D1F" aria-label="复制浅色值 #0D0D0D1F"><i style="background-color:#0D0D0D1F"></i><span><small>浅色</small>#0D0D0D1F</span></button><button class="dark" data-copy="#FFFFFF29" aria-label="复制深色值 #FFFFFF29"><i style="background-color:#FFFFFF29"></i><span><small>深色</small>#FFFFFF29</span></button></div></div></article>
-<article id="color-2" data-group="palette"><div class="eyebrow">颜色  /  02</div><h1 tabindex="-1">边界与分隔</h1><p class="intro">左侧为浅色，右侧为深色。点按色值复制，八位色值的末两位表示透明度。</p><div class="color"><code>borderLight</code><div class="pair"><button class="light" data-copy="#0D0D0D0D" aria-label="复制浅色值 #0D0D0D0D"><i style="background-color:#0D0D0D0D"></i><span><small>浅色</small>#0D0D0D0D</span></button><button class="dark" data-copy="#FFFFFF0D" aria-label="复制深色值 #FFFFFF0D"><i style="background-color:#FFFFFF0D"></i><span><small>深色</small>#FFFFFF0D</span></button></div></div><div class="color"><code>borderDefault</code><div class="pair"><button class="light" data-copy="#0D0D0D1A" aria-label="复制浅色值 #0D0D0D1A"><i style="background-color:#0D0D0D1A"></i><span><small>浅色</small>#0D0D0D1A</span></button><button class="dark" data-copy="#FFFFFF26" aria-label="复制深色值 #FFFFFF26"><i style="background-color:#FFFFFF26"></i><span><small>深色</small>#FFFFFF26</span></button></div></div><div class="color"><code>borderHeavy</code><div class="pair"><button class="light" data-copy="#0D0D0D26" aria-label="复制浅色值 #0D0D0D26"><i style="background-color:#0D0D0D26"></i><span><small>浅色</small>#0D0D0D26</span></button><button class="dark" data-copy="#FFFFFF33" aria-label="复制深色值 #FFFFFF33"><i style="background-color:#FFFFFF33"></i><span><small>深色</small>#FFFFFF33</span></button></div></div><div class="color"><code>borderInput</code><div class="pair"><button class="light" data-copy="#EBEBEB" aria-label="复制浅色值 #EBEBEB"><i style="background-color:#EBEBEB"></i><span><small>浅色</small>#EBEBEB</span></button><button class="dark" data-copy="#FFFFFF26" aria-label="复制深色值 #FFFFFF26"><i style="background-color:#FFFFFF26"></i><span><small>深色</small>#FFFFFF26</span></button></div></div><div class="color"><code>borderListIcon</code><div class="pair"><button class="light" data-copy="#0D0D0D1A" aria-label="复制浅色值 #0D0D0D1A"><i style="background-color:#0D0D0D1A"></i><span><small>浅色</small>#0D0D0D1A</span></button><button class="dark" data-copy="#FFFFFF1F" aria-label="复制深色值 #FFFFFF1F"><i style="background-color:#FFFFFF1F"></i><span><small>深色</small>#FFFFFF1F</span></button></div></div><div class="color"><code>separator</code><div class="pair"><button class="light" data-copy="#E8E8E8" aria-label="复制浅色值 #E8E8E8"><i style="background-color:#E8E8E8"></i><span><small>浅色</small>#E8E8E8</span></button><button class="dark" data-copy="#38383B" aria-label="复制深色值 #38383B"><i style="background-color:#38383B"></i><span><small>深色</small>#38383B</span></button></div></div></article>
+            <p class="note">绑定、模型和动作由调用页面提供。</p>
+            <h3>实现位置</h3><p><code>Views/DesignSystem/Components/PsycheStructure.swift</code></p></article>
+<article id="color-1" data-group="palette"><div class="eyebrow">颜色  /  01</div><h1 tabindex="-1">内容表面</h1><p class="intro">左侧为浅色，右侧为深色。点按色值复制，八位色值的末两位表示透明度。</p><div class="color"><code>bgCanvas</code><div class="pair"><button class="light" data-copy="#FFFFFF" aria-label="复制浅色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>浅色</small>#FFFFFF</span></button><button class="dark" data-copy="#141414" aria-label="复制深色值 #141414"><i style="background-color:#141414"></i><span><small>深色</small>#141414</span></button></div></div><div class="color"><code>bgCanvasSubtle</code><div class="pair"><button class="light" data-copy="#FCFCFC" aria-label="复制浅色值 #FCFCFC"><i style="background-color:#FCFCFC"></i><span><small>浅色</small>#FCFCFC</span></button><button class="dark" data-copy="#171717" aria-label="复制深色值 #171717"><i style="background-color:#171717"></i><span><small>深色</small>#171717</span></button></div></div><div class="color"><code>bgPrimary</code><div class="pair"><button class="light" data-copy="#FFFFFF" aria-label="复制浅色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>浅色</small>#FFFFFF</span></button><button class="dark" data-copy="#212121" aria-label="复制深色值 #212121"><i style="background-color:#212121"></i><span><small>深色</small>#212121</span></button></div></div><div class="color"><code>bgSecondary</code><div class="pair"><button class="light" data-copy="#E8E8E8" aria-label="复制浅色值 #E8E8E8"><i style="background-color:#E8E8E8"></i><span><small>浅色</small>#E8E8E8</span></button><button class="dark" data-copy="#303030" aria-label="复制深色值 #303030"><i style="background-color:#303030"></i><span><small>深色</small>#303030</span></button></div></div><div class="color"><code>bgTertiary</code><div class="pair"><button class="light" data-copy="#F3F3F3" aria-label="复制浅色值 #F3F3F3"><i style="background-color:#F3F3F3"></i><span><small>浅色</small>#F3F3F3</span></button><button class="dark" data-copy="#414141" aria-label="复制深色值 #414141"><i style="background-color:#414141"></i><span><small>深色</small>#414141</span></button></div></div><div class="color"><code>bgElevatedPrimary</code><div class="pair"><button class="light" data-copy="#FFFFFF" aria-label="复制浅色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>浅色</small>#FFFFFF</span></button><button class="dark" data-copy="#303030" aria-label="复制深色值 #303030"><i style="background-color:#303030"></i><span><small>深色</small>#303030</span></button></div></div><div class="color"><code>bgGrouped</code><div class="pair"><button class="light" data-copy="#F2F2F7" aria-label="复制浅色值 #F2F2F7"><i style="background-color:#F2F2F7"></i><span><small>浅色</small>#F2F2F7</span></button><button class="dark" data-copy="#16171B" aria-label="复制深色值 #16171B"><i style="background-color:#16171B"></i><span><small>深色</small>#16171B</span></button></div></div><div class="color"><code>bgGroupedSurface</code><div class="pair"><button class="light" data-copy="#FFFFFF" aria-label="复制浅色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>浅色</small>#FFFFFF</span></button><button class="dark" data-copy="#2C2C2E" aria-label="复制深色值 #2C2C2E"><i style="background-color:#2C2C2E"></i><span><small>深色</small>#2C2C2E</span></button></div></div><div class="color"><code>bgListIcon</code><div class="pair"><button class="light" data-copy="#F9F9F9" aria-label="复制浅色值 #F9F9F9"><i style="background-color:#F9F9F9"></i><span><small>浅色</small>#F9F9F9</span></button><button class="dark" data-copy="#181818" aria-label="复制深色值 #181818"><i style="background-color:#181818"></i><span><small>深色</small>#181818</span></button></div></div><div class="color"><code>bgUserBubble</code><div class="pair"><button class="light" data-copy="#000000" aria-label="复制浅色值 #000000"><i style="background-color:#000000"></i><span><small>浅色</small>#000000</span></button><button class="dark" data-copy="#3A3A3C" aria-label="复制深色值 #3A3A3C"><i style="background-color:#3A3A3C"></i><span><small>深色</small>#3A3A3C</span></button></div></div><div class="color"><code>bgRecess</code><div class="pair"><button class="light" data-copy="#2424240E" aria-label="复制浅色值 #2424240E"><i style="background-color:#2424240E"></i><span><small>浅色</small>#2424240E</span></button><button class="dark" data-copy="#FFFFFF13" aria-label="复制深色值 #FFFFFF13"><i style="background-color:#FFFFFF13"></i><span><small>深色</small>#FFFFFF13</span></button></div></div><div class="color"><code>settingsCardFill</code><div class="pair"><button class="light" data-copy="#FFFFFF" aria-label="复制浅色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>浅色</small>#FFFFFF</span></button><button class="dark" data-copy="#1F1F1F" aria-label="复制深色值 #1F1F1F"><i style="background-color:#1F1F1F"></i><span><small>深色</small>#1F1F1F</span></button></div></div><div class="color"><code>mediaBadgeScrim</code><div class="pair"><button class="light" data-copy="#00000080" aria-label="复制浅色值 #00000080"><i style="background-color:#00000080"></i><span><small>浅色</small>#00000080</span></button><button class="dark" data-copy="#00000080" aria-label="复制深色值 #00000080"><i style="background-color:#00000080"></i><span><small>深色</small>#00000080</span></button></div></div><div class="color"><code>bgCodeBlock</code><div class="pair"><button class="light" data-copy="#F8F8F8" aria-label="复制浅色值 #F8F8F8"><i style="background-color:#F8F8F8"></i><span><small>浅色</small>#F8F8F8</span></button><button class="dark" data-copy="#212121" aria-label="复制深色值 #212121"><i style="background-color:#212121"></i><span><small>深色</small>#212121</span></button></div></div><div class="color"><code>bgInlineCode</code><div class="pair"><button class="light" data-copy="#F2F2F7" aria-label="复制浅色值 #F2F2F7"><i style="background-color:#F2F2F7"></i><span><small>浅色</small>#F2F2F7</span></button><button class="dark" data-copy="#3A3A3C" aria-label="复制深色值 #3A3A3C"><i style="background-color:#3A3A3C"></i><span><small>深色</small>#3A3A3C</span></button></div></div><div class="color"><code>bgScrim</code><div class="pair"><button class="light" data-copy="#E3E3E380" aria-label="复制浅色值 #E3E3E380"><i style="background-color:#E3E3E380"></i><span><small>浅色</small>#E3E3E380</span></button><button class="dark" data-copy="#0D0D0D80" aria-label="复制深色值 #0D0D0D80"><i style="background-color:#0D0D0D80"></i><span><small>深色</small>#0D0D0D80</span></button></div></div><div class="color"><code>bgProgressTrack</code><div class="pair"><button class="light" data-copy="#0D0D0D1F" aria-label="复制浅色值 #0D0D0D1F"><i style="background-color:#0D0D0D1F"></i><span><small>浅色</small>#0D0D0D1F</span></button><button class="dark" data-copy="#FFFFFF29" aria-label="复制深色值 #FFFFFF29"><i style="background-color:#FFFFFF29"></i><span><small>深色</small>#FFFFFF29</span></button></div></div></article>
+<article id="color-2" data-group="palette"><div class="eyebrow">颜色  /  02</div><h1 tabindex="-1">边界与分隔</h1><p class="intro">左侧为浅色，右侧为深色。点按色值复制，八位色值的末两位表示透明度。</p><div class="color"><code>hairline</code><div class="pair"><button class="light" data-copy="#0000001A" aria-label="复制浅色值 #0000001A"><i style="background-color:#0000001A"></i><span><small>浅色</small>#0000001A</span></button><button class="dark" data-copy="#FFFFFF24" aria-label="复制深色值 #FFFFFF24"><i style="background-color:#FFFFFF24"></i><span><small>深色</small>#FFFFFF24</span></button></div></div><div class="color"><code>settingsDivider</code><div class="pair"><button class="light" data-copy="#00000024" aria-label="复制浅色值 #00000024"><i style="background-color:#00000024"></i><span><small>浅色</small>#00000024</span></button><button class="dark" data-copy="#FFFFFF2E" aria-label="复制深色值 #FFFFFF2E"><i style="background-color:#FFFFFF2E"></i><span><small>深色</small>#FFFFFF2E</span></button></div></div><div class="color"><code>borderLight</code><div class="pair"><button class="light" data-copy="#0D0D0D0D" aria-label="复制浅色值 #0D0D0D0D"><i style="background-color:#0D0D0D0D"></i><span><small>浅色</small>#0D0D0D0D</span></button><button class="dark" data-copy="#FFFFFF0D" aria-label="复制深色值 #FFFFFF0D"><i style="background-color:#FFFFFF0D"></i><span><small>深色</small>#FFFFFF0D</span></button></div></div><div class="color"><code>borderDefault</code><div class="pair"><button class="light" data-copy="#0D0D0D1A" aria-label="复制浅色值 #0D0D0D1A"><i style="background-color:#0D0D0D1A"></i><span><small>浅色</small>#0D0D0D1A</span></button><button class="dark" data-copy="#FFFFFF26" aria-label="复制深色值 #FFFFFF26"><i style="background-color:#FFFFFF26"></i><span><small>深色</small>#FFFFFF26</span></button></div></div><div class="color"><code>borderHeavy</code><div class="pair"><button class="light" data-copy="#0D0D0D26" aria-label="复制浅色值 #0D0D0D26"><i style="background-color:#0D0D0D26"></i><span><small>浅色</small>#0D0D0D26</span></button><button class="dark" data-copy="#FFFFFF33" aria-label="复制深色值 #FFFFFF33"><i style="background-color:#FFFFFF33"></i><span><small>深色</small>#FFFFFF33</span></button></div></div><div class="color"><code>borderInput</code><div class="pair"><button class="light" data-copy="#EBEBEB" aria-label="复制浅色值 #EBEBEB"><i style="background-color:#EBEBEB"></i><span><small>浅色</small>#EBEBEB</span></button><button class="dark" data-copy="#FFFFFF26" aria-label="复制深色值 #FFFFFF26"><i style="background-color:#FFFFFF26"></i><span><small>深色</small>#FFFFFF26</span></button></div></div><div class="color"><code>borderListIcon</code><div class="pair"><button class="light" data-copy="#0D0D0D1A" aria-label="复制浅色值 #0D0D0D1A"><i style="background-color:#0D0D0D1A"></i><span><small>浅色</small>#0D0D0D1A</span></button><button class="dark" data-copy="#FFFFFF1F" aria-label="复制深色值 #FFFFFF1F"><i style="background-color:#FFFFFF1F"></i><span><small>深色</small>#FFFFFF1F</span></button></div></div><div class="color"><code>separator</code><div class="pair"><button class="light" data-copy="#E8E8E8" aria-label="复制浅色值 #E8E8E8"><i style="background-color:#E8E8E8"></i><span><small>浅色</small>#E8E8E8</span></button><button class="dark" data-copy="#38383B" aria-label="复制深色值 #38383B"><i style="background-color:#38383B"></i><span><small>深色</small>#38383B</span></button></div></div></article>
 <article id="color-3" data-group="palette"><div class="eyebrow">颜色  /  03</div><h1 tabindex="-1">文字与图标</h1><p class="intro">左侧为浅色，右侧为深色。点按色值复制，八位色值的末两位表示透明度。</p><div class="color"><code>textPrimary</code><div class="pair"><button class="light" data-copy="#0D0D0D" aria-label="复制浅色值 #0D0D0D"><i style="background-color:#0D0D0D"></i><span><small>浅色</small>#0D0D0D</span></button><button class="dark" data-copy="#FFFFFF" aria-label="复制深色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>深色</small>#FFFFFF</span></button></div></div><div class="color"><code>textSecondary</code><div class="pair"><button class="light" data-copy="#5D5D5D" aria-label="复制浅色值 #5D5D5D"><i style="background-color:#5D5D5D"></i><span><small>浅色</small>#5D5D5D</span></button><button class="dark" data-copy="#CDCDCD" aria-label="复制深色值 #CDCDCD"><i style="background-color:#CDCDCD"></i><span><small>深色</small>#CDCDCD</span></button></div></div><div class="color"><code>textTertiary</code><div class="pair"><button class="light" data-copy="#8F8F8F" aria-label="复制浅色值 #8F8F8F"><i style="background-color:#8F8F8F"></i><span><small>浅色</small>#8F8F8F</span></button><button class="dark" data-copy="#AFAFAF" aria-label="复制深色值 #AFAFAF"><i style="background-color:#AFAFAF"></i><span><small>深色</small>#AFAFAF</span></button></div></div><div class="color"><code>textAccent</code><div class="pair"><button class="light" data-copy="#0D0D0D" aria-label="复制浅色值 #0D0D0D"><i style="background-color:#0D0D0D"></i><span><small>浅色</small>#0D0D0D</span></button><button class="dark" data-copy="#FFFFFF" aria-label="复制深色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>深色</small>#FFFFFF</span></button></div></div><div class="color"><code>textLink</code><div class="pair"><button class="light" data-copy="#0D0D0D" aria-label="复制浅色值 #0D0D0D"><i style="background-color:#0D0D0D"></i><span><small>浅色</small>#0D0D0D</span></button><button class="dark" data-copy="#FFFFFF" aria-label="复制深色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>深色</small>#FFFFFF</span></button></div></div><div class="color"><code>iconPrimary</code><div class="pair"><button class="light" data-copy="#0D0D0D" aria-label="复制浅色值 #0D0D0D"><i style="background-color:#0D0D0D"></i><span><small>浅色</small>#0D0D0D</span></button><button class="dark" data-copy="#FFFFFF" aria-label="复制深色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>深色</small>#FFFFFF</span></button></div></div><div class="color"><code>iconSecondary</code><div class="pair"><button class="light" data-copy="#5D5D5D" aria-label="复制浅色值 #5D5D5D"><i style="background-color:#5D5D5D"></i><span><small>浅色</small>#5D5D5D</span></button><button class="dark" data-copy="#CDCDCD" aria-label="复制深色值 #CDCDCD"><i style="background-color:#CDCDCD"></i><span><small>深色</small>#CDCDCD</span></button></div></div><div class="color"><code>iconTertiary</code><div class="pair"><button class="light" data-copy="#8F8F8F" aria-label="复制浅色值 #8F8F8F"><i style="background-color:#8F8F8F"></i><span><small>浅色</small>#8F8F8F</span></button><button class="dark" data-copy="#AFAFAF" aria-label="复制深色值 #AFAFAF"><i style="background-color:#AFAFAF"></i><span><small>深色</small>#AFAFAF</span></button></div></div><div class="color"><code>iconAccent</code><div class="pair"><button class="light" data-copy="#0D0D0D" aria-label="复制浅色值 #0D0D0D"><i style="background-color:#0D0D0D"></i><span><small>浅色</small>#0D0D0D</span></button><button class="dark" data-copy="#FFFFFF" aria-label="复制深色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>深色</small>#FFFFFF</span></button></div></div><div class="color"><code>iconDisclosure</code><div class="pair"><button class="light" data-copy="#8A8A8E" aria-label="复制浅色值 #8A8A8E"><i style="background-color:#8A8A8E"></i><span><small>浅色</small>#8A8A8E</span></button><button class="dark" data-copy="#9F9FA5" aria-label="复制深色值 #9F9FA5"><i style="background-color:#9F9FA5"></i><span><small>深色</small>#9F9FA5</span></button></div></div></article>
-<article id="color-4" data-group="palette"><div class="eyebrow">颜色  /  04</div><h1 tabindex="-1">操作与强调</h1><p class="intro">左侧为浅色，右侧为深色。点按色值复制，八位色值的末两位表示透明度。</p><div class="color"><code>glassButtonGold</code><div class="pair"><button class="light" data-copy="#FDD017" aria-label="复制浅色值 #FDD017"><i style="background-color:#FDD017"></i><span><small>浅色</small>#FDD017</span></button><button class="dark" data-copy="#FDD017" aria-label="复制深色值 #FDD017"><i style="background-color:#FDD017"></i><span><small>深色</small>#FDD017</span></button></div></div><div class="color"><code>messageHighlight</code><div class="pair"><button class="light" data-copy="#895B00" aria-label="复制浅色值 #895B00"><i style="background-color:#895B00"></i><span><small>浅色</small>#895B00</span></button><button class="dark" data-copy="#FDD017" aria-label="复制深色值 #FDD017"><i style="background-color:#FDD017"></i><span><small>深色</small>#FDD017</span></button></div></div><div class="color"><code>glassButtonLabel</code><div class="pair"><button class="light" data-copy="#1B1B18" aria-label="复制浅色值 #1B1B18"><i style="background-color:#1B1B18"></i><span><small>浅色</small>#1B1B18</span></button><button class="dark" data-copy="#1B1B18" aria-label="复制深色值 #1B1B18"><i style="background-color:#1B1B18"></i><span><small>深色</small>#1B1B18</span></button></div></div><div class="color"><code>interactivePrimaryBg</code><div class="pair"><button class="light" data-copy="#0D0D0D" aria-label="复制浅色值 #0D0D0D"><i style="background-color:#0D0D0D"></i><span><small>浅色</small>#0D0D0D</span></button><button class="dark" data-copy="#FFFFFF" aria-label="复制深色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>深色</small>#FFFFFF</span></button></div></div><div class="color"><code>interactivePrimaryLabel</code><div class="pair"><button class="light" data-copy="#FFFFFF" aria-label="复制浅色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>浅色</small>#FFFFFF</span></button><button class="dark" data-copy="#0D0D0D" aria-label="复制深色值 #0D0D0D"><i style="background-color:#0D0D0D"></i><span><small>深色</small>#0D0D0D</span></button></div></div><div class="color"><code>interactiveSecondaryBg</code><div class="pair"><button class="light" data-copy="#F3F3F3" aria-label="复制浅色值 #F3F3F3"><i style="background-color:#F3F3F3"></i><span><small>浅色</small>#F3F3F3</span></button><button class="dark" data-copy="#303030" aria-label="复制深色值 #303030"><i style="background-color:#303030"></i><span><small>深色</small>#303030</span></button></div></div><div class="color"><code>interactiveRowPress</code><div class="pair"><button class="light" data-copy="#F9F9F9" aria-label="复制浅色值 #F9F9F9"><i style="background-color:#F9F9F9"></i><span><small>浅色</small>#F9F9F9</span></button><button class="dark" data-copy="#181818" aria-label="复制深色值 #181818"><i style="background-color:#181818"></i><span><small>深色</small>#181818</span></button></div></div><div class="color"><code>interactiveControlDefault</code><div class="pair"><button class="light" data-copy="#CDCDCD" aria-label="复制浅色值 #CDCDCD"><i style="background-color:#CDCDCD"></i><span><small>浅色</small>#CDCDCD</span></button><button class="dark" data-copy="#414141" aria-label="复制深色值 #414141"><i style="background-color:#414141"></i><span><small>深色</small>#414141</span></button></div></div><div class="color"><code>interactiveProgressFill</code><div class="pair"><button class="light" data-copy="#0D0D0D" aria-label="复制浅色值 #0D0D0D"><i style="background-color:#0D0D0D"></i><span><small>浅色</small>#0D0D0D</span></button><button class="dark" data-copy="#FFFFFF" aria-label="复制深色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>深色</small>#FFFFFF</span></button></div></div><div class="color"><code>destructiveLabel</code><div class="pair"><button class="light" data-copy="#B41834" aria-label="复制浅色值 #B41834"><i style="background-color:#B41834"></i><span><small>浅色</small>#B41834</span></button><button class="dark" data-copy="#FF8583" aria-label="复制深色值 #FF8583"><i style="background-color:#FF8583"></i><span><small>深色</small>#FF8583</span></button></div></div></article>
-<article id="color-5" data-group="palette"><div class="eyebrow">颜色  /  05</div><h1 tabindex="-1">状态与加载</h1><p class="intro">左侧为浅色，右侧为深色。点按色值复制，八位色值的末两位表示透明度。</p><div class="color"><code>statusErrorBg</code><div class="pair"><button class="light" data-copy="#FFF0F0" aria-label="复制浅色值 #FFF0F0"><i style="background-color:#FFF0F0"></i><span><small>浅色</small>#FFF0F0</span></button><button class="dark" data-copy="#4D100E" aria-label="复制深色值 #4D100E"><i style="background-color:#4D100E"></i><span><small>深色</small>#4D100E</span></button></div></div><div class="color"><code>statusErrorText</code><div class="pair"><button class="light" data-copy="#FF002A" aria-label="复制浅色值 #FF002A"><i style="background-color:#FF002A"></i><span><small>浅色</small>#FF002A</span></button><button class="dark" data-copy="#FF8583" aria-label="复制深色值 #FF8583"><i style="background-color:#FF8583"></i><span><small>深色</small>#FF8583</span></button></div></div><div class="color"><code>statusSuccessBg</code><div class="pair"><button class="light" data-copy="#D9F4E4" aria-label="复制浅色值 #D9F4E4"><i style="background-color:#D9F4E4"></i><span><small>浅色</small>#D9F4E4</span></button><button class="dark" data-copy="#004F1F" aria-label="复制深色值 #004F1F"><i style="background-color:#004F1F"></i><span><small>深色</small>#004F1F</span></button></div></div><div class="color"><code>statusSuccessText</code><div class="pair"><button class="light" data-copy="#004F1F" aria-label="复制浅色值 #004F1F"><i style="background-color:#004F1F"></i><span><small>浅色</small>#004F1F</span></button><button class="dark" data-copy="#EDFAF2" aria-label="复制深色值 #EDFAF2"><i style="background-color:#EDFAF2"></i><span><small>深色</small>#EDFAF2</span></button></div></div><div class="color"><code>statusWarningBg</code><div class="pair"><button class="light" data-copy="#FFF5F0" aria-label="复制浅色值 #FFF5F0"><i style="background-color:#FFF5F0"></i><span><small>浅色</small>#FFF5F0</span></button><button class="dark" data-copy="#4A2206" aria-label="复制深色值 #4A2206"><i style="background-color:#4A2206"></i><span><small>深色</small>#4A2206</span></button></div></div><div class="color"><code>statusWarningText</code><div class="pair"><button class="light" data-copy="#E25507" aria-label="复制浅色值 #E25507"><i style="background-color:#E25507"></i><span><small>浅色</small>#E25507</span></button><button class="dark" data-copy="#FF9E6C" aria-label="复制深色值 #FF9E6C"><i style="background-color:#FF9E6C"></i><span><small>深色</small>#FF9E6C</span></button></div></div><div class="color"><code>connectionReady</code><div class="pair"><button class="light" data-copy="#1AC27D" aria-label="复制浅色值 #1AC27D"><i style="background-color:#1AC27D"></i><span><small>浅色</small>#1AC27D</span></button><button class="dark" data-copy="#1AC27D" aria-label="复制深色值 #1AC27D"><i style="background-color:#1AC27D"></i><span><small>深色</small>#1AC27D</span></button></div></div><div class="color"><code>streamingHighlight</code><div class="pair"><button class="light" data-copy="#0D0D0D" aria-label="复制浅色值 #0D0D0D"><i style="background-color:#0D0D0D"></i><span><small>浅色</small>#0D0D0D</span></button><button class="dark" data-copy="#FFFFFF" aria-label="复制深色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>深色</small>#FFFFFF</span></button></div></div><div class="color"><code>thinkingNeutral</code><div class="pair"><button class="light" data-copy="#8F8F8F" aria-label="复制浅色值 #8F8F8F"><i style="background-color:#8F8F8F"></i><span><small>浅色</small>#8F8F8F</span></button><button class="dark" data-copy="#AFAFAF" aria-label="复制深色值 #AFAFAF"><i style="background-color:#AFAFAF"></i><span><small>深色</small>#AFAFAF</span></button></div></div><div class="color"><code>loadingBg</code><div class="pair"><button class="light" data-copy="#EFEFF0" aria-label="复制浅色值 #EFEFF0"><i style="background-color:#EFEFF0"></i><span><small>浅色</small>#EFEFF0</span></button><button class="dark" data-copy="#303030" aria-label="复制深色值 #303030"><i style="background-color:#303030"></i><span><small>深色</small>#303030</span></button></div></div><div class="color"><code>loadingFg</code><div class="pair"><button class="light" data-copy="#FFFFFF" aria-label="复制浅色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>浅色</small>#FFFFFF</span></button><button class="dark" data-copy="#424242" aria-label="复制深色值 #424242"><i style="background-color:#424242"></i><span><small>深色</small>#424242</span></button></div></div></article>
+<article id="color-4" data-group="palette"><div class="eyebrow">颜色  /  04</div><h1 tabindex="-1">操作与强调</h1><p class="intro">左侧为浅色，右侧为深色。点按色值复制，八位色值的末两位表示透明度。</p><div class="color"><code>glassButtonGold</code><div class="pair"><button class="light" data-copy="#FDD017" aria-label="复制浅色值 #FDD017"><i style="background-color:#FDD017"></i><span><small>浅色</small>#FDD017</span></button><button class="dark" data-copy="#FDD017" aria-label="复制深色值 #FDD017"><i style="background-color:#FDD017"></i><span><small>深色</small>#FDD017</span></button></div></div><div class="color"><code>messageHighlight</code><div class="pair"><button class="light" data-copy="#895B00" aria-label="复制浅色值 #895B00"><i style="background-color:#895B00"></i><span><small>浅色</small>#895B00</span></button><button class="dark" data-copy="#FDD017" aria-label="复制深色值 #FDD017"><i style="background-color:#FDD017"></i><span><small>深色</small>#FDD017</span></button></div></div><div class="color"><code>glassButtonLabel</code><div class="pair"><button class="light" data-copy="#1B1B18" aria-label="复制浅色值 #1B1B18"><i style="background-color:#1B1B18"></i><span><small>浅色</small>#1B1B18</span></button><button class="dark" data-copy="#1B1B18" aria-label="复制深色值 #1B1B18"><i style="background-color:#1B1B18"></i><span><small>深色</small>#1B1B18</span></button></div></div><div class="color"><code>roomAccent</code><div class="pair"><button class="light" data-copy="#6746D9" aria-label="复制浅色值 #6746D9"><i style="background-color:#6746D9"></i><span><small>浅色</small>#6746D9</span></button><button class="dark" data-copy="#B6A5FF" aria-label="复制深色值 #B6A5FF"><i style="background-color:#B6A5FF"></i><span><small>深色</small>#B6A5FF</span></button></div></div><div class="color"><code>interactivePrimaryBg</code><div class="pair"><button class="light" data-copy="#0D0D0D" aria-label="复制浅色值 #0D0D0D"><i style="background-color:#0D0D0D"></i><span><small>浅色</small>#0D0D0D</span></button><button class="dark" data-copy="#FFFFFF" aria-label="复制深色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>深色</small>#FFFFFF</span></button></div></div><div class="color"><code>interactivePrimaryLabel</code><div class="pair"><button class="light" data-copy="#FFFFFF" aria-label="复制浅色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>浅色</small>#FFFFFF</span></button><button class="dark" data-copy="#0D0D0D" aria-label="复制深色值 #0D0D0D"><i style="background-color:#0D0D0D"></i><span><small>深色</small>#0D0D0D</span></button></div></div><div class="color"><code>interactiveSecondaryBg</code><div class="pair"><button class="light" data-copy="#F3F3F3" aria-label="复制浅色值 #F3F3F3"><i style="background-color:#F3F3F3"></i><span><small>浅色</small>#F3F3F3</span></button><button class="dark" data-copy="#303030" aria-label="复制深色值 #303030"><i style="background-color:#303030"></i><span><small>深色</small>#303030</span></button></div></div><div class="color"><code>interactiveRowPress</code><div class="pair"><button class="light" data-copy="#F9F9F9" aria-label="复制浅色值 #F9F9F9"><i style="background-color:#F9F9F9"></i><span><small>浅色</small>#F9F9F9</span></button><button class="dark" data-copy="#181818" aria-label="复制深色值 #181818"><i style="background-color:#181818"></i><span><small>深色</small>#181818</span></button></div></div><div class="color"><code>interactiveControlDefault</code><div class="pair"><button class="light" data-copy="#CDCDCD" aria-label="复制浅色值 #CDCDCD"><i style="background-color:#CDCDCD"></i><span><small>浅色</small>#CDCDCD</span></button><button class="dark" data-copy="#414141" aria-label="复制深色值 #414141"><i style="background-color:#414141"></i><span><small>深色</small>#414141</span></button></div></div><div class="color"><code>interactiveProgressFill</code><div class="pair"><button class="light" data-copy="#0D0D0D" aria-label="复制浅色值 #0D0D0D"><i style="background-color:#0D0D0D"></i><span><small>浅色</small>#0D0D0D</span></button><button class="dark" data-copy="#FFFFFF" aria-label="复制深色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>深色</small>#FFFFFF</span></button></div></div><div class="color"><code>glassErrorTint</code><div class="pair"><button class="light" data-copy="#DC26263D" aria-label="复制浅色值 #DC26263D"><i style="background-color:#DC26263D"></i><span><small>浅色</small>#DC26263D</span></button><button class="dark" data-copy="#D92D206B" aria-label="复制深色值 #D92D206B"><i style="background-color:#D92D206B"></i><span><small>深色</small>#D92D206B</span></button></div></div><div class="color"><code>destructiveLabel</code><div class="pair"><button class="light" data-copy="#B41834" aria-label="复制浅色值 #B41834"><i style="background-color:#B41834"></i><span><small>浅色</small>#B41834</span></button><button class="dark" data-copy="#FF8583" aria-label="复制深色值 #FF8583"><i style="background-color:#FF8583"></i><span><small>深色</small>#FF8583</span></button></div></div></article>
+<article id="color-5" data-group="palette"><div class="eyebrow">颜色  /  05</div><h1 tabindex="-1">代码差异</h1><p class="intro">左侧为浅色，右侧为深色。点按色值复制，八位色值的末两位表示透明度。</p><div class="color"><code>diffAddedBg</code><div class="pair"><button class="light" data-copy="#E5F8EB" aria-label="复制浅色值 #E5F8EB"><i style="background-color:#E5F8EB"></i><span><small>浅色</small>#E5F8EB</span></button><button class="dark" data-copy="#123822" aria-label="复制深色值 #123822"><i style="background-color:#123822"></i><span><small>深色</small>#123822</span></button></div></div><div class="color"><code>diffAddedText</code><div class="pair"><button class="light" data-copy="#146534" aria-label="复制浅色值 #146534"><i style="background-color:#146534"></i><span><small>浅色</small>#146534</span></button><button class="dark" data-copy="#9DE9B5" aria-label="复制深色值 #9DE9B5"><i style="background-color:#9DE9B5"></i><span><small>深色</small>#9DE9B5</span></button></div></div><div class="color"><code>diffRemovedBg</code><div class="pair"><button class="light" data-copy="#FFE9E9" aria-label="复制浅色值 #FFE9E9"><i style="background-color:#FFE9E9"></i><span><small>浅色</small>#FFE9E9</span></button><button class="dark" data-copy="#461E25" aria-label="复制深色值 #461E25"><i style="background-color:#461E25"></i><span><small>深色</small>#461E25</span></button></div></div><div class="color"><code>diffRemovedText</code><div class="pair"><button class="light" data-copy="#A51E30" aria-label="复制浅色值 #A51E30"><i style="background-color:#A51E30"></i><span><small>浅色</small>#A51E30</span></button><button class="dark" data-copy="#FFADB5" aria-label="复制深色值 #FFADB5"><i style="background-color:#FFADB5"></i><span><small>深色</small>#FFADB5</span></button></div></div><div class="color"><code>diffHunkBg</code><div class="pair"><button class="light" data-copy="#EAF1FC" aria-label="复制浅色值 #EAF1FC"><i style="background-color:#EAF1FC"></i><span><small>浅色</small>#EAF1FC</span></button><button class="dark" data-copy="#202F46" aria-label="复制深色值 #202F46"><i style="background-color:#202F46"></i><span><small>深色</small>#202F46</span></button></div></div><div class="color"><code>diffHunkText</code><div class="pair"><button class="light" data-copy="#304E7C" aria-label="复制浅色值 #304E7C"><i style="background-color:#304E7C"></i><span><small>浅色</small>#304E7C</span></button><button class="dark" data-copy="#B8D4FF" aria-label="复制深色值 #B8D4FF"><i style="background-color:#B8D4FF"></i><span><small>深色</small>#B8D4FF</span></button></div></div></article>
+<article id="color-6" data-group="palette"><div class="eyebrow">颜色  /  06</div><h1 tabindex="-1">状态与加载</h1><p class="intro">左侧为浅色，右侧为深色。点按色值复制，八位色值的末两位表示透明度。</p><div class="color"><code>statusErrorBg</code><div class="pair"><button class="light" data-copy="#FFF0F0" aria-label="复制浅色值 #FFF0F0"><i style="background-color:#FFF0F0"></i><span><small>浅色</small>#FFF0F0</span></button><button class="dark" data-copy="#4D100E" aria-label="复制深色值 #4D100E"><i style="background-color:#4D100E"></i><span><small>深色</small>#4D100E</span></button></div></div><div class="color"><code>statusErrorText</code><div class="pair"><button class="light" data-copy="#FF002A" aria-label="复制浅色值 #FF002A"><i style="background-color:#FF002A"></i><span><small>浅色</small>#FF002A</span></button><button class="dark" data-copy="#FF8583" aria-label="复制深色值 #FF8583"><i style="background-color:#FF8583"></i><span><small>深色</small>#FF8583</span></button></div></div><div class="color"><code>statusSuccessBg</code><div class="pair"><button class="light" data-copy="#D9F4E4" aria-label="复制浅色值 #D9F4E4"><i style="background-color:#D9F4E4"></i><span><small>浅色</small>#D9F4E4</span></button><button class="dark" data-copy="#004F1F" aria-label="复制深色值 #004F1F"><i style="background-color:#004F1F"></i><span><small>深色</small>#004F1F</span></button></div></div><div class="color"><code>statusSuccessText</code><div class="pair"><button class="light" data-copy="#004F1F" aria-label="复制浅色值 #004F1F"><i style="background-color:#004F1F"></i><span><small>浅色</small>#004F1F</span></button><button class="dark" data-copy="#EDFAF2" aria-label="复制深色值 #EDFAF2"><i style="background-color:#EDFAF2"></i><span><small>深色</small>#EDFAF2</span></button></div></div><div class="color"><code>statusWarningBg</code><div class="pair"><button class="light" data-copy="#FFF5F0" aria-label="复制浅色值 #FFF5F0"><i style="background-color:#FFF5F0"></i><span><small>浅色</small>#FFF5F0</span></button><button class="dark" data-copy="#4A2206" aria-label="复制深色值 #4A2206"><i style="background-color:#4A2206"></i><span><small>深色</small>#4A2206</span></button></div></div><div class="color"><code>statusWarningText</code><div class="pair"><button class="light" data-copy="#E25507" aria-label="复制浅色值 #E25507"><i style="background-color:#E25507"></i><span><small>浅色</small>#E25507</span></button><button class="dark" data-copy="#FF9E6C" aria-label="复制深色值 #FF9E6C"><i style="background-color:#FF9E6C"></i><span><small>深色</small>#FF9E6C</span></button></div></div><div class="color"><code>connectionReady</code><div class="pair"><button class="light" data-copy="#1AC27D" aria-label="复制浅色值 #1AC27D"><i style="background-color:#1AC27D"></i><span><small>浅色</small>#1AC27D</span></button><button class="dark" data-copy="#1AC27D" aria-label="复制深色值 #1AC27D"><i style="background-color:#1AC27D"></i><span><small>深色</small>#1AC27D</span></button></div></div><div class="color"><code>streamingHighlight</code><div class="pair"><button class="light" data-copy="#0D0D0D" aria-label="复制浅色值 #0D0D0D"><i style="background-color:#0D0D0D"></i><span><small>浅色</small>#0D0D0D</span></button><button class="dark" data-copy="#FFFFFF" aria-label="复制深色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>深色</small>#FFFFFF</span></button></div></div><div class="color"><code>thinkingNeutral</code><div class="pair"><button class="light" data-copy="#8F8F8F" aria-label="复制浅色值 #8F8F8F"><i style="background-color:#8F8F8F"></i><span><small>浅色</small>#8F8F8F</span></button><button class="dark" data-copy="#AFAFAF" aria-label="复制深色值 #AFAFAF"><i style="background-color:#AFAFAF"></i><span><small>深色</small>#AFAFAF</span></button></div></div><div class="color"><code>loadingBg</code><div class="pair"><button class="light" data-copy="#EFEFF0" aria-label="复制浅色值 #EFEFF0"><i style="background-color:#EFEFF0"></i><span><small>浅色</small>#EFEFF0</span></button><button class="dark" data-copy="#303030" aria-label="复制深色值 #303030"><i style="background-color:#303030"></i><span><small>深色</small>#303030</span></button></div></div><div class="color"><code>loadingFg</code><div class="pair"><button class="light" data-copy="#FFFFFF" aria-label="复制浅色值 #FFFFFF"><i style="background-color:#FFFFFF"></i><span><small>浅色</small>#FFFFFF</span></button><button class="dark" data-copy="#424242" aria-label="复制深色值 #424242"><i style="background-color:#424242"></i><span><small>深色</small>#424242</span></button></div></div></article>
       <nav class="pager" aria-label="上下节"><a id="prev" href="#chapter-01"></a><a id="next" href="#chapter-02"></a></nav>
-      <footer>Psyche UI　/　iOS · SwiftUI　/　1.0</footer>
+      <footer>Psyche UI　/　iOS · SwiftUI　/　2.0</footer>
     </main>
   </div>
   <div id="notice" role="status" aria-live="polite"></div>

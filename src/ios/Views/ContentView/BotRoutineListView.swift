@@ -21,10 +21,7 @@ struct BotRoutineListView: View {
             List {
                 if let errorMessage {
                     Section {
-                        Text(verbatim: errorMessage)
-                            .font(PsycheTypography.bodySmall)
-                            .foregroundStyle(PsycheColors.statusErrorText)
-                            .fixedSize(horizontal: false, vertical: true)
+                        PsycheNotice(title: Text(verbatim: errorMessage), tone: .error)
                     }
                     .settingsOutlinedListRows()
                 }
@@ -113,23 +110,13 @@ struct BotRoutineListView: View {
     // MARK: - Rows
 
     private var emptyState: some View {
-        VStack(alignment: .leading, spacing: PsycheSpacing.sm) {
-            Text("No routines yet")
-                .font(PsycheTypography.bodyMedium)
-                .foregroundStyle(PsycheColors.textPrimary)
-            Text("Create a routine to have this Bot check or do something on a schedule.")
-                .font(PsycheTypography.bodySmall)
-                .foregroundStyle(PsycheColors.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Button {
-                isPresentingCreate = true
-            } label: {
-                PsycheLabel("Create a routine", systemName: "plus")
-            }
-            .buttonStyle(PsycheSecondaryActionStyle())
-            .padding(.top, PsycheSpacing.xxs)
-        }
-        .padding(.vertical, PsycheSpacing.sm)
+        PsycheEmptyState(
+            icon: .calendar,
+            title: Text("No routines yet"),
+            message: Text("Create a routine to have this Bot check or do something on a schedule."),
+            actionTitle: Text("Create a routine"),
+            action: { isPresentingCreate = true }
+        )
     }
 
     private func routineRow(_ routine: BotRoutine) -> some View {
@@ -213,21 +200,19 @@ struct BotRoutineListView: View {
     }
 
     private func statusBadge(_ routine: BotRoutine) -> some View {
-        let label: String
-        let color: Color
+        let title: Text
+        let tone: PsycheTone
         if routine.isPaused {
-            label = AppLocalized("Paused")
-            color = PsycheColors.statusWarningText
+            title = Text("Paused")
+            tone = .warning
         } else if !routine.enabled {
-            label = AppLocalized("Disabled")
-            color = PsycheColors.textTertiary
+            title = Text("Disabled")
+            tone = .neutral
         } else {
-            label = AppLocalized("Active")
-            color = PsycheColors.textAccent
+            title = Text("Active")
+            tone = .success
         }
-        return Text(verbatim: label)
-            .font(PsycheTypography.labelSmall)
-            .foregroundStyle(color)
+        return PsycheStatusBadge(title: title, tone: tone)
     }
 
     private func scheduleText(_ schedule: BotRoutineSchedule) -> String {
@@ -379,10 +364,7 @@ private struct BotRoutineCreateSheet: View {
             List {
                 if let errorMessage {
                     Section {
-                        Text(verbatim: errorMessage)
-                            .font(PsycheTypography.bodySmall)
-                            .foregroundStyle(PsycheColors.statusErrorText)
-                            .fixedSize(horizontal: false, vertical: true)
+                        PsycheNotice(title: Text(verbatim: errorMessage), tone: .error)
                     }
                     .settingsOutlinedListRows()
                 }
@@ -455,22 +437,13 @@ private struct BotRoutineCreateSheet: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: PsycheSpacing.xs) {
                     ForEach(0..<7, id: \.self) { day in
-                        Button {
+                        PsycheFilterChip(title: Text(weekdayName(day)), selected: weekdays.contains(day)) {
                             if weekdays.contains(day) {
                                 weekdays.remove(day)
                             } else {
                                 weekdays.insert(day)
                             }
-                        } label: {
-                            Text(weekdayName(day))
-                                .font(PsycheTypography.labelSmall.weight(weekdays.contains(day) ? .semibold : .regular))
-                                .foregroundStyle(weekdays.contains(day) ? PsycheColors.textPrimary : PsycheColors.textSecondary)
-                                .padding(.horizontal, PsycheSpacing.sm)
-                                .padding(.vertical, PsycheSpacing.xs)
-                                .modifier(PsycheFloatingGlassSurface(shape: Capsule()))
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(weekdays.contains(day) ? .isSelected : [])
                     }
                 }
                 .padding(.vertical, PsycheSpacing.xxs)

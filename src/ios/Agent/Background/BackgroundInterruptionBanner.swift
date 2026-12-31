@@ -1,6 +1,20 @@
 import Combine
 import SwiftUI
 
+private enum InterruptionSurface {
+    static func glass(tint: Color? = nil, fallback: Color? = nil) -> some ViewModifier {
+        PsycheFloatingGlassSurface(
+            shape: RoundedRectangle(
+                cornerRadius: PsycheRadius.concentric(inner: PsycheRadius.surface, padding: PsycheSpacing.smPlus),
+                style: .continuous
+            ),
+            interactive: false,
+            tint: tint ?? PsycheColors.bgElevatedPrimary.opacity(0.72),
+            opaqueFallback: fallback ?? PsycheColors.bgElevatedPrimary
+        )
+    }
+}
+
 /// A recovery notice owns its background suggestion, giving a single
 /// surface with independent recovery and settings actions.
 struct ConversationNoticeGlass: ViewModifier {
@@ -12,12 +26,7 @@ struct ConversationNoticeGlass: ViewModifier {
             content
             BackgroundInterruptionBanner(embedded: true)
         }
-        .modifier(PsycheFloatingGlassSurface(
-            shape: RoundedRectangle(cornerRadius: 26, style: .continuous),
-            interactive: false,
-            tint: tint,
-            opaqueFallback: opaqueFallback
-        ))
+        .modifier(InterruptionSurface.glass(tint: tint, fallback: opaqueFallback))
     }
 }
 
@@ -32,39 +41,37 @@ struct BackgroundInterruptionBanner: View {
         VStack(spacing: 0) {
             if tracker.showBanner {
                 if embedded {
-                    Divider().padding(.horizontal, 16)
+                    PsycheRule().padding(.horizontal, PsycheSpacing.lg)
                     actions
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 4)
+                        .padding(.horizontal, PsycheSpacing.md)
+                        .padding(.bottom, PsycheSpacing.xs)
                 } else {
-                    VStack(spacing: 6) {
-                        HStack(spacing: 10) {
-                            PsycheIconView(.warning, size: 20)
+                    VStack(spacing: PsycheSpacing.xsPlus) {
+                        HStack(spacing: PsycheSpacing.smPlus) {
+                            PsycheIconView(.warning, size: PsycheIconMetrics.menu)
                                 .foregroundStyle(PsycheColors.statusWarningText)
                                 .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 2) {
+                            VStack(alignment: .leading, spacing: PsycheSpacing.xxs) {
                                 Text(tracker.reason == .ranSlowly
                                      ? AppLocalized("Background Task Ran Slowly")
                                      : AppLocalized("Background Task Interrupted"))
-                                    .font(.subheadline.weight(.semibold))
+                                    .font(PsycheTypography.labelLarge)
                                 Text(explanation)
                                     .foregroundStyle(PsycheColors.textSecondary)
-                                    .font(.footnote)
+                                    .font(PsycheTypography.sectionHeader)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .accessibilityElement(children: .combine)
-                        .padding(.horizontal, 6)
+                        .padding(.horizontal, PsycheSpacing.xsPlus)
                         actions
                     }
                     .foregroundStyle(PsycheColors.textPrimary)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 14)
-                    .padding(.bottom, 6)
-                    .modifier(PsycheFloatingGlassSurface(
-                        shape: RoundedRectangle(cornerRadius: 26, style: .continuous), interactive: false
-                    ))
+                    .padding(.horizontal, PsycheSpacing.md)
+                    .padding(.top, PsycheSpacing.mdPlus)
+                    .padding(.bottom, PsycheSpacing.xsPlus)
+                    .modifier(InterruptionSurface.glass())
                     .offset(y: min(dragOffset, 0))
                     .gesture(swipeToDismiss)
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
@@ -78,10 +85,8 @@ struct BackgroundInterruptionBanner: View {
                 EnhancedBackgroundSettingsView()
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button {
+                            PsycheIconButton(icon: .close, label: Text("Close"), emphasis: .plain) {
                                 showSettings = false
-                            } label: {
-                                Label("Close", systemImage: "xmark").labelStyle(.iconOnly)
                             }
                         }
                     }
@@ -98,55 +103,21 @@ struct BackgroundInterruptionBanner: View {
     }
 
     private var actions: some View {
-        HStack(spacing: 8) {
-            if embedded {
-                Text("Enhanced Background Execution")
-                    .foregroundStyle(PsycheColors.textSecondary)
-                    .font(.caption.weight(.medium))
-                    .padding(.leading, 4)
-                    .accessibilityHint(Text(explanation))
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: PsycheSpacing.sm) {
+                embeddedTitle
+                Spacer(minLength: 0)
+                actionButtons
             }
-            Spacer(minLength: 0)
-            Button {
-                tracker.remindLaterAndDismiss()
-            } label: {
-                Text("Remind me later")
-                    .font(.footnote)
-                    .foregroundStyle(PsycheColors.textSecondary)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            VStack(alignment: .leading, spacing: PsycheSpacing.xs) {
+                embeddedTitle
+                HStack(spacing: PsycheSpacing.sm) {
+                    actionButtons
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            Button {
-                PsycheHaptics.play(.panel)
-                DeepLinkCoordinator.shared.setFocus(rawQueryValue: BackgroundInterruptionTracker.enableFocusQuery)
-                showSettings = true
-                tracker.dismiss()
-            } label: {
-                Label("Settings", systemImage: "gearshape")
-                    .labelStyle(.iconOnly)
-                    .foregroundStyle(PsycheColors.textSecondary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            Button {
-                PsycheHaptics.play(.panel)
-                let keepAlive = BackgroundKeepAliveManager.shared
-                if !keepAlive.enhancedBackgroundEnabled { keepAlive.enhancedBackgroundEnabled = true }
-                if !keepAlive.backgroundSpeakEnabled { keepAlive.backgroundSpeakEnabled = true }
-                tracker.dismiss()
-            } label: {
-                Text("Enable")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Color.black)
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 34)
-                    .background(PsycheColors.glassButtonGold, in: Capsule())
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .fixedSize(horizontal: true, vertical: false)
         }
-        .buttonStyle(.plain)
         // The master alone can be on while Background Speak is still off.
         .onReceive(BackgroundKeepAliveManager.shared.$enhancedBackgroundEnabled
             .combineLatest(BackgroundKeepAliveManager.shared.$backgroundSpeakEnabled)) { enhanced, speech in
@@ -154,8 +125,54 @@ struct BackgroundInterruptionBanner: View {
         }
     }
 
+    @ViewBuilder private var embeddedTitle: some View {
+        if embedded {
+            Text("Enhanced Background Execution")
+                .foregroundStyle(PsycheColors.textSecondary)
+                .font(PsycheTypography.labelMedium)
+                .padding(.leading, PsycheSpacing.xs)
+                .accessibilityHint(Text(explanation))
+        }
+    }
+
+    @ViewBuilder private var actionButtons: some View {
+        Button {
+            tracker.remindLaterAndDismiss()
+        } label: {
+            Text("Remind me later")
+                .font(PsycheTypography.sectionHeader)
+                .foregroundStyle(PsycheColors.textSecondary)
+                .frame(minWidth: PsycheControlHeight.standard, minHeight: PsycheControlHeight.standard)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        PsycheIconButton(icon: .settings, label: Text("Settings"), emphasis: .plain, feedback: .panel) {
+            DeepLinkCoordinator.shared.setFocus(rawQueryValue: BackgroundInterruptionTracker.enableFocusQuery)
+            showSettings = true
+            tracker.dismiss()
+        }
+        Button {
+            PsycheHaptics.play(.panel)
+            let keepAlive = BackgroundKeepAliveManager.shared
+            if !keepAlive.enhancedBackgroundEnabled { keepAlive.enhancedBackgroundEnabled = true }
+            if !keepAlive.backgroundSpeakEnabled { keepAlive.backgroundSpeakEnabled = true }
+            tracker.dismiss()
+        } label: {
+            Text("Enable")
+                .font(PsycheTypography.labelLarge)
+                .foregroundStyle(PsycheColors.glassButtonLabel)
+                .padding(.horizontal, PsycheSpacing.lg)
+                .frame(minHeight: PsycheControlHeight.compact)
+                .background(PsycheColors.glassButtonGold, in: Capsule())
+                .frame(minHeight: PsycheControlHeight.standard)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PsychePressableButtonStyle())
+        .layoutPriority(1)
+    }
+
     private var swipeToDismiss: some Gesture {
-        DragGesture(minimumDistance: 12)
+        DragGesture(minimumDistance: PsycheSpacing.md)
             .onChanged { value in dragOffset = value.translation.height }
             .onEnded { value in
                 if value.translation.height < -40 { tracker.dismiss() }

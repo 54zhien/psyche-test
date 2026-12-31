@@ -236,12 +236,10 @@ private struct MemoryFileEditView: View {
             }
 
             if let saveError {
-                Text(saveError)
-                    .foregroundStyle(.red)
-                    .font(.caption)
+                PsycheNotice(title: Text(saveError), tone: .error)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 4)
+                    .padding(.horizontal, PsycheSpacing.lg)
+                    .padding(.bottom, PsycheSpacing.xs)
             }
 
             TextEditor(text: $content)

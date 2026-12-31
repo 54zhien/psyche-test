@@ -39,9 +39,7 @@ struct BackupDestinationPicker: View {
 
                 if let errorText {
                     Section {
-                        Text(errorText)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
+                        PsycheNotice(title: Text(errorText), tone: .error)
                     }
                     .listSectionSeparator(.hidden)
                     .settingsOutlinedListRows()

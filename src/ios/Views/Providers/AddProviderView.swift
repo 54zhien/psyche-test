@@ -760,11 +760,9 @@ struct AddProviderView: View {
 
             if let error = errorMessage {
                 Section {
-                    Text(error)
-                        .font(PsycheTypography.bodySmall)
-                        .foregroundStyle(PsycheColors.statusErrorText)
+                    PsycheNotice(title: Text(verbatim: error), tone: .error)
                         .textSelection(.enabled)
-                        .settingsSectionFooter()
+                        .psycheSettingsFlatRow()
                 }
                 .listSectionSeparator(.hidden)
             }
@@ -857,23 +855,9 @@ struct AddProviderView: View {
             }
 
             Section {
-                Button {
+                PsycheActionButton(Text("Add Provider"), icon: .plus, busy: isSaving) {
                     saveApiKeyInstance()
-                } label: {
-                    HStack {
-                        Spacer()
-                        if isSaving {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(PsycheColors.interactivePrimaryLabel)
-                        } else {
-                            Text("Add Provider")
-                                .font(PsycheTypography.titleMedium)
-                        }
-                        Spacer()
-                    }
                 }
-                .buttonStyle(PsychePrimaryCapsuleButtonStyle())
                 .disabled((apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !emptyKeyAllowedForCurrentInput) || isSaving)
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: PsycheSpacing.xs, leading: PsycheSpacing.lg,
@@ -888,7 +872,7 @@ struct AddProviderView: View {
         Section {
             if pendingOAuthDone {
                 HStack(spacing: PsycheSpacing.sm) {
-                    PsycheStatusPill(localized: AppLocalized("Authenticated"), tone: .success, dotColor: PsycheColors.connectionReady)
+                    PsycheStatusBadge(title: Text(AppLocalized("Authenticated")), tone: .success)
                     Spacer()
                 }
                 .settingsListCardRow()
@@ -930,14 +914,12 @@ struct AddProviderView: View {
                     .settingsListCardRow()
                 }
             } else if let type = selectedType, !ProviderOAuthAvailability.isAvailable(type) {
-                Text(type == .anthropic
+                PsycheNotice(title: Text(type == .anthropic
                     ? AppLocalized("Claude Code sign-in is unavailable in this build. Use an Anthropic API key or enter a bearer token below.")
-                    : ProviderOAuthAvailability.unavailableMessage(type))
-                    .font(PsycheTypography.bodySmall)
-                    .foregroundStyle(PsycheColors.statusWarningText)
-                    .settingsSectionFooter()
+                    : ProviderOAuthAvailability.unavailableMessage(type)), tone: .warning)
+                    .psycheSettingsFlatRow()
             } else {
-                Button {
+                PsycheActionButton(Text(oauthSignInLabel), icon: .key, busy: authorizing) {
                     // Kimi uses a device-code sheet (RFC 8628); every other
                     // provider drives its redirect/PKCE flow inline via startOAuth.
                     if selectedType == .kimiCode {
@@ -947,16 +929,7 @@ struct AddProviderView: View {
                     } else {
                         Task { await startOAuth() }
                     }
-                } label: {
-                    HStack {
-                        Spacer()
-                        Text(oauthSignInLabel)
-                            .font(PsycheTypography.titleMedium)
-                        Spacer()
-                    }
                 }
-                .disabled(authorizing)
-                .buttonStyle(PsychePrimaryCapsuleButtonStyle())
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: PsycheSpacing.xs, leading: PsycheSpacing.lg,
                                           bottom: PsycheSpacing.xs, trailing: PsycheSpacing.lg))
@@ -1002,17 +975,9 @@ struct AddProviderView: View {
                 }
                 .settingsListCardRow()
 
-                Button {
+                PsycheActionButton(Text("Add Provider"), icon: .plus) {
                     saveManualOAuthInstance()
-                } label: {
-                    HStack {
-                        Spacer()
-                        Text("Add Provider")
-                            .font(PsycheTypography.titleMedium)
-                        Spacer()
-                    }
                 }
-                .buttonStyle(PsychePrimaryCapsuleButtonStyle())
                 .disabled(authorizing || manualOAuthTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: PsycheSpacing.sm, leading: PsycheSpacing.lg,
@@ -1026,17 +991,9 @@ struct AddProviderView: View {
 
         if pendingOAuthDone {
             Section {
-                Button {
+                PsycheActionButton(Text("Save Provider"), icon: .checkCircle) {
                     saveOAuthInstance()
-                } label: {
-                    HStack {
-                        Spacer()
-                        Text("Save Provider")
-                            .font(PsycheTypography.titleMedium)
-                        Spacer()
-                    }
                 }
-                .buttonStyle(PsychePrimaryCapsuleButtonStyle())
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: PsycheSpacing.xs, leading: PsycheSpacing.lg,
                                           bottom: PsycheSpacing.xs, trailing: PsycheSpacing.lg))

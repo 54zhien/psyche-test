@@ -202,6 +202,12 @@ extension UserAskSummary {
     }
 }
 
+// Match the 100×65 tile's capacity calculation at each chat font setting.
+private extension UserAskTypography {
+    var tileHeading: Font { .system(size: thumbTitle, weight: .bold) }
+    var tileBody: Font { .system(size: thumbLine) }
+}
+
 /// The digest of one user_ask block, in its two places: the mini preview
 /// tile (`compact`) and the tool sheet's content area.
 struct UserAskSummaryView: View {
@@ -246,10 +252,16 @@ struct UserAskSummaryView: View {
     }
 
     var body: some View {
-        if compact { tile } else { sheet }
+        if compact {
+            tile
+                .dynamicTypeSize(.large)
+                .clipShape(RoundedRectangle(cornerRadius: PsycheRadius.md, style: .continuous))
+        } else {
+            sheet
+        }
     }
 
-    // MARK: Tile (always dark, like every other tool's tile)
+    // MARK: Tile
 
     /// [T-user-ask-tile-rich] The tile's content and the tint of the question
     /// it shows (the card's blue / orange / red); nil = the list rows.
@@ -274,10 +286,10 @@ struct UserAskSummaryView: View {
             return (UserAskSummary.pendingTile(questions: q, current: 0, answer: nil), UserAskTint.thumbnailColor(for: first))
         case .resolvedLive:
             guard let live else { return nil }
-            return (UserAskSummary.resolvedTile(live.questions, results: Self.entries(live.resultJSON ?? "")), Color.accentColor)
+            return (UserAskSummary.resolvedTile(live.questions, results: Self.entries(live.resultJSON ?? "")), PsycheColors.roomAccent)
         case .resolvedStored:
             return (UserAskSummary.resolvedTile(request?.questions ?? [], results: Self.entries(block.content)),
-                    Color.accentColor)
+                    PsycheColors.roomAccent)
         case .notAsked:
             return nil
         }
@@ -296,22 +308,22 @@ struct UserAskSummaryView: View {
         let capacity = UserAskSummary.capacity(tileHeight: Self.tileSize.height,
                                                titleSize: t.thumbTitle, lineSize: t.thumbLine)
         let fitted = UserAskSummary.fitTile(content.lines, capacity: capacity)
-        return VStack(alignment: .leading, spacing: 1) {
-            HStack(spacing: 2) {
+        return VStack(alignment: .leading, spacing: PsycheSpacing.px) {
+            HStack(spacing: PsycheSpacing.xxs) {
                 Text(content.title)
-                    .font(.system(size: t.thumbTitle, weight: .bold))
-                    .foregroundStyle(.white)
+                    .font(t.tileHeading)
+                    .foregroundStyle(PsycheColors.textPrimary)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 if !content.trailing.isEmpty {
-                    Spacer(minLength: 2)
+                    Spacer(minLength: PsycheSpacing.xxs)
                     Text(verbatim: content.trailing)
-                        .font(.system(size: t.thumbLine, weight: .semibold).monospacedDigit())
+                        .font(t.tileBody.weight(.semibold).monospacedDigit())
                         .foregroundStyle(tint)
                         .fixedSize()
                 }
             }
-            .padding(.bottom, 1)
+            .padding(.bottom, PsycheSpacing.px)
             ForEach(Array(fitted.lines.enumerated()), id: \.offset) { _, line in
                 tileLineText(line, tint: tint)
                     .lineLimit(line.maxLines)
@@ -319,38 +331,38 @@ struct UserAskSummaryView: View {
             }
             if fitted.more > 0 {
                 Text(verbatim: "+\(fitted.more)")
-                    .font(.system(size: t.thumbLine, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.45))
+                    .font(t.tileBody.weight(.medium))
+                    .foregroundStyle(PsycheColors.textSecondary)
             }
         }
-        .padding(.horizontal, 4)
-        .padding(.top, 4)
-        .padding(.bottom, 3)
+        .padding(.horizontal, PsycheSpacing.xs)
+        .padding(.top, PsycheSpacing.xs)
+        .padding(.bottom, PsycheSpacing.xxs)
         .frame(width: Self.tileSize.width, height: Self.tileSize.height, alignment: .topLeading)
         .clipped()
-        .background(Color(red: 0.12, green: 0.12, blue: 0.14))
+        .background(PsycheColors.bgSecondary)
     }
 
     private func tileLineText(_ line: UserAskTileLine, tint: Color) -> Text {
-        let size = t.thumbLine
+        let font = t.tileBody
         switch line.kind {
         case .question:
-            return Text(line.text).font(.system(size: size, weight: .medium)).foregroundColor(Color.white.opacity(0.9))
+            return Text(line.text).font(font.weight(.medium)).foregroundColor(PsycheColors.textPrimary.opacity(0.9))
         case .command:
-            return Text(line.text).font(.system(size: size, design: .monospaced)).foregroundColor(Color.white.opacity(0.85))
+            return Text(line.text).font(PsycheTypography.scaledMono(t.thumbLine)).foregroundColor(PsycheColors.textPrimary.opacity(0.9))
         case .impact:
-            return Text(verbatim: "⚠ ").font(.system(size: size)).foregroundColor(tint)
-                + Text(line.text).font(.system(size: size)).foregroundColor(Color.white.opacity(0.6))
+            return Text(verbatim: "⚠ ").font(font).foregroundColor(tint)
+                + Text(line.text).font(font).foregroundColor(PsycheColors.textSecondary)
         case .topic:
-            return Text(line.text).font(.system(size: size)).foregroundColor(Color.white.opacity(0.6))
+            return Text(line.text).font(font).foregroundColor(PsycheColors.textSecondary)
         case let .option(marker, selected):
-            return Text(verbatim: marker + " ").font(.system(size: size)).foregroundColor(selected ? tint : Color.white.opacity(0.45))
-                + Text(line.text).font(.system(size: size, weight: selected ? .semibold : .regular))
-                    .foregroundColor(selected ? tint : Color.white.opacity(0.7))
+            return Text(verbatim: marker + " ").font(font).foregroundColor(selected ? tint : PsycheColors.textTertiary)
+                + Text(line.text).font(font.weight(selected ? .semibold : .regular))
+                    .foregroundColor(selected ? tint : PsycheColors.textSecondary)
         case let .answer(muted):
-            return Text(verbatim: "→ ").font(.system(size: size)).foregroundColor(Color.white.opacity(0.35))
-                + Text(line.text).font(.system(size: size, weight: .medium))
-                    .foregroundColor(muted ? Color.white.opacity(0.45) : tint)
+            return Text(verbatim: "→ ").font(font).foregroundColor(PsycheColors.textTertiary)
+                + Text(line.text).font(font.weight(.medium))
+                    .foregroundColor(muted ? PsycheColors.textTertiary : tint)
         }
     }
 
@@ -359,74 +371,77 @@ struct UserAskSummaryView: View {
         let capacity = UserAskSummary.capacity(tileHeight: Self.tileSize.height,
                                                titleSize: t.thumbTitle, lineSize: t.thumbLine)
         let fitted = UserAskSummary.fit(rows, capacity: capacity)
-        return VStack(alignment: .leading, spacing: 1) {
+        return VStack(alignment: .leading, spacing: PsycheSpacing.px) {
             Text(AppLocalized("Question for you"))
-                .font(.system(size: t.thumbTitle, weight: .bold))
-                .foregroundStyle(.white)
+                .font(t.tileHeading)
+                .foregroundStyle(PsycheColors.textPrimary)
                 .lineLimit(1)
-                .padding(.bottom, 1)
+                .padding(.bottom, PsycheSpacing.px)
             ForEach(Array(fitted.rows.enumerated()), id: \.offset) { _, row in
-                rowText(row, size: t.thumbLine)
+                rowText(row)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
             if fitted.more > 0 {
                 Text(verbatim: "+\(fitted.more)")
-                    .font(.system(size: t.thumbLine, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.45))
+                    .font(t.tileBody.weight(.medium))
+                    .foregroundStyle(PsycheColors.textSecondary)
             }
         }
-        .padding(.horizontal, 4)
-        .padding(.top, 4)
-        .padding(.bottom, 3)
+        .padding(.horizontal, PsycheSpacing.xs)
+        .padding(.top, PsycheSpacing.xs)
+        .padding(.bottom, PsycheSpacing.xxs)
         .frame(width: Self.tileSize.width, height: Self.tileSize.height, alignment: .topLeading)
         .clipped()
-        .background(Color(red: 0.12, green: 0.12, blue: 0.14))
+        .background(PsycheColors.bgSecondary)
     }
 
-    private func rowText(_ row: UserAskSummaryRow, size: CGFloat) -> Text {
+    private func rowText(_ row: UserAskSummaryRow) -> Text {
+        let font = t.tileBody
         let topic = Text(row.topic)
-            .font(.system(size: size, weight: row.value.isEmpty && !row.muted ? .semibold : .regular))
-            .foregroundColor(row.value.isEmpty && !row.muted ? Color.accentColor : Color.white.opacity(0.6))
+            .font(font.weight(row.value.isEmpty && !row.muted ? .semibold : .regular))
+            .foregroundColor(row.value.isEmpty && !row.muted ? PsycheColors.roomAccent : PsycheColors.textSecondary)
         guard !row.value.isEmpty else { return topic }
         return topic
-            + Text(verbatim: " → ").font(.system(size: size)).foregroundColor(Color.white.opacity(0.35))
-            + Text(row.value).font(.system(size: size, weight: .medium))
-                .foregroundColor(row.muted ? Color.white.opacity(0.45) : Color.accentColor)
+            + Text(verbatim: " → ").font(font).foregroundColor(PsycheColors.textTertiary)
+            + Text(row.value).font(font.weight(.medium))
+                .foregroundColor(row.muted ? PsycheColors.textTertiary : PsycheColors.roomAccent)
     }
 
-    // MARK: Sheet (system colours, card sizes)
+    // MARK: Sheet
 
     private var sheet: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                PsycheLabel(AppLocalized("Question for you"), icon: .chatQuestion, iconSize: 16)
+            VStack(alignment: .leading, spacing: PsycheSpacing.smPlus) {
+                PsycheLabel(AppLocalized("Question for you"), icon: .chatQuestion, iconSize: PsycheIconMetrics.compact)
                     .font(.system(size: t.title, weight: .semibold))
-                    .foregroundStyle(ChatColors.primaryText)
+                    .foregroundStyle(PsycheColors.textPrimary)
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: PsycheSpacing.xxs) {
                         Text(row.topic)
                             .font(.system(size: t.secondary, weight: row.value.isEmpty && !row.muted ? .semibold : .regular))
-                            .foregroundStyle(row.value.isEmpty && !row.muted ? Color.accentColor : ChatColors.secondaryText)
+                            .foregroundStyle(row.value.isEmpty && !row.muted ? PsycheColors.roomAccent : PsycheColors.textSecondary)
                         if !row.value.isEmpty {
                             Text(row.value)
                                 .font(.system(size: t.question, weight: .medium))
-                                .foregroundStyle(row.muted ? ChatColors.secondaryText : ChatColors.primaryText)
+                                .foregroundStyle(row.muted ? PsycheColors.textSecondary : PsycheColors.textPrimary)
                         }
                     }
+                    .padding(PsycheSpacing.md)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(PsycheColors.bgRecess, in: RoundedRectangle(cornerRadius: PsycheRadius.control, style: .continuous))
                 }
                 if case .failed? = block.toolStatus, center.ask(forToolUseId: block.toolUseId) == nil,
                    UserAskCardModel.request(block) == nil {
                     Text(AppLocalized("Details missing; the assistant will retry or ask in text"))
                         .font(.system(size: t.meta))
-                        .foregroundStyle(ChatColors.tertiaryText)
+                        .foregroundStyle(PsycheColors.textTertiary)
                 }
             }
-            .padding(16)
+            .padding(PsycheSpacing.lg)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(ChatColors.background)
+        .background(PsycheColors.bgCanvas)
     }
 }
 

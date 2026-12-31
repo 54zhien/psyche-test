@@ -17,13 +17,13 @@ struct HomeStarStrip: View {
     @State private var page = 0
     @State private var previousIDs: Set<String> = []
     @State private var previousCapacity = 1
-    @ScaledMetric(relativeTo: .footnote) private var labelHeight: CGFloat = 22
+    @ScaledMetric(relativeTo: .subheadline) private var labelHeight = PsycheSpacing.xxl
 
     var body: some View {
         GeometryReader { proxy in
             let gap = HomeDockMetrics.starTileSpacing
-            let tileWidth = min(HomeDockMetrics.starTileWidth, max(66, (proxy.size.width - 24 - 3 * gap) / 4))
-            let capacity = max(1, Int((proxy.size.width - 24 + gap) / (tileWidth + gap)))
+            let tileWidth = min(HomeDockMetrics.starTileWidth, max(66, (proxy.size.width - 2 * PsycheSpacing.md - 3 * gap) / 4))
+            let capacity = max(1, Int((proxy.size.width - 2 * PsycheSpacing.md + gap) / (tileWidth + gap)))
             let count = (items.count + capacity - 1) / capacity
             let ids = items.map(\.id)
             VStack(spacing: 0) {
@@ -33,7 +33,7 @@ struct HomeStarStrip: View {
                 if count <= 1 {
                     tiles(items[...], width: tileWidth)
                 } else {
-                    VStack(spacing: 4) {
+                    VStack(spacing: PsycheSpacing.xs) {
                         TabView(selection: $page) {
                             ForEach(0..<count, id: \.self) { index in
                                 tiles(items.dropFirst(index * capacity).prefix(capacity), width: tileWidth)
@@ -41,7 +41,7 @@ struct HomeStarStrip: View {
                             }
                         }
                         .tabViewStyle(.page(indexDisplayMode: .never))
-                        HStack(spacing: 5) {
+                        HStack(spacing: PsycheSpacing.xsPlus) {
                             ForEach(0..<count, id: \.self) { index in
                                 Circle()
                                     .fill(index == page ? PsycheColors.iconPrimary : HomeGold.rule)
@@ -69,7 +69,7 @@ struct HomeStarStrip: View {
                 previousIDs = Set(current)
             }
         }
-        .frame(height: HomeTempleScene.headroom + HomeDockMetrics.starAvatarSize + labelHeight + 22)
+        .frame(height: HomeTempleScene.headroom + HomeDockMetrics.starAvatarSize + labelHeight + PsycheSpacing.xxl)
     }
 
     private func tiles(_ items: ArraySlice<HomeChatItem>, width: CGFloat) -> some View {
@@ -137,14 +137,12 @@ private struct HomeStarTile<Avatar: View>: View {
     let action: () -> Void
     @ViewBuilder let avatar: () -> Avatar
 
-    @ObservedObject private var fontSettings = FontSettings.shared
-
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 7) {
+            VStack(spacing: PsycheSpacing.sm) {
                 avatar()
                 Text(verbatim: title)
-                    .font(.system(size: fontSettings.scaledApp(14), weight: .medium))
+                    .font(PsycheTypography.bodyMedium.weight(.medium))
                     .foregroundStyle(HomeGold.ink)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -178,7 +176,7 @@ private struct HomeMotionAvatar: View {
     var body: some View {
         let phase = activity
         BloubAvatar(name: bot.name, size: size, botID: bot.id,
-                    ringColor: cutoutWidth > 0 ? .black : nil, ringWidth: cutoutWidth,
+                    ringColor: cutoutWidth > 0 ? PsycheColors.bgCanvas : nil, ringWidth: cutoutWidth,
                     activity: phase, live: roomID == nil || phase != .idle,
                     shape: bot.flatShape, expression: bot.flatExpression, hex: bot.flatColor,
                     keepsPlayerWhenStill: roomID != nil)
@@ -197,7 +195,7 @@ struct HomeBotPortrait: View {
                          roomPhase: row.roomPhase)
             .overlay(alignment: .topLeading) {
                 if unread {
-                    Circle().fill(.white)
+                    Circle().fill(PsycheColors.bgCanvas)
                         .frame(width: size * 0.17 + 5, height: size * 0.17 + 5)
                         .offset(x: size * 0.04, y: size * 0.04)
                         .blendMode(.destinationOut)
@@ -205,7 +203,7 @@ struct HomeBotPortrait: View {
             }
             .overlay(alignment: .topTrailing) {
                 if status == .scheduled {
-                    Circle().fill(.white)
+                    Circle().fill(PsycheColors.bgCanvas)
                         .frame(width: 12, height: 12)
                         .blendMode(.destinationOut)
                 }
@@ -213,7 +211,7 @@ struct HomeBotPortrait: View {
             .compositingGroup()
             .overlay(alignment: .topLeading) {
                 if unread {
-                    Circle().fill(Color.blue)
+                    Circle().fill(PsycheColors.roomAccent)
                         .frame(width: size * 0.17, height: size * 0.17)
                         .padding(2.5)
                         .offset(x: size * 0.04, y: size * 0.04)
@@ -242,7 +240,11 @@ struct HomeRoomAvatarView: View {
                 if room.icon.isEmpty {
                     PsycheIconView(.group, size: size * 0.55)
                 } else {
-                    Text(verbatim: room.icon).font(.system(size: size * 0.48))
+                    Text(verbatim: room.icon)
+                        .font(isStarred ? PsycheTypography.display : PsycheTypography.headlineSmall)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                        .frame(width: size, height: size)
                 }
             }
             ForEach(Array(shown.enumerated()), id: \.element.id) { i, bot in

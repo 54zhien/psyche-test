@@ -180,14 +180,7 @@ struct BridgedAssistantBlockV3: View {
                             }
                         }
                     } preview: {
-                        // This .contextMenu
-                        // is on a zero-size Color.clear overlay (kept zero-size to
-                        // avoid inflating self-sizing), so without an explicit preview
-                        // SwiftUI snapshots that transparent overlay → see-through
-                        // preview. Supply an opaque card of the message text.
-                        MessageContextMenuPreview(text: message.blocks
-                            .filter { if case .text = $0.kind { return true }; return false }
-                            .map(\.content).joined(separator: "\n\n"), neighbors: neighbors)
+                        MessageContextMenuPreview(assistantBlocks: message.blocks)
                     }
             }
         }

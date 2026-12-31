@@ -35,11 +35,13 @@ struct BackupAndRestoreView: View {
     var body: some View {
         VStack(spacing: 0) {
             PsycheSettingsSection {
-                Picker("Backup & Restore", selection: $tab) {
-                    Text("Backup").tag(Tab.backup)
-                    Text("Restore").tag(Tab.restore)
+                PsycheSegments(
+                    label: Text("Backup & Restore"),
+                    options: [Tab.backup, Tab.restore],
+                    selection: $tab
+                ) { value in
+                    Text(value == .backup ? "Backup" : "Restore")
                 }
-                .pickerStyle(.segmented)
                 .settingsControlRow()
             }
             .padding(.horizontal, PsycheSpacing.lg)

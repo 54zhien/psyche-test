@@ -44,7 +44,7 @@ struct LocalMusicReviewView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
+            LazyVStack(alignment: .leading, spacing: PsycheSpacing.md) {
                 if dynamicTypeSize.isAccessibilitySize {
                     MusicStatus(state: state)
                 }
@@ -62,7 +62,7 @@ struct LocalMusicReviewView: View {
                                       icon: "lock")
                         Button(AppLocalized("Refresh")) { load() }
                     } else if let plan {
-                        Text(AppLocalized("2. Review changes")).font(.headline)
+                        Text(AppLocalized("2. Review changes")).font(PsycheTypography.titleMedium)
                         review(plan)
                     } else if ready {
                         selectionHeader
@@ -88,7 +88,7 @@ struct LocalMusicReviewView: View {
                         Button(AppLocalized("Refresh")) { load() }
                     }
                 }
-            }.padding(16).disabled(state.busy)
+            }.padding(PsycheSpacing.lg).disabled(state.busy)
         }
         .id(plan?.id)
         .scrollDismissesKeyboard(.interactively)
@@ -96,11 +96,11 @@ struct LocalMusicReviewView: View {
             if !dynamicTypeSize.isAccessibilitySize, state.busy || state.message != nil {
                 MusicStatus(state: state)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 16).padding(.vertical, 8)
-                    .background(.regularMaterial)
+                    .padding(.horizontal, PsycheSpacing.lg).padding(.vertical, PsycheSpacing.sm)
+                    .background(PsycheColors.bgCanvas)
             }
         }
-        .safeAreaInset(edge: .bottom) { footer.background(.thinMaterial) }
+        .safeAreaInset(edge: .bottom) { footer.background(PsycheColors.bgCanvas) }
         .musicReviewPage(section.title, state: state, ticket: ticket)
         .onAppear {
             if !ready && recovery == .none && !state.busy && state.message == nil { load() }
@@ -154,8 +154,8 @@ struct LocalMusicReviewView: View {
     }
 
     private var selectionHeader: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(AppLocalized("1. Check your selection")).font(.headline)
+        VStack(alignment: .leading, spacing: PsycheSpacing.md) {
+            Text(AppLocalized("1. Check your selection")).font(PsycheTypography.titleMedium)
             if rebuilding {
                 LibraryNotice(message: AppLocalized("This option deletes songs first, then rebuilds their playlist entries. Sync Library must be on and Add Playlist Songs must already be off. Psyche will check every affected playlist before asking you to confirm."), icon: "exclamationmark.triangle")
             } else {
@@ -165,10 +165,10 @@ struct LocalMusicReviewView: View {
             if candidates != nil, visibleQuery == query, !rows.isEmpty,
                rows.count > 1 || (requestedCount == 1 && verifiedSong(in: rows) == nil) {
                 Text(AppLocalized("Several versions may match. Check the album, duration and date added before selecting."))
-                    .font(.subheadline.weight(.medium))
+                    .font(PsycheTypography.bodyMedium.weight(.medium))
                 if requestedCount == 1, let candidate = candidates?.first {
                     Label(candidate.reviewDetail, systemImage: "music.note")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(PsycheTypography.sectionHeader).foregroundStyle(PsycheColors.textSecondary)
                 }
             }
         }
@@ -180,7 +180,7 @@ struct LocalMusicReviewView: View {
         } else {
             if rows.isEmpty {
                 Text(isPlaylist ? AppLocalized("No matching playlists") : AppLocalized("No matches"))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PsycheColors.textSecondary)
             }
             ForEach(rows) { row in
                 Button { toggle(row.id) } label: {
@@ -224,16 +224,16 @@ struct LocalMusicReviewView: View {
     }
 
     @ViewBuilder private func review(_ plan: LocalMusicPlan) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: PsycheSpacing.smPlus) {
             if rebuilding {
                 Text(AppLocalized("Playlist order checked on this device and in Apple Music. The recovery record stays on this device until verified or discarded."))
                 Toggle(isOn: $acknowledged) {
                     Text(AppLocalized("I understand that deletion happens first and recovery can fail."))
-                        .font(.subheadline.weight(.medium))
+                        .font(PsycheTypography.bodyMedium.weight(.medium))
                 }
             } else if let list = plan.playlist {
-                Text(list.name).font(.title3.bold())
-                Text(list.detail).font(.footnote).foregroundStyle(.secondary)
+                Text(list.name).font(PsycheTypography.titleLarge.bold())
+                Text(list.detail).font(PsycheTypography.sectionHeader).foregroundStyle(PsycheColors.textSecondary)
                 Text(AppLocalized("Only the playlist will be deleted. Library songs will stay."))
             } else if plan.preserving {
                 Text(AppLocalized("Remove from the library and request that playlist entries be kept. If unavailable, Psyche stops."))
@@ -241,29 +241,29 @@ struct LocalMusicReviewView: View {
                 Text(AppLocalized("These songs will be removed from your library and may disappear from all playlists."))
             }
             Label(AppLocalized("With Sync Library, changes may affect all your devices."), systemImage: "exclamationmark.triangle")
-                .font(.subheadline.weight(.medium)).foregroundStyle(.red)
+                .font(PsycheTypography.bodyMedium.weight(.medium)).foregroundStyle(PsycheColors.destructiveLabel)
             if !isPlaylist && !rebuilding {
                 if let count = plan.favoriteCount, count > 0 {
-                    Text(String(format: AppLocalized("%ld selected songs are in Favorite Songs."), count)).font(.subheadline.bold())
+                    Text(String(format: AppLocalized("%ld selected songs are in Favorite Songs."), count)).font(PsycheTypography.bodyMedium.bold())
                 }
                 if let rule = plan.favoriteRule {
                     LabeledContent(AppLocalized("Add & Delete Favorite Songs"),
                                    value: rule == 1 ? AppLocalized("On") : AppLocalized("Off"))
-                        .font(.subheadline.weight(.medium))
+                        .font(PsycheTypography.bodyMedium.weight(.medium))
                 }
                 Text(AppLocalized("If Add & Delete Favorite Songs is on, removing songs from your library can also remove them from favorites."))
-                    .font(.subheadline)
+                    .font(PsycheTypography.bodyMedium)
             }
             if plan.missingStoreIDs > 0 && !isPlaylist {
                 Text(plan.preserving ? AppLocalized("Some songs have no Apple Music catalog ID. Keeping playlist entries cannot be guaranteed, so this request is blocked.") :
                     AppLocalized("Some recordings have no catalog ID. You may not be able to restore them from Apple Music."))
-                    .font(.subheadline.weight(.medium))
+                    .font(PsycheTypography.bodyMedium.weight(.medium))
             }
         }.libraryCard()
         if let rebuild {
             RebuildPositions(snapshot: rebuild)
         } else if !plan.impacts.isEmpty {
-            Text(AppLocalized("Affected playlists on this device")).font(.headline)
+            Text(AppLocalized("Affected playlists on this device")).font(PsycheTypography.titleMedium)
             ForEach(plan.impacts, id: \.list.id) { impact in
                 HStack {
                     Text(impact.list.name)
@@ -272,15 +272,15 @@ struct LocalMusicReviewView: View {
                 }
             }
         }
-        Text(String(format: AppLocalized("%ld songs"), plan.tracks.count)).font(.headline)
+        Text(String(format: AppLocalized("%ld songs"), plan.tracks.count)).font(PsycheTypography.titleMedium)
         ForEach(Array(plan.tracks.enumerated()), id: \.offset) { _, song in
-            VStack(alignment: .leading, spacing: 3) {
-                Text(song.title).font(.body.weight(.medium))
-                Text(song.detail).font(.footnote).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: PsycheSpacing.glassRim) {
+                Text(song.title).font(PsycheTypography.bodyLarge.weight(.medium))
+                Text(song.detail).font(PsycheTypography.sectionHeader).foregroundStyle(PsycheColors.textSecondary)
                 if !isPlaylist && song.storeID == nil {
-                    Text(AppLocalized("No catalog ID")).font(.caption).foregroundStyle(.red)
+                    Text(AppLocalized("No catalog ID")).font(PsycheTypography.bodySmall).foregroundStyle(PsycheColors.destructiveLabel)
                 }
-            }.padding(.vertical, 4)
+            }.padding(.vertical, PsycheSpacing.xs)
         }
     }
 
@@ -372,13 +372,13 @@ struct LocalMusicReviewView: View {
     }
 
     @ViewBuilder private func recoveryCard(_ saved: MusicRebuildJournal) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(AppLocalized("Playlist recovery")).font(.headline)
+        VStack(alignment: .leading, spacing: PsycheSpacing.smPlus) {
+            Text(AppLocalized("Playlist recovery")).font(PsycheTypography.titleMedium)
             Text(saved.created.formatted(date: .abbreviated, time: .shortened))
-                .foregroundStyle(.secondary).font(.footnote)
+                .foregroundStyle(PsycheColors.textSecondary).font(PsycheTypography.sectionHeader)
             Text(AppLocalized("Check Music first. Recovery only continues from a verified position. An unconfirmed write will not be repeated."))
             Text(String(format: AppLocalized("%ld of %ld playlists verified"), saved.listIndex, saved.snapshot.lists.count))
-                .font(.subheadline.weight(.medium))
+                .font(PsycheTypography.bodyMedium.weight(.medium))
         }.libraryCard()
         if PSLocalMusicDatabaseID() == saved.snapshot.database {
             RebuildPositions(snapshot: saved.snapshot)
@@ -479,21 +479,21 @@ private struct RebuildPositions: View {
     let snapshot: LocalMusicRebuild
 
     var body: some View {
-        Text(AppLocalized("Affected playlists on this device")).font(.headline)
+        Text(AppLocalized("Affected playlists on this device")).font(PsycheTypography.titleMedium)
         ForEach(snapshot.lists) { list in
             DisclosureGroup {
                 ForEach(list.positions, id: \.self) { index in
                     let entry = list.original[index]
                     if let track = snapshot.tracks.first(where: { $0.product == entry.product }) {
                         HStack(alignment: .firstTextBaseline) {
-                            Text((index + 1).formatted()).monospacedDigit().foregroundStyle(.secondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(track.title).font(.body.weight(.medium))
+                            Text((index + 1).formatted()).monospacedDigit().foregroundStyle(PsycheColors.textSecondary)
+                            VStack(alignment: .leading, spacing: PsycheSpacing.xxs) {
+                                Text(track.title).font(PsycheTypography.bodyLarge.weight(.medium))
                                 Text([track.artist, track.album].filter { !$0.isEmpty }.joined(separator: " · "))
-                                    .font(.footnote).foregroundStyle(.secondary)
+                                    .font(PsycheTypography.sectionHeader).foregroundStyle(PsycheColors.textSecondary)
                             }
                             Spacer()
-                        }.padding(.vertical, 4)
+                        }.padding(.vertical, PsycheSpacing.xs)
                     }
                 }
             } label: {

@@ -58,11 +58,13 @@ struct LogManagementView: View {
     var body: some View {
         VStack(spacing: 0) {
             PsycheSettingsSection {
-                Picker("Tab", selection: $tab) {
-                    Text("Logs").tag("logs")
-                    Text("Config Changes").tag("config-audit")
+                PsycheSegments(
+                    label: Text("Tab"),
+                    options: ["logs", "config-audit"],
+                    selection: $tab
+                ) { value in
+                    Text(value == "logs" ? "Logs" : "Config Changes")
                 }
-                .pickerStyle(.segmented)
                 .settingsControlRow()
             }
             .padding(.horizontal, PsycheSpacing.lg)

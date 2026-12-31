@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 // Full-screen, read-only mirror of an agent's
@@ -136,7 +137,7 @@ struct HelperTranscriptPage: View {
             .background(PsycheSettingsCanvas())
             // The same nav bar the main chat has:
             // liquid-glass with content behind the bar on iOS 26, opaque
-            // ChatColors.background on iOS 16–18 (NavBarStyleModifier), and
+            // PsycheColors.bgCanvas on iOS 16–18 (NavBarStyleModifier), and
             // the 46 pt principal frame so the two-row title is never clipped
             // (NavTitleFrameModifier).
             .modifier(NavBarStyleModifier())
@@ -191,13 +192,10 @@ struct HelperTranscriptPage: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     if isRunning {
-                        Button {
+                        PsycheActionButton(Text(AppLocalized("Stop")), icon: .stop,
+                                           emphasis: .destructive, fillsWidth: false) {
                             childVM?.cancel()
-                        } label: {
-                            PsycheIconView(.stopCircle, size: 17)
-                                .foregroundStyle(.red)
                         }
-                        .accessibilityLabel(AppLocalized("Stop"))
                     }
                 }
             }
@@ -326,24 +324,26 @@ struct HelperTranscriptPage: View {
 
     /// Navigation title: status glyph, "Agent · <task>", tier badge, timer.
     private var titleView: some View {
-        VStack(spacing: 1) {
-            HStack(spacing: 6) {
+        VStack(spacing: PsycheSpacing.xxs) {
+            HStack(spacing: PsycheSpacing.xsPlus) {
                 if isRunning {
                     ReattachingSpinner(size: 12, lineWidth: 1.8, color: HelperAccent.color)
                 } else {
-                    PsycheIconView(systemName: "checkmark.circle.fill").foregroundStyle(.green).font(.system(size: 13))
+                    PsycheIconView(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(PsycheColors.statusSuccessText)
+                        .font(PsycheTypography.bodySmall)
                 }
                 Text(AgentJobRegistry.childSessionTitle(target.title))
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(PsycheTypography.titleSmall)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
-            HStack(spacing: 6) {
+            HStack(spacing: PsycheSpacing.xsPlus) {
                 if let tier = tierBadge {
                     Text(tier)
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .padding(.horizontal, 6).padding(.vertical, 1)
-                        .background(ChatColors.secondaryBg)
+                        .font(PsycheTypography.micro.monospaced().weight(.semibold))
+                        .padding(.horizontal, PsycheSpacing.xsPlus).padding(.vertical, PsycheSpacing.px)
+                        .background(PsycheColors.bgSecondary)
                         .clipShape(Capsule())
                         .fixedSize()
                 }
@@ -352,8 +352,8 @@ struct HelperTranscriptPage: View {
                 // widens the 46 pt principal frame or hides the timer.
                 if let model = identity, let line = model.thumbnailLine(max: 28) {
                     Text(line)
-                        .font(.system(size: 11))
-                        .foregroundStyle(model.hasEffective ? ChatColors.secondaryText : ChatColors.tertiaryText)
+                        .font(PsycheTypography.bodySmall)
+                        .foregroundStyle(model.hasEffective ? PsycheColors.textSecondary : PsycheColors.textTertiary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .layoutPriority(-1)
@@ -388,8 +388,8 @@ private struct HelperElapsedLabel: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 11, design: .monospaced))
-            .foregroundStyle(ChatColors.secondaryText)
+            .font(PsycheTypography.micro.monospaced())
+            .foregroundStyle(PsycheColors.textSecondary)
             .fixedSize()
             .onReceive(clock) { now = $0 }
     }

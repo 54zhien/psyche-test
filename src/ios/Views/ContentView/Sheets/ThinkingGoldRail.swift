@@ -47,14 +47,14 @@ struct ThinkingGoldRail: View {
             ZStack(alignment: .leading) {
                 ThinkingGoldStream(width: filled, track: track, rank: edge, distance: frame.distance,
                                    outflowPhase: frame.outflowPhase, withdrawal: frame.withdrawal, mirrored: mirrored)
-                    .frame(width: width, height: 44)
+                    .frame(width: width, height: PsycheControlHeight.standard)
                 ThinkingGoldStone(rank: frame.intensity, light: strongest ? 1 : frame.light,
                                   pressed: request.tracking, dark: scheme == .dark, steady: strongest)
                     .equatable()
                     .frame(width: 2 * radius, height: 2 * radius)
                     .offset(x: filled)
             }
-            .frame(width: width, height: 44, alignment: .leading)
+            .frame(width: width, height: PsycheControlHeight.standard, alignment: .leading)
             .environment(\.layoutDirection, .leftToRight)
             .scaleEffect(x: mirrored ? -1 : 1, y: 1)
             .transaction { $0.animation = nil }

@@ -150,24 +150,9 @@ struct CrashDiagnosticsView: View {
                 }
             }
             PsycheSettingsSection(footer: "A zip of the breadcrumbs, crash contexts, MetricKit reports and the last 2 MB of the log. Keys, tokens, URL parameters, e-mail addresses and request bodies are removed first.") {
-                Button {
-                    export()
-                } label: {
-                    HStack(spacing: PsycheSpacing.sm) {
-                        PsycheLabel("Export Diagnostics", icon: .share, iconSize: 18)
-                            .font(PsycheTypography.titleMedium)
-                        if exporting {
-                            ProgressView()
-                                .tint(PsycheColors.interactivePrimaryLabel)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(PsychePrimaryCapsuleButtonStyle())
-                .disabled(exporting)
-                .padding(.vertical, PsycheSpacing.xs)
-                .settingsControlRow()
+                PsycheActionButton("Export Diagnostics", icon: .share, busy: exporting, action: export)
+                    .padding(.vertical, PsycheSpacing.xs)
+                    .settingsControlRow()
             }
             section("Earlier Runs", kinds: [.breadcrumbs])
             section("Crash Contexts", kinds: [.context])

@@ -185,7 +185,7 @@ private struct QuickCommandButton: View {
                         .lineLimit(1)
                 }
             }
-            .foregroundStyle(isActive || contrast == .increased ? Color.white : TerminalChrome.stone)
+            .foregroundStyle(isActive || contrast == .increased ? Color.white : PsycheColors.textPrimary)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .frame(minWidth: 46, minHeight: 34)

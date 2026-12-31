@@ -23,7 +23,7 @@ struct PsycheUICardView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        PsycheCard(spacing: PsycheSpacing.lg) {
             header
             switch card.kind {
             case .comparison: comparison
@@ -33,9 +33,6 @@ struct PsycheUICardView: View {
             case .knowledge: knowledge
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .psycheSettingsCapsulePill()
         .task(id: copiedItem) {
             guard copiedItem != nil else { return }
             try? await Task.sleep(for: .seconds(2))
@@ -47,7 +44,7 @@ struct PsycheUICardView: View {
     private var header: some View {
         HStack(alignment: .top, spacing: 10) {
             PsycheInlineIcon(symbol, size: PsycheIconMetrics.action, relativeTo: .headline)
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(PsycheColors.messageHighlight)
                 .frame(width: 30, height: 30)
                 .accessibilityHidden(true)
             Text(verbatim: card.title)
@@ -84,7 +81,7 @@ struct PsycheUICardView: View {
 
     private func separator() -> some View {
         Rectangle()
-            .fill(Color(uiColor: .separator).opacity(0.42))
+            .fill(PsycheColors.hairline)
             .frame(height: 1 / UIScreen.main.scale)
             .accessibilityHidden(true)
     }
@@ -244,25 +241,25 @@ struct PsycheUICardView: View {
             .accessibilityIdentifier("\(prefix)-style")
             Chart {
                 RuleMark(y: .value("Zero", 0.0))
-                    .foregroundStyle(Color.secondary.opacity(0.45))
+                    .foregroundStyle(PsycheColors.textSecondary.opacity(0.45))
                 ForEach(Array(card.items.enumerated()), id: \.offset) { index, item in
                     if let value = item.value {
                         if state.mode == 1 {
                             LineMark(x: .value("Item", index), y: .value("Value", value))
-                                .foregroundStyle(Color.accentColor)
+                                .foregroundStyle(PsycheColors.messageHighlight)
                             PointMark(x: .value("Item", index), y: .value("Value", value))
-                                .foregroundStyle(Color.accentColor)
+                                .foregroundStyle(PsycheColors.messageHighlight)
                                 .symbolSize(state.selection == index ? 85 : 38)
                         } else {
                             BarMark(x: .value("Item", index), y: .value("Value", value))
-                                .foregroundStyle(Color.accentColor.opacity(state.selection == nil || state.selection == index ? 1 : 0.48))
-                                .cornerRadius(3)
+                                .foregroundStyle(PsycheColors.messageHighlight.opacity(state.selection == nil || state.selection == index ? 1 : 0.48))
+                                .cornerRadius(PsycheRadius.xs)
                         }
                     }
                 }
                 if let selected = state.selection, card.items.indices.contains(selected) {
                     RuleMark(x: .value("Selected item", selected))
-                        .foregroundStyle(Color.secondary.opacity(0.5))
+                        .foregroundStyle(PsycheColors.textSecondary.opacity(0.5))
                         .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
                 }
             }
@@ -335,7 +332,7 @@ struct PsycheUICardView: View {
                 } label: {
                     HStack(alignment: .top, spacing: 10) {
                         PsycheInlineIcon(state.checked.contains(index) ? "checkmark.circle.fill" : "circle", size: PsycheIconMetrics.menu, relativeTo: .title3)
-                            .foregroundStyle(state.checked.contains(index) ? Color.accentColor : Color.secondary)
+                            .foregroundStyle(state.checked.contains(index) ? PsycheColors.messageHighlight : PsycheColors.textSecondary)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(verbatim: item.label).font(.subheadline.weight(.medium))
@@ -464,7 +461,7 @@ struct PsycheUICardView: View {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(verbatim: String(index + 1))
                                 .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(Color.accentColor)
+                                .foregroundStyle(PsycheColors.messageHighlight)
                             Text(verbatim: item.label)
                                 .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -499,7 +496,7 @@ struct PsycheUICardView: View {
                     } label: {
                         HStack(alignment: .top, spacing: 8) {
                             PsycheInlineIcon(state.answer == index ? "largecircle.fill.circle" : "circle", size: PsycheIconMetrics.menu)
-                                .foregroundStyle(state.answer == index ? Color.accentColor : Color.secondary)
+                                .foregroundStyle(state.answer == index ? PsycheColors.messageHighlight : PsycheColors.textSecondary)
                                 .accessibilityHidden(true)
                             Text(verbatim: quiz.choices[index])
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -520,7 +517,7 @@ struct PsycheUICardView: View {
                         PsycheInlineIcon(answer == quiz.answer ? "checkmark.circle" : "arrow.counterclockwise", relativeTo: .subheadline)
                     }
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(answer == quiz.answer ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(answer == quiz.answer ? PsycheColors.messageHighlight : PsycheColors.textSecondary)
                     if answer == quiz.answer, !quiz.explanation.isEmpty {
                         Text(verbatim: quiz.explanation)
                             .font(.subheadline)

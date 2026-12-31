@@ -414,9 +414,7 @@ private struct TinyASRModelsSection: View {
                     .accessibilityLabel(Text(pack.displayName))
             }
             if let error = models.errors[pack.id] {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(.red)
+                PsycheNotice(title: Text(error), tone: .error)
             }
         }
     }
@@ -433,7 +431,7 @@ private extension View {
     /// including its first letter and the trailing edge of the switch.
     func focusHighlight(_ focused: Bool, reduceMotion: Bool) -> some View {
         background {
-            let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: PsycheRadius.surface, style: .continuous)
             shape.fill(PsycheColors.glassButtonGold.opacity(0.09))
                 .overlay(shape.strokeBorder(PsycheColors.glassButtonGold, lineWidth: 1.5))
                 .padding(.horizontal, -10)

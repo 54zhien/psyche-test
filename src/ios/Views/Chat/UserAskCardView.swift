@@ -73,7 +73,7 @@ enum UserAskTint {
     }
 
     static func thumbnailColor(for q: UserAskQuestion?) -> Color {
-        Color(uiColor: category(for: q).uiColor.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark)))
+        category(for: q).color
     }
 }
 
@@ -446,7 +446,7 @@ struct UserAskCardView: View {
                     UserAskPendingCard(ask: live, blockId: block.id)
                         .overlay {
                             if live.requestId == questionFocus.highlighted?.requestID {
-                                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                                RoundedRectangle(cornerRadius: PsycheRadius.card, style: .continuous)
                                     .stroke(PsycheColors.glassButtonGold, lineWidth: 2)
                                     .allowsHitTesting(false)
                             }
@@ -502,7 +502,7 @@ struct UserAskCardView: View {
         }
         .padding(.horizontal, PsycheSpacing.mdPlus)
         .padding(.vertical, PsycheSpacing.md)
-        .psycheFloatingGlassSheet(cornerRadius: 18, interactive: false)
+        .psycheFloatingGlassSheet(cornerRadius: PsycheRadius.surface, interactive: false)
     }
 
     /// [T-user-ask-notsent-retry] Retry on the session's last not-sent run
@@ -554,7 +554,7 @@ struct UserAskCardView: View {
         }
         .padding(.horizontal, PsycheSpacing.mdPlus)
         .padding(.vertical, PsycheSpacing.md)
-        .psycheFloatingGlassSheet(cornerRadius: 18, interactive: false)
+        .psycheFloatingGlassSheet(cornerRadius: PsycheRadius.surface, interactive: false)
     }
 }
 
@@ -706,7 +706,7 @@ struct UserAskPendingCard: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
-        .psycheFloatingGlassSheet(cornerRadius: 26, interactive: false)
+        .psycheFloatingGlassSheet(cornerRadius: PsycheRadius.card, interactive: false)
         .onChange(of: ask.currentIndex) { _ in
             // The new question starts from its own remembered state (collapsed
             // unless the user opened it earlier in this card).
@@ -732,7 +732,7 @@ struct UserAskPendingCard: View {
                     .font(.system(size: t.chip, weight: .semibold))
                     .foregroundStyle(tint)
                     .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(PsycheSettingsPalette.recess, in: Capsule())
+                    .background(PsycheColors.bgRecess, in: Capsule())
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
@@ -746,7 +746,7 @@ struct UserAskPendingCard: View {
                     let left = max(0, Int(expires.timeIntervalSince(ctx.date)))
                     PsycheLabel(String(format: "%d:%02d", left / 60, left % 60), systemName: "timer", iconSize: t.meta)
                         .font(.system(size: t.meta, weight: .medium).monospacedDigit())
-                        .foregroundStyle(left <= 30 ? Color.orange : PsycheColors.textSecondary)
+                        .foregroundStyle(left <= 30 ? PsycheColors.statusWarningText : PsycheColors.textSecondary)
                         .accessibilityLabel(left <= 30 ? AppLocalized("\(left) seconds left") : AppLocalized("Time left"))
                 }
             }
@@ -831,8 +831,8 @@ struct UserAskPendingCard: View {
                 if abs(h - questionFullHeight) > 0.5 { questionFullHeight = h }
             }
             .padding(q.type == .confirm ? 8 : 0)
-            .background(q.type == .confirm ? PsycheSettingsPalette.recess : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(q.type == .confirm ? PsycheColors.bgRecess : Color.clear,
+                        in: RoundedRectangle(cornerRadius: PsycheRadius.control, style: .continuous))
             .textSelection(.enabled)
             .padding(.bottom, 6)
         // [T-user-ask-expand-measured] Shown when the collapsed question
@@ -916,7 +916,7 @@ struct UserAskPendingCard: View {
     }
 
     private var panelReplyField: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: PsycheRadius.surface, style: .continuous)
         return HStack(alignment: .bottom, spacing: 4) {
             TextField(AppLocalized("Reply") + "…", text: panelReply, axis: .vertical)
                 .font(.system(size: t.question))
@@ -941,7 +941,7 @@ struct UserAskPendingCard: View {
         }
         .padding(.leading, 13)
         .padding(.trailing, 3)
-        .background(PsycheSettingsPalette.recess, in: shape)
+        .background(PsycheColors.bgRecess, in: shape)
         .overlay { shape.strokeBorder(replyFocused ? tint : PsycheColors.borderLight, lineWidth: 1) }
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -1073,7 +1073,7 @@ struct UserAskPendingCard: View {
     @ViewBuilder
     private func optionMark(selected: Bool) -> some View {
         if q.multiSelect {
-            choiceMark(RoundedRectangle(cornerRadius: 6, style: .continuous), selected: selected)
+            choiceMark(RoundedRectangle(cornerRadius: PsycheRadius.sm, style: .continuous), selected: selected)
         } else {
             choiceMark(Circle(), selected: selected)
         }
@@ -1167,7 +1167,7 @@ struct UserAskPendingCard: View {
             .foregroundStyle(note.isEmpty ? PsycheColors.textSecondary : PsycheColors.textPrimary)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(PsycheSettingsPalette.recess, in: Capsule())
+            .background(PsycheColors.bgRecess, in: Capsule())
             .frame(minHeight: UserAskTypography.minTapHeight)
             .contentShape(Rectangle())
         }
@@ -1415,7 +1415,7 @@ private struct UserAskResolvedCard: View {
                     PsycheIconView(systemName: glyph, size: 13)
                         .foregroundStyle(tint)
                         .frame(width: 26, height: 26)
-                        .background(PsycheSettingsPalette.recess, in: Circle())
+                        .background(PsycheColors.bgRecess, in: Circle())
                         .accessibilityHidden(true)
                     Text(status)
                         .font(.system(size: t.meta, weight: .semibold))
@@ -1447,7 +1447,7 @@ private struct UserAskResolvedCard: View {
                             .font(.system(size: t.chip, weight: .semibold))
                             .foregroundStyle(tint)
                             .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(PsycheSettingsPalette.recess, in: Capsule())
+                            .background(PsycheColors.bgRecess, in: Capsule())
                             .lineLimit(1)
                     }
                     ForEach(Array(questions.enumerated()), id: \.offset) { i, q in
@@ -1654,7 +1654,7 @@ private struct UserAskInputSheet: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(question)
                     .font(.system(size: t.resolvedDetail))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PsycheColors.textSecondary)
                     .lineLimit(3)
                 // Keep the existing keyboard when dictation starts. Direct typing
                 // takes the same path back to editing as a double tap, while
@@ -1676,8 +1676,8 @@ private struct UserAskInputSheet: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(Color(UIColor.separator), lineWidth: 0.5)
+                        RoundedRectangle(cornerRadius: PsycheRadius.control, style: .continuous)
+                            .stroke(PsycheColors.hairline, lineWidth: 0.5)
                     )
                     .overlay {
                         if voiceActive {
@@ -1701,8 +1701,8 @@ private struct UserAskInputSheet: View {
                     .buttonStyle(PsycheSecondaryActionStyle())
                     Spacer()
                     Text("\(text.count)/\(UserAskParser.maxInputLength)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .font(PsycheTypography.bodySmall.monospacedDigit())
+                        .foregroundStyle(PsycheColors.textSecondary)
                 }
                 if voiceActive {
                     // [T-user-ask-dictation-below] The composer's own voice panel,
@@ -1717,10 +1717,10 @@ private struct UserAskInputSheet: View {
                         VoiceInputFeedback(viewModel: voiceVM)
                     }
                     InlineVoiceInputView(viewModel: voiceVM, inputText: $text)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: PsycheRadius.control, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(Color(UIColor.separator), lineWidth: 0.5)
+                            RoundedRectangle(cornerRadius: PsycheRadius.control, style: .continuous)
+                                .stroke(PsycheColors.hairline, lineWidth: 0.5)
                         )
                         .transition(.opacity)
                 }
@@ -1731,7 +1731,7 @@ private struct UserAskInputSheet: View {
             // The same opaque sheet background in both input modes (light and
             // dark follow the system colour).
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(Color(UIColor.systemBackground).ignoresSafeArea())
+            .background(PsycheColors.bgCanvas.ignoresSafeArea())
             .onChange(of: text) { t in onChange(t) }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)

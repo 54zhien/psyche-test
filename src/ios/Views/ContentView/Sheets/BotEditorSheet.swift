@@ -175,7 +175,7 @@ struct BotEditorPage: View {
             if !isMain {
                 PsycheSettingsSection {
                     Toggle("Private Bot", isOn: $isPrivate)
-                        .frame(minHeight: 56)
+                        .frame(minHeight: PsycheControlHeight.settingsRow)
                 }
             }
             modelSection
@@ -230,16 +230,16 @@ struct BotEditorPage: View {
     }
 
     private var identitySection: some View {
-        VStack(spacing: 2) {
+        VStack(spacing: PsycheSpacing.xxs) {
             BloubAvatar(name: name, size: 128, live: true,
                         shape: flatShape, expression: existingBot?.flatExpression ?? .curious,
                         hex: flatColor, playground: true)
                 .frame(height: 106)
             TextField("Enter Bot name", text: $name)
-                .font(.title2.weight(.semibold))
+                .font(PsycheTypography.headlineSmall.weight(.semibold))
                 .multilineTextAlignment(.center)
                 .submitLabel(.done)
-                .frame(minHeight: 44)
+                .frame(minHeight: PsycheControlHeight.standard)
         }
         .frame(maxWidth: .infinity)
         .padding(.bottom, PsycheSpacing.sm)
@@ -252,15 +252,15 @@ struct BotEditorPage: View {
                     Text("Shape").font(PsycheTypography.bodyLarge)
                     Spacer()
                     Text(verbatim: flatShape.avatarTitle)
-                        .font(.subheadline.weight(.medium))
+                        .font(PsycheTypography.bodyMedium.weight(.medium))
                         .foregroundStyle(PsycheColors.textSecondary)
                 }
 
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 5), spacing: 5) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: PsycheSpacing.glassRim), count: 5), spacing: PsycheSpacing.xsPlus) {
                     ForEach(avatarChoices, id: \.self) { shape in avatarChoice(shape) }
                 }
 
-                HStack(spacing: 8) {
+                HStack(spacing: PsycheSpacing.sm) {
                     Text("Color").font(PsycheTypography.bodyLarge)
                     ColorPicker("Choose avatar color", selection: avatarColorBinding, supportsOpacity: false)
                         .labelsHidden()
@@ -281,14 +281,14 @@ struct BotEditorPage: View {
                         .keyboardType(.asciiCapable)
                         .textInputAutocapitalization(.characters)
                         .autocorrectionDisabled()
-                        .font(.system(.body, design: .monospaced))
+                        .font(PsycheTypography.monoCode)
                         .multilineTextAlignment(.trailing)
                         .frame(maxWidth: .infinity)
                         .accessibilityLabel(Text(verbatim: BotAvatarShape.usesChineseNames
                             ? "头像颜色十六进制值" : AppLocalized("Avatar color in RGB hex")))
                     if !colorFollowsShape || partialHex != nil {
                         Button("Reset") { resetAvatarColor() }
-                            .font(.subheadline.weight(.medium))
+                            .font(PsycheTypography.bodyMedium.weight(.medium))
                             .accessibilityIdentifier("bot.editor.avatar.color.reset")
                     }
                 }
@@ -300,7 +300,7 @@ struct BotEditorPage: View {
                         } label: {
                             Circle().fill(Color(uiColor: BloubStyle.color(hex)))
                                 .frame(width: 30, height: 30)
-                                .padding(4)
+                                .padding(PsycheSpacing.xs)
                                 .overlay {
                                     if flatColor.uppercased() == hex { Circle().strokeBorder(.primary, lineWidth: 2) }
                                 }
@@ -320,25 +320,25 @@ struct BotEditorPage: View {
         let isSelected = flatShape == shape
         let color = isSelected ? flatColor : shape.avatarHex
         return Button { selectAvatar(shape) } label: {
-            VStack(spacing: 2) {
+            VStack(spacing: PsycheSpacing.xxs) {
                 BloubAvatar(name: name, size: 36, live: false, shape: shape,
                             expression: existingBot?.flatExpression ?? .curious, hex: color, playground: true)
                     .frame(height: 37)
                 Text(verbatim: shape.avatarTitle)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(PsycheTypography.micro.weight(.medium))
                     .lineLimit(1)
                     .minimumScaleFactor(0.68)
                     .foregroundStyle(isSelected ? PsycheColors.textPrimary : PsycheColors.textSecondary)
             }
-            .frame(maxWidth: .infinity, minHeight: 56)
-            .padding(.horizontal, 2)
+            .frame(maxWidth: .infinity, minHeight: PsycheControlHeight.settingsRow)
+            .padding(.horizontal, PsycheSpacing.xxs)
             .background {
                 if isSelected {
-                    RoundedRectangle(cornerRadius: 10)
+                    RoundedRectangle(cornerRadius: PsycheRadius.control, style: .continuous)
                         .fill(PsycheColors.interactivePrimaryBg.opacity(0.12))
                 }
             }
-            .contentShape(RoundedRectangle(cornerRadius: 10))
+            .contentShape(RoundedRectangle(cornerRadius: PsycheRadius.control, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: shape.avatarTitle))
@@ -388,22 +388,22 @@ struct BotEditorPage: View {
     private var personalitySection: some View {
         PsycheSettingsSection("Personality") {
             TextField("Reply style (optional)", text: $style)
-                .frame(minHeight: 52)
+                .frame(minHeight: PsycheControlHeight.settingsRow)
             PsycheSettingsDivider()
             TextEditor(text: $soulBody)
-                .font(.body)
+                .font(PsycheTypography.bodyLarge)
                 .frame(minHeight: 132)
                 .scrollContentBackground(.hidden)
                 .accessibilityLabel(Text("Personality"))
             Text(verbatim: AppLocalized("\(tokenCount) / \(SoulStore.bodyTokenLimit) tokens"))
-                .font(.footnote.monospacedDigit())
+                .font(PsycheTypography.sectionHeader.monospacedDigit())
                 .foregroundStyle(isOverTokenLimit ? PsycheColors.statusErrorText : PsycheColors.textSecondary)
                 .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.bottom, 14)
+                .padding(.bottom, PsycheSpacing.mdPlus)
             if isOverTokenLimit {
                 Text("Over the \(SoulStore.bodyTokenLimit)-token limit. Shorten the personality body before saving.")
                     .foregroundStyle(PsycheColors.statusErrorText)
-                    .padding(.bottom, 12)
+                    .padding(.bottom, PsycheSpacing.md)
             }
         }
     }
@@ -427,35 +427,35 @@ struct BotEditorPage: View {
     }
 
     private var modelSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: PsycheSpacing.sm) {
             PsycheSettingsSection("Model") {
                 VStack(spacing: 0) {
                     NavigationLink {
                         BotModelChooser(selection: $modelEntryId, allowDefault: existingBot != nil)
                     } label: {
-                        HStack(spacing: 10) {
+                        HStack(spacing: PsycheSpacing.smPlus) {
                             Text("Chat Model")
                                 .font(PsycheTypography.bodyLarge)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .layoutPriority(1)
-                            Spacer(minLength: 8)
+                            Spacer(minLength: PsycheSpacing.sm)
                             if let entry = selectedEntry {
                                 BotModelMark(entry: entry)
                                 Text(verbatim: entry.model.displayName)
                                     .foregroundStyle(PsycheColors.textSecondary)
                                     .lineLimit(1).truncationMode(.middle)
                                 if existingBot != nil && modelEntryId == nil {
-                                    Text("Default").font(.caption).foregroundStyle(.secondary)
+                                    PsycheStatusBadge(title: Text("Default"), icon: .checkCircle)
                                 }
                             } else if modelEntryId != nil {
-                                Text("Unavailable").foregroundStyle(.secondary)
+                                PsycheStatusBadge(title: Text("Unavailable"), tone: .warning)
                             } else {
-                                Text("Select a model").foregroundStyle(.secondary)
+                                Text("Select a model").foregroundStyle(PsycheColors.textSecondary)
                             }
                             PsycheIconView(systemName: "chevron.right", size: PsycheIconMetrics.compact)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(PsycheColors.textSecondary)
                         }
-                        .frame(minHeight: 56)
+                        .frame(minHeight: PsycheControlHeight.settingsRow)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(PsycheNavigationButtonStyle(plain: true))
@@ -464,19 +464,19 @@ struct BotEditorPage: View {
                     if !levels.isEmpty {
                         PsycheSettingsDivider()
                         BotThinkingControl(levels: levels, selection: $thinkingLevel)
-                            .frame(minHeight: 56)
+                            .frame(minHeight: PsycheControlHeight.settingsRow)
                     }
                 }
             }
             if !modelIsValid {
                 Text("Choose a model before creating this Bot.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 18)
+                    .font(PsycheTypography.sectionHeader)
+                    .foregroundStyle(PsycheColors.textSecondary)
+                    .padding(.horizontal, PsycheSpacing.lg)
                     .accessibilityIdentifier("bot.editor.model.required")
                 if providerStore.chatEntries.isEmpty {
                     BotProviderActions(hasProviders: !providerStore.instances.isEmpty, adding: $addingProvider)
-                        .padding(.horizontal, 18)
+                        .padding(.horizontal, PsycheSpacing.lg)
                 }
             }
         }
@@ -491,70 +491,70 @@ struct BotEditorPage: View {
 
     private var capabilitiesSection: some View {
         PsycheSettingsSection("Capabilities") {
-            Toggle("Shell & Terminal (iSH)", isOn: $shellEnabled).frame(minHeight: 52)
+            Toggle("Shell & Terminal (iSH)", isOn: $shellEnabled).frame(minHeight: PsycheControlHeight.settingsRow)
             PsycheSettingsDivider()
             Toggle("Built-in Browser", isOn: $browserEnabled)
-                .frame(minHeight: 52)
+                .frame(minHeight: PsycheControlHeight.settingsRow)
             PsycheSettingsDivider()
             Toggle("Per-Bot Memory", isOn: $memoryEnabled)
-                .frame(minHeight: 52)
+                .frame(minHeight: PsycheControlHeight.settingsRow)
             PsycheSettingsDivider()
             Toggle("Sub-Agents", isOn: $subAgentsEnabled)
-                .frame(minHeight: 52)
+                .frame(minHeight: PsycheControlHeight.settingsRow)
 
             PsycheSettingsDivider()
             Toggle("Inherit All Enabled MCP Servers", isOn: $inheritAllMCPServers)
-                .frame(minHeight: 52)
+                .frame(minHeight: PsycheControlHeight.settingsRow)
 
             if !inheritAllMCPServers {
                 if mcpStore.servers.isEmpty {
-                    Text("No MCP servers configured").frame(minHeight: 48)
+                    PsycheEmptyState(icon: .mcp, title: Text("No MCP servers configured"))
                         .foregroundStyle(PsycheColors.textSecondary)
                 } else {
                     ForEach(mcpStore.servers) { server in
                         PsycheSettingsDivider()
                         Toggle(isOn: mcpBinding(for: server.id)) {
-                            VStack(alignment: .leading, spacing: 1) {
+                            VStack(alignment: .leading, spacing: PsycheSpacing.px) {
                                 Text(verbatim: server.id)
                                 if !server.enabled {
                                     Text("Globally disabled")
-                                        .font(.caption)
+                                        .font(PsycheTypography.bodySmall)
                                         .foregroundStyle(PsycheColors.textTertiary)
                                 }
                             }
                         }
-                        .frame(minHeight: 52)
+                        .frame(minHeight: PsycheControlHeight.settingsRow)
                     }
                 }
             }
 
             PsycheSettingsDivider()
             Toggle("Inherit All Enabled Skills", isOn: $inheritAllSkills)
-                .frame(minHeight: 52)
+                .frame(minHeight: PsycheControlHeight.settingsRow)
 
             if !inheritAllSkills {
                 if skillStore.skills.isEmpty {
-                    Text("No skills installed").frame(minHeight: 48)
+                    PsycheEmptyState(icon: .skills, title: Text("No skills installed"))
                         .foregroundStyle(PsycheColors.textSecondary)
                 } else {
                     ForEach(skillStore.skills) { skill in
                         PsycheSettingsDivider()
                         Toggle(isOn: skillBinding(for: skill.id)) {
-                            VStack(alignment: .leading, spacing: 1) {
+                            VStack(alignment: .leading, spacing: PsycheSpacing.px) {
                                 Text(verbatim: skill.name)
                                 if !skill.description.isEmpty {
                                     Text(verbatim: skill.description)
-                                        .font(.caption)
+                                        .font(PsycheTypography.bodySmall)
                                         .foregroundStyle(PsycheColors.textTertiary)
                                 }
                                 if !skill.isEnabled {
                                     Text("Globally disabled")
-                                        .font(.caption)
+                                        .font(PsycheTypography.bodySmall)
                                         .foregroundStyle(PsycheColors.textTertiary)
                                 }
                             }
                         }
-                        .frame(minHeight: 52)
+                        .frame(minHeight: PsycheControlHeight.settingsRow)
                     }
                 }
             }
@@ -601,37 +601,37 @@ struct BotEditorPage: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: PsycheSpacing.xsPlus) {
                         Text(verbatim: approvalMode.localizedDisplayName)
                         PsycheIconView(.chevronUpDown, size: PsycheIconMetrics.compact)
                     }
                     .foregroundStyle(PsycheColors.textSecondary)
-                    .frame(minHeight: 48)
+                    .frame(minHeight: PsycheControlHeight.standard)
                 }
                 .buttonStyle(.plain)
             }
-            .frame(minHeight: 54)
+            .frame(minHeight: PsycheControlHeight.settingsRow)
             if approvalMode != .full {
                 PsycheSettingsDivider()
                 Toggle("Own-file reads", isOn: $autoApproveRules.ownFileReads)
-                    .frame(minHeight: 52)
+                    .frame(minHeight: PsycheControlHeight.settingsRow)
                 if approvalMode != .ask {
                     PsycheSettingsDivider()
                     Toggle("Read-only shell commands", isOn: $autoApproveRules.readOnlyShell)
-                        .frame(minHeight: 52)
+                        .frame(minHeight: PsycheControlHeight.settingsRow)
                     PsycheSettingsDivider()
                     Toggle("Read-only browser actions", isOn: $autoApproveRules.readOnlyBrowser)
-                        .frame(minHeight: 52)
+                        .frame(minHeight: PsycheControlHeight.settingsRow)
                     PsycheSettingsDivider()
                     Toggle("Web search", isOn: $autoApproveRules.webSearch)
-                        .frame(minHeight: 52)
+                        .frame(minHeight: PsycheControlHeight.settingsRow)
                 }
             }
             Text(verbatim: approvalMode.localizedDetail)
-                .font(.footnote)
+                .font(PsycheTypography.sectionHeader)
                 .foregroundStyle(PsycheColors.textSecondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.bottom, 14)
+                .padding(.bottom, PsycheSpacing.mdPlus)
         }
     }
 
@@ -644,44 +644,30 @@ struct BotEditorPage: View {
                         .autocorrectionDisabled()
                     let canAdd = !newAlwaysAllowEntry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         && alwaysAllow.count < BotApprovalPolicy.maxAlwaysAllowEntries
-                    Button(action: addAlwaysAllowEntry) {
-                        Text("Add")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(canAdd ? PsycheColors.textPrimary : PsycheColors.textSecondary)
-                            .padding(.horizontal, 18)
-                            .frame(minHeight: 34)
-                            .modifier(PsycheFloatingGlassSurface(shape: Capsule(), interactive: canAdd))
-                            .frame(minHeight: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canAdd)
+                    let emphasis: PsycheActionEmphasis = canAdd ? .primary : .secondary
+                    PsycheActionButton("Add", emphasis: emphasis, fillsWidth: false, action: addAlwaysAllowEntry)
+                        .disabled(!canAdd)
                 }
 
                 Text(verbatim: "\(alwaysAllow.count) / \(BotApprovalPolicy.maxAlwaysAllowEntries)")
-                    .font(.caption.monospacedDigit())
+                    .font(PsycheTypography.bodySmall.monospacedDigit())
                     .foregroundStyle(alwaysAllow.count >= BotApprovalPolicy.maxAlwaysAllowEntries ? PsycheColors.statusErrorText : PsycheColors.textSecondary)
 
                 if let alwaysAllowError {
-                    Text(verbatim: alwaysAllowError)
-                        .font(.caption)
-                        .foregroundStyle(PsycheColors.statusErrorText)
+                    PsycheNotice(title: Text(verbatim: alwaysAllowError), tone: .error)
                 }
             }
 
-            .padding(.vertical, 12)
+            .padding(.vertical, PsycheSpacing.md)
             ForEach(alwaysAllow, id: \.self) { entry in
                     PsycheSettingsDivider()
                     HStack(spacing: PsycheSpacing.sm) {
                         Text(verbatim: entry)
                         Spacer(minLength: PsycheSpacing.sm)
-                        Button(role: .destructive) {
+                        PsycheIconButton(icon: .minusCircle, label: Text(verbatim: AppLocalized("Remove \(entry)")),
+                                         emphasis: .destructive) {
                             removeAlwaysAllowEntry(entry)
-                        } label: {
-                            PsycheIconView(.minusCircle, size: PsycheIconMetrics.action)
-                                .frame(width: 44, height: 44)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text(verbatim: AppLocalized("Remove \(entry)")))
                     }
             }
         }
@@ -729,14 +715,14 @@ struct BotEditorPage: View {
             PsycheHaptics.play(.panel)
             presentedFeature = feature
         } label: {
-            HStack(spacing: 12) {
+            HStack(spacing: PsycheSpacing.md) {
                 PsycheIconView(systemName: icon, size: PsycheIconMetrics.action)
                 Text(title)
                 Spacer()
                 PsycheIconView(systemName: "chevron.right", size: PsycheIconMetrics.compact)
                     .foregroundStyle(PsycheColors.textTertiary)
             }
-            .frame(minHeight: 52)
+            .frame(minHeight: PsycheControlHeight.settingsRow)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

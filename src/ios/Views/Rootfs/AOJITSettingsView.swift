@@ -590,7 +590,6 @@ final class AOJITSettingsModel: ObservableObject {
 
 /// Section shown in Rootfs Management (the Shell Container screen).
 struct AOJITSettingsSection: View {
-    @Environment(\.isPsycheSettings) private var isSettings
     @StateObject private var model = AOJITSettingsModel()
     /// The module whose Fix is waiting for the user to confirm it.
     @State private var pendingFix: AOJITImage?
@@ -612,7 +611,7 @@ struct AOJITSettingsSection: View {
             .settingsCardRow()
             if model.enabled {
                 ForEach(AOJITImage.catalog) { image in
-                    if isSettings { PsycheSettingsDivider() }
+                    PsycheSettingsDivider()
                     row(image)
                         .settingsCardRow()
                 }
@@ -790,31 +789,21 @@ struct AOJITSettingsSection: View {
             case .checking: ProgressView().controlSize(.mini)
             case .matched: badge("Ready", color: .green)
             case .family: badge("Partial", color: .blue)
-            case .notInstalled: badge("Not installed", color: .secondary)
+            case .notInstalled: badge("Not installed", color: .neutral)
             case .mismatch: badge("No image", color: .orange)
             }
         }
     }
 
-    private func badge(_ text: LocalizedStringKey, color: Color) -> some View {
-        let tone: PsycheStatusPill.Tone
-        let dotColor: Color?
-        if color == .green {
-            tone = .success
-            dotColor = PsycheColors.connectionReady
-        } else if color == .blue {
-            tone = .accent
-            dotColor = nil
-        } else if color == .orange {
-            tone = .warning
-            dotColor = nil
-        } else if color == .red {
-            tone = .error
-            dotColor = nil
-        } else {
-            tone = .neutral
-            dotColor = nil
+    private func badge(_ text: LocalizedStringKey, color: PsycheCategoryTint) -> some View {
+        let tone: PsycheTone
+        switch color {
+        case .green: tone = .success
+        case .blue, .purple: tone = .info
+        case .orange: tone = .warning
+        case .red: tone = .error
+        case .neutral: tone = .neutral
         }
-        return PsycheStatusPill(text, tone: tone, dotColor: dotColor)
+        return PsycheStatusBadge(title: Text(text), tone: tone)
     }
 }

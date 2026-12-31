@@ -131,7 +131,7 @@ private final class ButterflySurface: PsychePointSurface {
         self.duration = duration
         let names = ["PsycheLaunchGold", "PsycheLaunchLightGold", "PsycheLaunchFlash"]
         for (i, name) in names.enumerated() {
-            let color = (UIColor(named: name) ?? .systemYellow).resolvedColor(with: traitCollection)
+            let color = (UIColor(named: name) ?? PsycheUIColors.glassButtonGold).resolvedColor(with: traitCollection)
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             color.getRed(&r, green: &g, blue: &b, alpha: &a)
             uniforms[i + 1] = SIMD4(Float(r), Float(g), Float(b), Float(a))

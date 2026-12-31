@@ -326,7 +326,7 @@ struct SubAgentEditorView: View {
                     if thinkingOverride != nil {
                         PsycheSettingsDivider()
                         let levels = overrideThinkingLevels
-                        Picker(AppLocalized("Intensity"), selection: Binding(
+                        PsycheSegments(label: Text(AppLocalized("Intensity")), options: levels, selection: Binding(
                             get: {
                                 let current = thinkingOverride ?? .medium
                                 if levels.contains(current) { return current }
@@ -335,13 +335,10 @@ struct SubAgentEditorView: View {
                                     ?? current
                             },
                             set: { thinkingOverride = $0 }
-                        )) {
-                            ForEach(levels, id: \.self) { level in
-                                Text(level.displayName).tag(level)
-                            }
+                        )) { level in
+                            Text(level.displayName)
                         }
-                        .pickerStyle(.segmented)
-                            .settingsControlRow()
+                        .settingsControlRow()
                     }
                 }
             }

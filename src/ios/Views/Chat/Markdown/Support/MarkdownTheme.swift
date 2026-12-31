@@ -34,9 +34,9 @@ struct SelectableMarkdownTheme {
     }
 
     var baseFont: UIFont { .systemFont(ofSize: baseFontSize) }
-    var labelColor: UIColor { .label }
-    var secondaryLabelColor: UIColor { .secondaryLabel }
-    var accentColor: UIColor { .systemOrange }
+    var labelColor: UIColor { PsycheUIColors.textPrimary }
+    var secondaryLabelColor: UIColor { PsycheUIColors.textSecondary }
+    var accentColor: UIColor { PsycheUIColors.messageHighlight }
     var linkColor: UIColor { PsycheUIColors.messageHighlight }
     var codeBlockBackground: UIColor { PsycheUIColors.bgCodeBlock }
     var codeBlockTextColor: UIColor { PsycheUIColors.syntaxDefault }

@@ -243,19 +243,19 @@ final class VideoAttachment: NSTextAttachment, @unchecked Sendable {
         let thumbView = UIImageView(image: thumb)
         thumbView.contentMode = .scaleAspectFill
         thumbView.frame = CGRect(x: 0, y: 0, width: maxWidth, height: h)
-        thumbView.layer.cornerRadius = 8
+        thumbView.layer.cornerRadius = PsycheRadius.md
         thumbView.clipsToBounds = true
         container.addSubview(thumbView)
 
         // Dark overlay
         let overlay = UIView(frame: thumbView.frame)
-        overlay.backgroundColor = UIColor.black.withAlphaComponent(0.3)
-        overlay.layer.cornerRadius = 8
+        overlay.backgroundColor = PsycheUIColors.mediaBadgeScrim
+        overlay.layer.cornerRadius = PsycheRadius.md
         overlay.clipsToBounds = true
         container.addSubview(overlay)
 
         // Play icon
-        let playIcon = UIImageView(image: PsycheIcon.uiImage(for: "play.circle.fill", pointSize: 44))
+        let playIcon = UIImageView(image: PsycheIcon.uiImage(for: "play.circle.fill", pointSize: PsycheIconMetrics.result))
         playIcon.tintColor = .white.withAlphaComponent(0.9)
         playIcon.sizeToFit()
         playIcon.center = CGPoint(x: maxWidth / 2, y: h / 2)
@@ -264,14 +264,14 @@ final class VideoAttachment: NSTextAttachment, @unchecked Sendable {
         // Filename label with film icon
         let filename = source.components(separatedBy: "/").last ?? source
         let filmIcon = UIImageView(image: PsycheIcon.uiImage(for: "film", pointSize: 10))
-        filmIcon.tintColor = .secondaryLabel
+        filmIcon.tintColor = PsycheUIColors.textSecondary
         filmIcon.frame = CGRect(x: 0, y: h + 6, width: 14, height: 12)
         container.addSubview(filmIcon)
 
         let label = UILabel()
         label.text = filename
-        label.font = .systemFont(ofSize: 12)
-        label.textColor = .secondaryLabel
+        label.font = .preferredFont(forTextStyle: .caption1)
+        label.textColor = PsycheUIColors.textSecondary
         label.lineBreakMode = .byTruncatingMiddle
         label.frame = CGRect(x: 18, y: h + 4, width: maxWidth - 18, height: 16)
         container.addSubview(label)
@@ -291,13 +291,13 @@ final class VideoAttachment: NSTextAttachment, @unchecked Sendable {
         let container = UIView(frame: CGRect(x: 0, y: 0, width: totalWidth, height: h))
 
         let bg = UIView(frame: CGRect(x: 0, y: 0, width: maxWidth, height: h))
-        bg.backgroundColor = .secondarySystemBackground
-        bg.layer.cornerRadius = 8
+        bg.backgroundColor = PsycheUIColors.bgSecondary
+        bg.layer.cornerRadius = PsycheRadius.md
         bg.clipsToBounds = true
         container.addSubview(bg)
 
-        let icon = UIImageView(image: PsycheIcon.uiImage(for: "play.circle.fill", pointSize: 44))
-        icon.tintColor = .tertiaryLabel
+        let icon = UIImageView(image: PsycheIcon.uiImage(for: "play.circle.fill", pointSize: PsycheIconMetrics.result))
+        icon.tintColor = PsycheUIColors.textTertiary
         icon.sizeToFit()
         icon.center = CGPoint(x: bg.bounds.midX, y: bg.bounds.midY - 12)
         bg.addSubview(icon)
@@ -305,8 +305,8 @@ final class VideoAttachment: NSTextAttachment, @unchecked Sendable {
         let filename = source.components(separatedBy: "/").last ?? source
         let label = UILabel()
         label.text = filename
-        label.font = .systemFont(ofSize: 12)
-        label.textColor = .secondaryLabel
+        label.font = .preferredFont(forTextStyle: .caption1)
+        label.textColor = PsycheUIColors.textSecondary
         label.textAlignment = .center
         label.frame = CGRect(x: 8, y: icon.frame.maxY + 8, width: bg.bounds.width - 16, height: 16)
         bg.addSubview(label)

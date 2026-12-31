@@ -444,7 +444,6 @@ final class MirrorSpeedTestViewModel: ObservableObject {
 /// Section content to embed in RootfsManagementView.
 struct MirrorsSectionView: View {
     @ObservedObject private var vm = MirrorSpeedTestViewModel.shared
-    @Environment(\.isPsycheSettings) private var isSettings
 
     var body: some View {
         PsycheSettingsCardGroup(title: Text(AppLocalized("Mirrors"))) {
@@ -482,7 +481,7 @@ struct MirrorsSectionView: View {
             }
 
             ForEach(MirrorCategory.allCases) { category in
-                if isSettings { PsycheSettingsDivider() }
+                PsycheSettingsDivider()
                 NavigationLink {
                     MirrorCategoryDetailView(category: category)
                 } label: {
@@ -513,8 +512,8 @@ struct MirrorsSectionView: View {
     private func latencyBadge(_ ms: Int?) -> some View {
         Group {
             if let ms {
-                let tone: PsycheStatusPill.Tone = ms < 200 ? .success : ms < 500 ? .warning : .error
-                PsycheStatusPill(localized: "\(ms)ms", tone: tone)
+                let tone: PsycheTone = ms < 200 ? .success : ms < 500 ? .warning : .error
+                PsycheStatusBadge(title: Text("\(ms)ms"), tone: tone)
                     .monospacedDigit()
             }
         }
@@ -525,7 +524,6 @@ struct MirrorsSectionView: View {
 struct MirrorCategoryDetailView: View {
     let category: MirrorCategory
     @ObservedObject private var vm = MirrorSpeedTestViewModel.shared
-    @Environment(\.isPsycheSettings) private var isSettings
 
     private var sortedResults: [MirrorTestResult] {
         vm.results[category] ?? []
@@ -543,7 +541,7 @@ struct MirrorCategoryDetailView: View {
                 .disabled(vm.selectedMirrorId[category] == nil)
                 .settingsCardRow()
 
-                if isSettings { PsycheSettingsDivider() }
+                PsycheSettingsDivider()
                 if vm.isActive(for: category), let mirror = vm.selectedMirror(for: category) {
                     VStack(alignment: .leading, spacing: PsycheSpacing.xxs) {
                         Text(mirror.name)
@@ -568,7 +566,7 @@ struct MirrorCategoryDetailView: View {
                     // Show all mirrors for this category (no test results yet)
                     let mirrors = MirrorEntry.mirrors(for: category)
                     ForEach(mirrors, id: \.id) { mirror in
-                        if isSettings && mirror.id != mirrors.first?.id { PsycheSettingsDivider() }
+                        if mirror.id != mirrors.first?.id { PsycheSettingsDivider() }
                         Button {
                             vm.selectMirror(mirror)
                         } label: {
@@ -580,7 +578,7 @@ struct MirrorCategoryDetailView: View {
                     }
                 } else {
                     ForEach(sortedResults) { result in
-                        if isSettings && result.id != sortedResults.first?.id { PsycheSettingsDivider() }
+                        if result.id != sortedResults.first?.id { PsycheSettingsDivider() }
                         Button {
                             vm.selectMirror(result.mirror)
                         } label: {
@@ -646,7 +644,7 @@ struct MirrorCategoryDetailView: View {
                         .font(PsycheTypography.bodyLarge)
                         .foregroundStyle(PsycheColors.textPrimary)
                     if mirror.isOfficial {
-                        PsycheStatusPill(localized: AppLocalized("Official"), tone: .neutral)
+                        PsycheStatusBadge(title: Text(AppLocalized("Official")), tone: .neutral)
                     }
                     Text(mirror.region)
                         .font(PsycheTypography.labelSmall)
@@ -678,7 +676,7 @@ struct MirrorCategoryDetailView: View {
                         .font(PsycheTypography.bodyLarge)
                         .foregroundStyle(PsycheColors.textPrimary)
                     if result.mirror.isOfficial {
-                        PsycheStatusPill(localized: AppLocalized("Official"), tone: .neutral)
+                        PsycheStatusBadge(title: Text(AppLocalized("Official")), tone: .neutral)
                     }
                     Text(result.mirror.region)
                         .font(PsycheTypography.labelSmall)

@@ -58,28 +58,28 @@ extension ToolLiveSheet {
         return Group {
             if hasEditData {
                 GeometryReader { geo in
-                    let cardWidth = geo.size.width - 24 // 12pt horizontal padding each side
+                    let cardWidth = geo.size.width - 2 * PsycheSpacing.md
                     let cardMinHeight = cardWidth * 3.0 / 4.0
                     ScrollView {
                         VStack(alignment: .leading, spacing: 0) {
                             // Diff card
                             VStack(spacing: 0) {
                             // Title bar — filename + byte size only
-                            HStack(spacing: 6) {
+                            HStack(spacing: PsycheSpacing.xsPlus) {
                                 PsycheIconView(systemName: "square.and.pencil", size: PsycheIconMetrics.badge)
-                                    .foregroundStyle(.orange)
+                                    .foregroundStyle(PsycheColors.statusWarningText)
                                 Text(fileName)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(Color(UIColor.label))
+                                    .font(PsycheTypography.bodySmall.weight(.medium))
+                                    .foregroundStyle(PsycheColors.diffHunkText)
                                     .lineLimit(1)
                                 Text("(\(sizeLabel))")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(isStreaming ? Color.orange.opacity(0.8) : Color(UIColor.tertiaryLabel))
+                                    .font(PsycheTypography.micro)
+                                    .foregroundStyle(isStreaming ? PsycheColors.statusWarningText : PsycheColors.textTertiary)
                                     .lineLimit(1)
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.13, alpha: 1) : UIColor(white: 0.92, alpha: 1) }))
+                            .padding(.vertical, PsycheSpacing.smPlus)
+                            .background(PsycheColors.diffHunkBg)
 
                             Divider()
 
@@ -95,12 +95,12 @@ extension ToolLiveSheet {
                                     let oldChunks = Self.chunkedDiffLines(oldText, prefix: "- ")
                                     LazyRevealChunks(chunks: oldChunks, resetKey: block.id) { text in
                                         Text(text)
-                                            .font(.system(size: 13, design: .monospaced))
-                                            .foregroundStyle(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 1, green: 0.4, blue: 0.4, alpha: 1) : UIColor(red: 0.8, green: 0.1, blue: 0.1, alpha: 1) }))
+                                            .font(PsycheTypography.monoCode)
+                                            .foregroundStyle(PsycheColors.diffRemovedText)
                                             .frame(maxWidth: .infinity, alignment: .leading)
-                                            .padding(.horizontal, 14)
-                                            .padding(.vertical, 2)
-                                            .background(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0.3, green: 0.08, blue: 0.08, alpha: 1) : UIColor(red: 1, green: 0.9, blue: 0.9, alpha: 1) }))
+                                            .padding(.horizontal, PsycheSpacing.mdPlus)
+                                            .padding(.vertical, PsycheSpacing.xxs)
+                                            .background(PsycheColors.diffRemovedBg)
                                     }
                                 }
                                 // Added lines (green)
@@ -108,12 +108,12 @@ extension ToolLiveSheet {
                                     let newChunks = Self.chunkedDiffLines(newText, prefix: "+ ")
                                     LazyRevealChunks(chunks: newChunks, resetKey: block.id) { text in
                                         Text(text)
-                                            .font(.system(size: 13, design: .monospaced))
-                                            .foregroundStyle(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0.4, green: 1, blue: 0.4, alpha: 1) : UIColor(red: 0.1, green: 0.6, blue: 0.1, alpha: 1) }))
+                                            .font(PsycheTypography.monoCode)
+                                            .foregroundStyle(PsycheColors.diffAddedText)
                                             .frame(maxWidth: .infinity, alignment: .leading)
-                                            .padding(.horizontal, 14)
-                                            .padding(.vertical, 2)
-                                            .background(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0.08, green: 0.2, blue: 0.08, alpha: 1) : UIColor(red: 0.9, green: 1, blue: 0.9, alpha: 1) }))
+                                            .padding(.horizontal, PsycheSpacing.mdPlus)
+                                            .padding(.vertical, PsycheSpacing.xxs)
+                                            .background(PsycheColors.diffAddedBg)
                                     }
                                 }
                             }
@@ -134,9 +134,9 @@ extension ToolLiveSheet {
                                 // cancelled → "Cancelled".
                                 let (label, labelColor): (String, Color) = {
                                     switch block.toolStatus {
-                                    case .failed:    return (AppLocalized("Failed to edit"), .red)
-                                    case .cancelled: return (AppLocalized("Cancelled"),     .orange)
-                                    default:         return (AppLocalized("Edited"),        Color(UIColor.label))
+                                    case .failed:    return (AppLocalized("Failed to edit"), PsycheColors.destructiveLabel)
+                                    case .cancelled: return (AppLocalized("Cancelled"),     PsycheColors.statusWarningText)
+                                    default:         return (AppLocalized("Edited"),        PsycheColors.textPrimary)
                                     }
                                 }()
                                 let isFailure: Bool = {
@@ -144,14 +144,14 @@ extension ToolLiveSheet {
                                     if case .cancelled = block.toolStatus { return true }
                                     return false
                                 }()
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 4) {
+                                VStack(alignment: .leading, spacing: PsycheSpacing.xs) {
+                                    HStack(spacing: PsycheSpacing.xs) {
                                         Text(label)
-                                            .font(.system(size: 13, weight: .semibold))
+                                            .font(PsycheTypography.captionBold)
                                             .foregroundStyle(labelColor)
                                         Text(filePath)
-                                            .font(.system(size: 12, design: .monospaced))
-                                            .foregroundStyle(Color(UIColor.secondaryLabel))
+                                            .font(PsycheTypography.monoMeta)
+                                            .foregroundStyle(PsycheColors.textSecondary)
                                             .lineLimit(1)
                                             .truncationMode(.middle)
                                         Spacer()
@@ -163,29 +163,27 @@ extension ToolLiveSheet {
                                         // "Failed to edit … Error: …" stacking, and cap at 6
                                         // lines to keep the card height bounded.
                                         Text(Self.trimmedErrorMessage(errText))
-                                            .font(.system(size: 12, design: .monospaced))
-                                            .foregroundStyle(Color(UIColor.secondaryLabel))
+                                            .font(PsycheTypography.monoMeta)
+                                            .foregroundStyle(PsycheColors.textSecondary)
                                             .lineLimit(6)
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                             .textSelection(.enabled)
                                     } else if let detail = resultDetail {
                                         Text(detail)
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(Color(UIColor.tertiaryLabel))
+                                            .font(PsycheTypography.bodySmall)
+                                            .foregroundStyle(PsycheColors.textTertiary)
                                     }
                                 }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 10)
+                                .padding(.horizontal, PsycheSpacing.mdPlus)
+                                .padding(.vertical, PsycheSpacing.smPlus)
                             }
                         }
                             .frame(maxWidth: .infinity, minHeight: cardMinHeight, maxHeight: .infinity, alignment: .topLeading)
-                            .background(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.10, alpha: 1) : UIColor(white: 0.94, alpha: 1) }))
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.25, alpha: 1) : UIColor(white: 0.82, alpha: 1) }), lineWidth: 0.5))
-                            .padding(.horizontal, 12)
-                            .padding(.top, 12)
+                            .modifier(InspectorSurface())
+                            .padding(.horizontal, PsycheSpacing.md)
+                            .padding(.top, PsycheSpacing.md)
                         }
-                        .padding(.bottom, 16)
+                        .padding(.bottom, PsycheSpacing.lg)
                     }
                 }
             } else {
@@ -263,21 +261,21 @@ extension ToolLiveSheet {
     func jsScriptCard(_ script: String) -> some View {
         VStack(spacing: 0) {
             // Title bar
-            HStack(spacing: 6) {
+            HStack(spacing: PsycheSpacing.xsPlus) {
                 PsycheIconView(systemName: "chevron.left.forwardslash.chevron.right", size: PsycheIconMetrics.badge)
-                    .foregroundStyle(.orange.opacity(0.7))
+                    .foregroundStyle(PsycheColors.roomAccent.opacity(0.8))
                 Text("JavaScript")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.orange)
+                    .font(PsycheTypography.bodySmall.weight(.medium))
+                    .foregroundStyle(PsycheColors.statusWarningText)
                     .lineLimit(1)
                 Spacer()
                 Text(Self.formatBytes(script.utf8.count))
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color(UIColor.tertiaryLabel))
+                    .font(PsycheTypography.micro)
+                    .foregroundStyle(PsycheColors.textTertiary)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.13, alpha: 1) : UIColor(white: 0.92, alpha: 1) }))
+            .padding(.horizontal, PsycheSpacing.md)
+            .padding(.vertical, PsycheSpacing.smPlus)
+            .background(PsycheColors.bgSecondary)
 
             Divider()
 
@@ -286,19 +284,17 @@ extension ToolLiveSheet {
             VStack(alignment: .leading, spacing: 0) {
                 LazyRevealChunks(chunks: Self.chunkedLines(script), resetKey: block.id) { t in
                     Text(t)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(Color(UIColor.label))
+                        .font(PsycheTypography.monoMeta)
+                        .foregroundStyle(PsycheColors.syntaxDefault)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, PsycheSpacing.md)
                 }
             }
             .textSelection(.enabled)
-            .padding(.vertical, 12)
+            .padding(.vertical, PsycheSpacing.md)
         }
-        .background(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.10, alpha: 1) : UIColor(white: 0.94, alpha: 1) }))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.25, alpha: 1) : UIColor(white: 0.82, alpha: 1) }), lineWidth: 0.5))
-        .padding(.horizontal, 12)
+        .modifier(InspectorSurface())
+        .padding(.horizontal, PsycheSpacing.md)
     }
 
     /// Editor-style card for memory tool content, matching `fileEditorContent` visual style.
@@ -312,20 +308,20 @@ extension ToolLiveSheet {
             VStack(alignment: .leading, spacing: 0) {
                 VStack(spacing: 0) {
                     // Title bar
-                    HStack(spacing: 6) {
+                    HStack(spacing: PsycheSpacing.xsPlus) {
                         PsycheIconView(systemName: "brain.head.profile", size: PsycheIconMetrics.badge)
-                            .foregroundStyle(.pink.opacity(0.6))
+                            .foregroundStyle(PsycheColors.roomAccent.opacity(0.8))
                         Text(action)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.pink)
+                            .font(PsycheTypography.bodySmall.weight(.medium))
+                            .foregroundStyle(PsycheColors.roomAccent)
                             .lineLimit(1)
                         Text("(\(sizeLabel))")
-                            .font(.system(size: 11))
-                            .foregroundStyle(isStreaming ? Color.orange.opacity(0.8) : .pink.opacity(0.5))
+                            .font(PsycheTypography.micro)
+                            .foregroundStyle(isStreaming ? PsycheColors.statusWarningText : PsycheColors.roomAccent.opacity(0.65))
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.13, alpha: 1) : UIColor(white: 0.92, alpha: 1) }))
+                    .padding(.vertical, PsycheSpacing.smPlus)
+                    .background(PsycheColors.bgSecondary)
 
                     Divider()
 
@@ -336,31 +332,29 @@ extension ToolLiveSheet {
                         if isStreaming {
                             ForEach(Self.liveChunkedLines(memoryContent.isEmpty ? " " : memoryContent), id: \.id) { chunk in
                                 Text(chunk.text)
-                                    .font(.system(size: 13, design: .monospaced))
-                                    .foregroundStyle(.pink.opacity(0.85))
+                                    .font(PsycheTypography.monoCode)
+                                    .foregroundStyle(PsycheColors.roomAccent)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 14)
+                                    .padding(.horizontal, PsycheSpacing.mdPlus)
                             }
                         } else {
                             LazyRevealChunks(chunks: Self.chunkedLines(memoryContent.isEmpty ? " " : memoryContent), resetKey: block.id) { text in
                                 Text(text)
-                                    .font(.system(size: 13, design: .monospaced))
-                                    .foregroundStyle(.pink.opacity(0.85))
+                                    .font(PsycheTypography.monoCode)
+                                    .foregroundStyle(PsycheColors.roomAccent)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 14)
+                                    .padding(.horizontal, PsycheSpacing.mdPlus)
                             }
                         }
                     }
                     .textSelection(.enabled)
-                    .padding(.vertical, 14)
+                    .padding(.vertical, PsycheSpacing.mdPlus)
                 }
-                .background(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.10, alpha: 1) : UIColor(white: 0.94, alpha: 1) }))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.25, alpha: 1) : UIColor(white: 0.82, alpha: 1) }), lineWidth: 0.5))
-                .padding(.horizontal, 12)
-                .padding(.top, 12)
+                .modifier(InspectorSurface())
+                .padding(.horizontal, PsycheSpacing.md)
+                .padding(.top, PsycheSpacing.md)
             }
-            .padding(.bottom, 16)
+            .padding(.bottom, PsycheSpacing.lg)
         }
     }
 
@@ -386,60 +380,56 @@ extension ToolLiveSheet {
             VStack(alignment: .leading, spacing: 0) {
                 VStack(spacing: 0) {
                     // Title bar
-                    HStack(spacing: 6) {
-                        PsycheIconView(systemName: failed ? "exclamationmark.triangle.fill" : "photo", size: 12)
-                            .foregroundStyle(failed ? Color.red : Color(UIColor.secondaryLabel))
+                    HStack(spacing: PsycheSpacing.xsPlus) {
+                        PsycheIconView(systemName: failed ? "exclamationmark.triangle.fill" : "photo", size: PsycheIconMetrics.badge)
+                            .foregroundStyle(failed ? PsycheColors.destructiveLabel : PsycheColors.textSecondary)
                         Text(fileName)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Color(UIColor.label))
+                            .font(PsycheTypography.bodySmall.weight(.medium))
+                            .foregroundStyle(PsycheColors.textPrimary)
                             .lineLimit(1)
                         if failed {
                             Text("Failed")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Color.red.opacity(0.9))
+                                .font(PsycheTypography.micro)
+                                .foregroundStyle(PsycheColors.destructiveLabel.opacity(0.9))
                         }
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.13, alpha: 1) : UIColor(white: 0.92, alpha: 1) }))
+                    .padding(.vertical, PsycheSpacing.smPlus)
+                    .background(PsycheColors.bgSecondary)
 
                     Divider()
 
                     Text(body)
-                        .font(.system(size: 13, design: .monospaced))
-                        .foregroundStyle(failed ? Color.red : Color(UIColor.label))
+                        .font(PsycheTypography.monoCode)
+                        .foregroundStyle(failed ? PsycheColors.destructiveLabel : PsycheColors.textPrimary)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 14)
+                        .padding(.horizontal, PsycheSpacing.mdPlus)
+                        .padding(.vertical, PsycheSpacing.mdPlus)
                         .textSelection(.enabled)
                 }
-                .background(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.10, alpha: 1) : UIColor(white: 0.94, alpha: 1) }))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.25, alpha: 1) : UIColor(white: 0.82, alpha: 1) }), lineWidth: 0.5))
-                .padding(.horizontal, 12)
-                .padding(.top, 12)
+                .modifier(InspectorSurface())
+                .padding(.horizontal, PsycheSpacing.md)
+                .padding(.top, PsycheSpacing.md)
 
                 if !path.isEmpty {
-                    HStack(spacing: 6) {
+                    HStack(spacing: PsycheSpacing.xsPlus) {
                         PsycheIconView(systemName: "info.circle", size: PsycheIconMetrics.badge)
-                            .foregroundStyle(Color(UIColor.secondaryLabel))
+                            .foregroundStyle(PsycheColors.textSecondary)
                         Text(path)
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(Color(UIColor.label))
+                            .font(PsycheTypography.monoMeta)
+                            .foregroundStyle(PsycheColors.textPrimary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.15, alpha: 1) : UIColor(white: 0.95, alpha: 1) }))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.25, alpha: 1) : UIColor(white: 0.82, alpha: 1) }), lineWidth: 0.5))
-                    .padding(.horizontal, 12)
-                    .padding(.top, 8)
+                    .padding(.horizontal, PsycheSpacing.md)
+                    .padding(.vertical, PsycheSpacing.smPlus)
+                    .modifier(InspectorSurface(fill: PsycheColors.bgInlineCode, radius: PsycheRadius.md))
+                    .padding(.horizontal, PsycheSpacing.md)
+                    .padding(.top, PsycheSpacing.sm)
                 }
             }
-            .padding(.bottom, 16)
+            .padding(.bottom, PsycheSpacing.lg)
         }
     }
 
@@ -465,20 +455,20 @@ extension ToolLiveSheet {
                 // Editor card
                 VStack(spacing: 0) {
                     // Title bar
-                    HStack(spacing: 6) {
-                        PsycheIconView(systemName: isRead ? "doc.text" : "doc.text.fill", size: 12)
-                            .foregroundStyle(Color(UIColor.secondaryLabel))
+                    HStack(spacing: PsycheSpacing.xsPlus) {
+                        PsycheIconView(systemName: isRead ? "doc.text" : "doc.text.fill", size: PsycheIconMetrics.badge)
+                            .foregroundStyle(PsycheColors.textSecondary)
                         Text(fileName)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Color(UIColor.label))
+                            .font(PsycheTypography.bodySmall.weight(.medium))
+                            .foregroundStyle(PsycheColors.textPrimary)
                             .lineLimit(1)
                         Text("(\(sizeLabel))")
-                            .font(.system(size: 11))
-                            .foregroundStyle(isStreaming ? Color.orange.opacity(0.8) : Color(UIColor.tertiaryLabel))
+                            .font(PsycheTypography.micro)
+                            .foregroundStyle(isStreaming ? PsycheColors.statusWarningText : PsycheColors.textTertiary)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.13, alpha: 1) : UIColor(white: 0.92, alpha: 1) }))
+                    .padding(.vertical, PsycheSpacing.smPlus)
+                    .background(PsycheColors.bgSecondary)
 
                     Divider()
 
@@ -489,29 +479,27 @@ extension ToolLiveSheet {
                         if isStreaming {
                             ForEach(chunks, id: \.id) { chunk in
                                 Text(chunk.text)
-                                    .font(.system(size: 13, design: .monospaced))
-                                    .foregroundStyle(Color(UIColor.label))
+                                    .font(PsycheTypography.monoCode)
+                                    .foregroundStyle(PsycheColors.syntaxDefault)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 14)
+                                    .padding(.horizontal, PsycheSpacing.mdPlus)
                             }
                         } else {
                             LazyRevealChunks(chunks: chunks, resetKey: block.id) { text in
                                 Text(text)
-                                    .font(.system(size: 13, design: .monospaced))
-                                    .foregroundStyle(Color(UIColor.label))
+                                    .font(PsycheTypography.monoCode)
+                                    .foregroundStyle(PsycheColors.syntaxDefault)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 14)
+                                    .padding(.horizontal, PsycheSpacing.mdPlus)
                             }
                         }
                     }
                     .textSelection(.enabled)
-                    .padding(.vertical, 14)
+                    .padding(.vertical, PsycheSpacing.mdPlus)
                 }
-                .background(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.10, alpha: 1) : UIColor(white: 0.94, alpha: 1) }))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.25, alpha: 1) : UIColor(white: 0.82, alpha: 1) }), lineWidth: 0.5))
-                .padding(.horizontal, 12)
-                .padding(.top, 12)
+                .modifier(InspectorSurface())
+                .padding(.horizontal, PsycheSpacing.md)
+                .padding(.top, PsycheSpacing.md)
 
                 // File info tips — shown for completed file_write / file_read
                 let footerPath: String? = {
@@ -521,29 +509,27 @@ extension ToolLiveSheet {
                     return nil
                 }()
                 if let fullPath = footerPath {
-                    HStack(spacing: 6) {
+                    HStack(spacing: PsycheSpacing.xsPlus) {
                         PsycheIconView(systemName: "info.circle", size: PsycheIconMetrics.badge)
-                            .foregroundStyle(Color(UIColor.secondaryLabel))
+                            .foregroundStyle(PsycheColors.textSecondary)
                         Text(fullPath)
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(Color(UIColor.label))
+                            .font(PsycheTypography.monoMeta)
+                            .foregroundStyle(PsycheColors.textPrimary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer(minLength: 4)
                         Text(sizeLabel)
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(Color(UIColor.tertiaryLabel))
+                            .font(PsycheTypography.monoMeta)
+                            .foregroundStyle(PsycheColors.textTertiary)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.15, alpha: 1) : UIColor(white: 0.95, alpha: 1) }))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.25, alpha: 1) : UIColor(white: 0.82, alpha: 1) }), lineWidth: 0.5))
-                    .padding(.horizontal, 12)
-                    .padding(.top, 8)
+                    .padding(.horizontal, PsycheSpacing.md)
+                    .padding(.vertical, PsycheSpacing.smPlus)
+                    .modifier(InspectorSurface(fill: PsycheColors.bgInlineCode, radius: PsycheRadius.md))
+                    .padding(.horizontal, PsycheSpacing.md)
+                    .padding(.top, PsycheSpacing.sm)
                 }
             }
-            .padding(.bottom, 16)
+            .padding(.bottom, PsycheSpacing.lg)
         }
     }
 
@@ -597,21 +583,21 @@ extension ToolLiveSheet {
         if revealedChunkCount < totalChunks {
             let remaining = totalChunks - revealedChunkCount
             let nextBatch = min(Self.lazyRenderBatchChunks, remaining)
-            HStack(spacing: 16) {
+            HStack(spacing: PsycheSpacing.lg) {
                 Button {
                     revealedChunkCount = min(revealedChunkCount + Self.lazyRenderBatchChunks, totalChunks)
                 } label: {
-                    PsycheLabel("Load more (\(nextBatch * Self.lazyRenderChunkLines) lines)", icon: .chevronDown, iconSize: 13)
-                        .font(.system(size: 13, weight: .medium))
+                    PsycheLabel("Load more (\(nextBatch * Self.lazyRenderChunkLines) lines)", icon: .chevronDown, iconSize: PsycheIconMetrics.badge)
+                        .font(PsycheTypography.bodySmall.weight(.medium))
                 }
                 Button {
                     revealedChunkCount = totalChunks
                 } label: {
                     Text("Load all")
-                        .font(.system(size: 13, weight: .medium))
+                        .font(PsycheTypography.bodySmall.weight(.medium))
                 }
             }
-            .padding(.vertical, 12)
+            .padding(.vertical, PsycheSpacing.md)
             .frame(maxWidth: .infinity)
             // Auto-load when this footer scrolls into view so the user can just
             // keep scrolling to reveal more without tapping.
@@ -654,7 +640,7 @@ extension ToolLiveSheet {
 
     var textContent: some View {
         GeometryReader { geo in
-            let cardWidth = geo.size.width - 24 // 12pt horizontal padding each side
+            let cardWidth = geo.size.width - 2 * PsycheSpacing.md
             let cardMinHeight = cardWidth * 3.0 / 4.0
             ScrollViewReader { proxy in
             ScrollView {
@@ -678,18 +664,18 @@ extension ToolLiveSheet {
                     let chunks = isLive ? allChunks : Array(allChunks.prefix(max(revealedChunkCount, 1)))
                     VStack(alignment: .leading, spacing: 0) {
                         Text("$ \(cmd)")
-                            .font(.system(size: 13, weight: .bold, design: .monospaced))
-                            .foregroundColor(.white)
+                            .font(PsycheTypography.monoCode.weight(.bold))
+                            .foregroundColor(PsycheColors.glassButtonGold)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 14)
-                            .padding(.top, 14)
+                            .padding(.horizontal, PsycheSpacing.mdPlus)
+                            .padding(.top, PsycheSpacing.mdPlus)
 
                         ForEach(chunks, id: \.id) { chunk in
                             Text(attributedShellLine(chunk.text))
-                                .font(.system(size: 13, design: .monospaced))
+                                .font(PsycheTypography.monoCode)
                                 .foregroundColor(accentColor)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 14)
+                                .padding(.horizontal, PsycheSpacing.mdPlus)
                         }
 
                         if !isLive {
@@ -700,38 +686,37 @@ extension ToolLiveSheet {
                     }
                     .onAppear { if !isLive { resetRevealWindow(for: allChunks) } }
                     .textSelection(.enabled)
-                    .padding(.bottom, isLive ? 24 : 14)
+                    .padding(.bottom, isLive ? PsycheSpacing.xxl : PsycheSpacing.mdPlus)
                     .frame(maxWidth: .infinity, minHeight: cardMinHeight, alignment: .topLeading)
-                    .background(Color.black)
                     .overlay(alignment: .bottom) {
                         if isLive {
-                            HStack(spacing: 12) {
+                            HStack(spacing: PsycheSpacing.md) {
                                 Text(resourceMonitor.formattedCPU)
-                                    .foregroundStyle(.green)
+                                    .foregroundStyle(PsycheColors.messageHighlight)
                                 Text(resourceMonitor.formattedMem())
-                                    .foregroundStyle(.green)
+                                    .foregroundStyle(PsycheColors.messageHighlight)
                             }
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .font(PsycheTypography.monoMeta.weight(.medium))
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
-                            .background(Color(white: 0.08))
+                            .padding(.vertical, PsycheSpacing.xs)
+                            .background(PsycheColors.bgSecondary)
                         }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.25, alpha: 1) : UIColor(white: 0.82, alpha: 1) }), lineWidth: 0.5))
-                    .padding(.horizontal, 12)
-                    .padding(.top, 12)
-                    .padding(.bottom, 16)
+                    .modifier(InspectorSurface(fill: PsycheColors.bgCanvas))
+                    .environment(\.colorScheme, .dark)
+                    .padding(.horizontal, PsycheSpacing.md)
+                    .padding(.top, PsycheSpacing.md)
+                    .padding(.bottom, PsycheSpacing.lg)
                 } else {
                     // Non-shell: header + chunked content card
                     VStack(alignment: .leading, spacing: 0) {
                         if !contentHeader.isEmpty {
                             Text(contentHeader)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(ChatColors.secondaryText)
-                                .padding(.horizontal, 16)
-                                .padding(.top, 16)
-                                .padding(.bottom, 8)
+                                .font(PsycheTypography.bodySmall.weight(.medium))
+                                .foregroundStyle(PsycheColors.textSecondary)
+                                .padding(.horizontal, PsycheSpacing.lg)
+                                .padding(.top, PsycheSpacing.lg)
+                                .padding(.bottom, PsycheSpacing.sm)
                                 .frame(maxWidth: .infinity, alignment: .center)
                         }
 
@@ -744,10 +729,10 @@ extension ToolLiveSheet {
                         VStack(alignment: .leading, spacing: 0) {
                             ForEach(chunks, id: \.id) { chunk in
                                 Text(chunk.text)
-                                    .font(.system(size: 13, design: .monospaced))
+                                    .font(PsycheTypography.monoCode)
                                     .foregroundColor(accentColor)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 14)
+                                    .padding(.horizontal, PsycheSpacing.mdPlus)
                             }
                             if !isLive {
                                 loadMoreFooter(totalChunks: allChunks.count)
@@ -756,13 +741,12 @@ extension ToolLiveSheet {
                         }
                         .onAppear { if !isLive { resetRevealWindow(for: allChunks) } }
                         .textSelection(.enabled)
-                        .padding(.vertical, 14)
+                        .padding(.vertical, PsycheSpacing.mdPlus)
                         .frame(maxWidth: .infinity, minHeight: cardMinHeight, alignment: .topLeading)
-                        .background(Color(white: 0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .padding(.horizontal, 12)
+                        .modifier(InspectorSurface())
+                        .padding(.horizontal, PsycheSpacing.md)
                     }
-                    .padding(.bottom, 16)
+                    .padding(.bottom, PsycheSpacing.lg)
                 }
             }
             .onChange(of: block.content.count) { _ in
@@ -807,25 +791,26 @@ extension ToolLiveSheet {
         return VStack(spacing: 0) {
             if let img = image {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: PsycheSpacing.md) {
                         // Action + URL capsules
                         if !action.isEmpty || !url.isEmpty {
-                            HStack(spacing: 8) {
+                            HStack(spacing: PsycheSpacing.sm) {
                                 if !action.isEmpty {
                                     Text(action)
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(Color.blue)
+                                        .font(PsycheTypography.captionBold)
+                                        .foregroundStyle(PsycheColors.roomAccent)
+                                        .padding(.horizontal, PsycheSpacing.smPlus)
+                                        .padding(.vertical, PsycheSpacing.xs)
+                                        .background(PsycheColors.bgRecess)
+                                        .overlay(Capsule().stroke(PsycheColors.borderLight, lineWidth: PsycheSpacing.px))
                                         .clipShape(Capsule())
                                 }
                                 if !url.isEmpty {
                                     CopyableURLCapsule(url: url)
                                 }
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.top, 12)
+                            .padding(.horizontal, PsycheSpacing.md)
+                            .padding(.top, PsycheSpacing.md)
                         }
 
                         // JS script card for execute_js
@@ -842,10 +827,8 @@ extension ToolLiveSheet {
                             .resizable()
                             .scaledToFit()
                             .frame(maxWidth: .infinity)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .overlay(RoundedRectangle(cornerRadius: 10)
-                                .stroke(Color(UIColor.separator).opacity(0.5), lineWidth: 0.5))
-                            .shadow(color: .black.opacity(0.18), radius: 8, x: 0, y: 3)
+                            .modifier(InspectorSurface(fill: .clear))
+                            .shadow(color: PsycheColors.textPrimary.opacity(0.12), radius: PsycheSpacing.sm, x: 0, y: PsycheSpacing.xxs)
                             .contextMenu {
                                 Button {
                                     if let original {
@@ -859,44 +842,45 @@ extension ToolLiveSheet {
                                     PsycheLabel("Copy Image", icon: .copy)
                                 }
                             }
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, PsycheSpacing.md)
                     }
-                    .padding(.bottom, 16)
+                    .padding(.bottom, PsycheSpacing.lg)
                 }
             } else {
                 VStack(spacing: 0) {
                     // Action + URL capsules pinned to top
                     if !action.isEmpty || !url.isEmpty {
-                        HStack(spacing: 8) {
+                        HStack(spacing: PsycheSpacing.sm) {
                             if !action.isEmpty {
                                 Text(action)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(Color.blue)
+                                    .font(PsycheTypography.captionBold)
+                                    .foregroundStyle(PsycheColors.roomAccent)
+                                    .padding(.horizontal, PsycheSpacing.smPlus)
+                                    .padding(.vertical, PsycheSpacing.xs)
+                                    .background(PsycheColors.bgRecess)
+                                    .overlay(Capsule().stroke(PsycheColors.borderLight, lineWidth: PsycheSpacing.px))
                                     .clipShape(Capsule())
                             }
                             if !url.isEmpty {
                                 CopyableURLCapsule(url: url)
                             }
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.top, 12)
+                        .padding(.horizontal, PsycheSpacing.md)
+                        .padding(.top, PsycheSpacing.md)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     // JS script card for execute_js (no screenshot yet)
                     if let script {
                         jsScriptCard(script)
-                            .padding(.top, 12)
+                            .padding(.top, PsycheSpacing.md)
                     }
                     Spacer()
-                    VStack(spacing: 8) {
+                    VStack(spacing: PsycheSpacing.sm) {
                         PsycheIconView(systemName: "globe", size: PsycheIconMetrics.emptyState)
-                            .foregroundStyle(ChatColors.tertiaryText)
+                            .foregroundStyle(PsycheColors.textTertiary)
                         Text("Loading...")
-                            .font(.system(size: 13))
-                            .foregroundStyle(ChatColors.tertiaryText)
+                            .font(PsycheTypography.bodySmall)
+                            .foregroundStyle(PsycheColors.textTertiary)
                     }
                     Spacer()
                 }

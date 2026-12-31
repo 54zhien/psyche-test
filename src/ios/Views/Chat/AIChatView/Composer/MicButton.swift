@@ -53,11 +53,10 @@ struct MicButton: View {
             if isVoiceActive {
                 Circle().fill(PsycheColors.textAccent.opacity(0.16))
                 if showsCancel {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 14, weight: .semibold))
+                    PsycheIconView(.close, size: PsycheIconMetrics.badge)
                         .foregroundStyle(PsycheColors.textPrimary)
                 } else {
-                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    RoundedRectangle(cornerRadius: PsycheRadius.xs, style: .continuous)
                         .fill(PsycheColors.textAccent)
                         .frame(width: 13, height: 13)
                 }

@@ -785,7 +785,7 @@ final class TableAttachment: NSTextAttachment {
     }
 
     private func renderCellInline(_ node: InlineNode, font: UIFont) -> NSAttributedString {
-        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.label]
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: PsycheUIColors.textPrimary]
         switch node {
         case .text(let text):
             return NSAttributedString(string: text, attributes: attrs)
@@ -949,10 +949,8 @@ final class TableAttachment: NSTextAttachment {
         // Captured weakly to avoid retaining the view tree past its lifetime;
         // a fresh image-renderer draws its layer hierarchy at screen scale over
         // the resolved table background + rounded border.
-        // No dedicated table-background in the theme; use the system background
-        // so the copied image is legible (adapts to light/dark) behind the
-        // cell text, which carries its own foreground colors.
-        let tableBg = UIColor.systemBackground
+        // Resolve the same canvas as the conversation when copying the table.
+        let tableBg = PsycheUIColors.bgCanvas
         let tableBorder = theme.tableBorderColor
         let copyTableImage: () -> Void = { [weak stack] in
             guard let stack, stack.bounds.width > 0, stack.bounds.height > 0 else { return }
@@ -990,7 +988,7 @@ final class TableAttachment: NSTextAttachment {
                 // Draw the table content (rows, cells, separators).
                 stack.layer.render(in: ctx.cgContext)
                 // Rounded outer border as visual chrome.
-                let path = UIBezierPath(roundedRect: bounds.insetBy(dx: 0.25, dy: 0.25), cornerRadius: 8)
+                let path = UIBezierPath(roundedRect: bounds.insetBy(dx: 0.25, dy: 0.25), cornerRadius: PsycheRadius.md)
                 border.setStroke()
                 path.lineWidth = 0.5
                 path.stroke()
@@ -1133,7 +1131,7 @@ final class TableAttachment: NSTextAttachment {
         // traitCollectionDidChange via `borderColorProvider`, so dark-mode
         // hosts always get the right resolved color even when the view was
         // initially created off-window.
-        scrollView.layer.cornerRadius = 8
+        scrollView.layer.cornerRadius = PsycheRadius.md
         scrollView.layer.borderWidth = 0.5
         scrollView.applyBorderColorForCurrentTraits()
         scrollView.clipsToBounds = true

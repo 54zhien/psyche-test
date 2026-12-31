@@ -1,42 +1,11 @@
 import SwiftUI
-import UIKit
-
-/// Outlined treatments for standalone controls and editors outside Settings.
-enum PsycheSettingsHairline {
-    static let strokeColor = Color(
-        uiColor: PsycheUIColors.dynamic(
-            light: 0x000000,
-            lightAlpha: 0.10,
-            dark: 0xFFFFFF,
-            darkAlpha: 0.14
-        )
-    )
-
-    static let dividerColor = Color(
-        uiColor: PsycheUIColors.dynamic(
-            light: 0x000000,
-            lightAlpha: 0.14,
-            dark: 0xFFFFFF,
-            darkAlpha: 0.18
-        )
-    )
-
-    static let cardFill = Color(
-        uiColor: PsycheUIColors.dynamic(
-            light: 0xFFFFFF,
-            dark: 0x1F1F1F
-        )
-    )
-
-    static let capsuleRadius: CGFloat = 27
-}
 
 /// Navigation hubs opt into icons. Controls below them default to text-first rows.
 private struct PsycheSettingsShowsLeadingIconsKey: EnvironmentKey {
     static let defaultValue = false
 }
 
-/// Shared editors can also open outside Settings. Keep their original spacing.
+/// Hosts may override the vertical gap without changing row appearance.
 private struct PsycheSettingsSectionGapKey: EnvironmentKey {
     static let defaultValue: CGFloat? = nil
 }
@@ -67,10 +36,10 @@ struct PsycheSettingsScrollPage<Content: View>: View {
 
     var body: some View {
         let scroll = ScrollView {
-            LazyVStack(alignment: .leading, spacing: sectionGap ?? 22) {
+            LazyVStack(alignment: .leading, spacing: sectionGap ?? PsycheMetrics.Settings.sectionGap) {
                 content()
             }
-            .padding(.horizontal, sectionGap == nil ? PsycheSpacing.lg : PsycheMetrics.Settings.pageInset)
+            .padding(.horizontal, PsycheMetrics.Settings.pageInset)
             .padding(.top, PsycheSpacing.md)
             .padding(.bottom, bottomInset)
         }
@@ -89,36 +58,16 @@ struct PsycheSettingsScrollPage<Content: View>: View {
 
 /// Some tools also open from the terminal, outside the Settings stack.
 struct PsycheSettingsCardGroup<Content: View>: View {
-    @Environment(\.isPsycheSettings) private var settings
     let title: Text
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: settings ? 0 : PsycheSpacing.sm) {
+        VStack(alignment: .leading, spacing: 0) {
             title.settingsHeading()
-                .padding(.bottom, settings ? PsycheSpacing.sm : 0)
+                .padding(.bottom, PsycheSpacing.sm)
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-struct PsycheSettingsRowSurface: ViewModifier {
-    var field = false
-    @Environment(\.isPsycheSettings) private var settings
-
-    func body(content: Content) -> some View {
-        if !settings {
-            content
-                .padding(.horizontal, PsycheSpacing.lg)
-                .psycheSettingsCapsulePill()
-        } else if field {
-            content
-                .padding(.horizontal, PsycheSpacing.mdPlus)
-                .background(PsycheSettingsPalette.recess, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        } else {
-            content
-        }
     }
 }
 
@@ -136,7 +85,6 @@ struct PsycheSettingsControlRow: ViewModifier {
 }
 
 struct PsycheSettingsSection<Content: View>: View {
-    @Environment(\.isPsycheSettings) private var settings
     let title: LocalizedStringKey?
     let footer: LocalizedStringKey?
     @ViewBuilder let content: () -> Content
@@ -159,45 +107,17 @@ struct PsycheSettingsSection<Content: View>: View {
                     .padding(.bottom, PsycheSpacing.sm)
             }
 
-            let rows = VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
                 content()
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if settings {
-                rows
-            } else {
-                rows
-                    .padding(.horizontal, PsycheSpacing.lg)
-                    .psycheSettingsCapsulePill()
-            }
 
             if let footer {
                 Text(footer)
                     .settingsFooter()
-                    .padding(.top, settings ? PsycheSpacing.xxs : PsycheSpacing.sm)
+                    .padding(.top, PsycheSpacing.xxs)
             }
         }
-    }
-}
-
-/// Outlined treatment for editors presented separately from Settings.
-struct PsycheSettingsCapsulePillModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: PsycheSettingsHairline.capsuleRadius, style: .continuous)
-        content
-            .background(shape.fill(PsycheSettingsHairline.cardFill))
-            .clipShape(shape)
-            .overlay {
-                shape.strokeBorder(PsycheSettingsHairline.strokeColor, lineWidth: PsycheSpacing.px)
-                    .allowsHitTesting(false)
-            }
-            .contentShape(shape)
-    }
-}
-
-extension View {
-    func psycheSettingsCapsulePill() -> some View {
-        modifier(PsycheSettingsCapsulePillModifier())
     }
 }
 
@@ -205,17 +125,9 @@ extension View {
 struct PsycheSettingsDivider: View {
     var leadingInset: CGFloat? = nil
     @Environment(\.psycheSettingsShowsLeadingIcons) private var showsLeadingIcons
-    @Environment(\.isPsycheSettings) private var settings
-    @Environment(\.displayScale) private var scale
 
     var body: some View {
-        let textInset = settings ? PsycheMetrics.Settings.lineInset : 40
-        Rectangle()
-            .fill(settings ? PsycheSettingsPalette.separator : PsycheSettingsHairline.dividerColor)
-            .frame(height: settings ? 1 / scale : 0.5)
-            .padding(.leading, leadingInset ?? (showsLeadingIcons ? textInset : 0))
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        PsycheRule(inset: leadingInset ?? (showsLeadingIcons ? PsycheMetrics.Settings.lineInset : 0))
     }
 }
 
@@ -395,7 +307,7 @@ struct PsycheSettingsToggleRow: View {
     var body: some View {
         HStack(spacing: PsycheMetrics.Settings.iconSpacing) {
             if showsLeadingIcons, let systemImage {
-                SettingsLeadingIcon(systemImage: systemImage)
+                SettingsLeadingIcon(systemImage: systemImage, tint: tint)
             }
             VStack(alignment: .leading, spacing: PsycheSpacing.xxs) {
                 Text(title)
@@ -412,7 +324,7 @@ struct PsycheSettingsToggleRow: View {
                 .labelsHidden()
                 .settingsSwitchTint()
         }
-        .padding(.vertical, 12)
+        .padding(.vertical, PsycheSpacing.md)
         .frame(
             maxWidth: .infinity,
             minHeight: subtitle == nil ? PsycheControlHeight.settingsToggle : PsycheControlHeight.settingsNavMultiLine,
@@ -454,10 +366,8 @@ struct PsycheSettingsRowContent<Trailing: View>: View {
         self.trailing = trailing
     }
 
-    @Environment(\.isPsycheSettings) private var settings
-
     private var leadingIcon: PsycheIconView? {
-        let size: CGFloat = settings ? 20 : PsycheIconMetrics.action
+        let size = PsycheIconMetrics.menu
         if let icon { return PsycheIconView(icon, size: size) }
         return systemImage.map { PsycheIconView(systemName: $0, size: size) }
     }
@@ -467,7 +377,7 @@ struct PsycheSettingsRowContent<Trailing: View>: View {
         HStack(spacing: PsycheMetrics.Settings.iconSpacing) {
             if showsLeadingIcons, let leadingIcon {
                 leadingIcon
-                    .foregroundStyle(destructive ? PsycheColors.statusErrorText : (settings ? PsycheColors.iconPrimary : (tint?.color ?? PsycheColors.iconPrimary)))
+                    .foregroundStyle(destructive ? PsycheColors.statusErrorText : (tint?.color ?? PsycheColors.iconPrimary))
                     .frame(width: PsycheMetrics.Settings.iconSize, height: PsycheMetrics.Settings.iconSize)
                     .accessibilityHidden(true)
             }
@@ -488,13 +398,13 @@ struct PsycheSettingsRowContent<Trailing: View>: View {
             Spacer(minLength: PsycheSpacing.sm)
             trailing()
             if showsDisclosure {
-                PsycheIconView(.chevronRight, size: 16)
+                PsycheIconView(.chevronRight, size: PsycheIconMetrics.compact)
                     .foregroundStyle(PsycheColors.iconDisclosure.opacity(0.75))
                     .flipsForRightToLeftLayoutDirection(true)
                     .accessibilityHidden(true)
             }
         }
-        .padding(.vertical, subtitle == nil ? 16 : 14)
+        .padding(.vertical, subtitle == nil ? PsycheSpacing.lg : PsycheSpacing.mdPlus)
         .frame(
             maxWidth: .infinity,
             minHeight: subtitle == nil ? PsycheControlHeight.settingsRow : PsycheControlHeight.settingsNavMultiLine,

@@ -44,7 +44,8 @@ private struct FontScaleRow: View {
             : AnyLayout(HStackLayout(spacing: PsycheSpacing.sm))
         layout {
             Text(label)
-                .font(.system(size: 17 * level.multiplier))
+                .font(PsycheTypography.bodyLarge)
+                .scaleEffect(level.multiplier, anchor: stacked ? .leading : .center)
                 .foregroundStyle(PsycheColors.textPrimary)
             if !stacked { Spacer(minLength: 0) }
             HStack(spacing: 0) {
@@ -143,7 +144,7 @@ struct AppearanceSettingsView: View {
             languagePicker
             PsycheSettingsDivider()
             Toggle(AppLocalized("Haptic Feedback"), isOn: $hapticsEnabled)
-                .tint(.green)
+                .settingsSwitchTint()
                 .settingsControlRow()
                 .onChange(of: hapticsEnabled) { enabled in
                     if enabled { PsycheHaptics.preparePatterns() }

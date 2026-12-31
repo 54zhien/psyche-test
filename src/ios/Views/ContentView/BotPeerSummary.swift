@@ -13,9 +13,9 @@ struct BotPeerSummary: View {
     var body: some View {
         let peers = perspectiveBotID == exchange.requesterBotId ? exchange.recipients : [exchange.requesterBotId]
         Button { showingTranscript = true } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: PsycheSpacing.xsPlus) {
                 Text("\(exchange.messages.count) messages with")
-                HStack(spacing: -5) {
+                HStack(spacing: -PsycheSpacing.xsPlus) {
                     ForEach(peers.prefix(3), id: \.self) { id in
                         peerPortrait(bots.bot(id: id), size: 23, stacked: peers.count > 1)
                     }
@@ -28,9 +28,9 @@ struct BotPeerSummary: View {
                     Text("\(peers.count) bots")
                 }
             }
-            .font(.footnote)
+            .font(PsycheTypography.sectionHeader)
             .foregroundStyle(PsycheColors.textSecondary)
-            .frame(maxWidth: .infinity, minHeight: 44)
+            .frame(maxWidth: .infinity, minHeight: PsycheControlHeight.standard)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -49,12 +49,12 @@ struct BotPeerSummary: View {
                         ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                             let neighbors = groups.neighbors[index] ?? BubbleNeighbors()
                             bubble(message, neighbors: neighbors)
-                                .padding(.top, neighbors.topSpacing(regular: 14))
+                                .padding(.top, neighbors.topSpacing(regular: PsycheSpacing.mdPlus))
                                 .modifier(ChatTimeDivider(neighbors: neighbors))
                         }
                     }
                     .padding(.horizontal, BotBubbleMetrics.rowMargin)
-                    .padding(.bottom, 16)
+                    .padding(.bottom, PsycheSpacing.lg)
                 }
                 .modifier(PsycheOpenURLHandler())
                 .environment(\.openPsycheURL, PsycheURLAction(showSnippet: {
@@ -81,15 +81,15 @@ struct BotPeerSummary: View {
                     }
                 }
                 .safeAreaInset(edge: .bottom) {
-                    HStack(spacing: 6) {
-                        PsycheIconView(.lock, size: 14)
-                        Text("Read only").font(.footnote)
+                    HStack(spacing: PsycheSpacing.xsPlus) {
+                        PsycheIconView(.lock, size: PsycheIconMetrics.badge)
+                        Text("Read only").font(PsycheTypography.sectionHeader)
                     }
                     .foregroundStyle(PsycheColors.textSecondary)
-                    .padding(.horizontal, 14)
-                    .frame(height: 36)
+                    .padding(.horizontal, PsycheSpacing.mdPlus)
+                    .frame(height: PsycheControlHeight.compact)
                     .modifier(PsycheFloatingGlassSurface(shape: Capsule(), interactive: false))
-                    .padding(.bottom, 8)
+                    .padding(.bottom, PsycheSpacing.sm)
                 }
             }
         }

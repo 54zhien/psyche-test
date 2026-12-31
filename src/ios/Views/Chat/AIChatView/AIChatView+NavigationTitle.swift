@@ -158,7 +158,7 @@ extension AIChatView {
 
                 if let index = key.botSegmentIndex, index > 1 {
                     Text(verbatim: "Part \(index)")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(PsycheTypography.micro.weight(.semibold))
                         .foregroundStyle(PsycheColors.textSecondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)

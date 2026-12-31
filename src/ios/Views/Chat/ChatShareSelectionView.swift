@@ -121,7 +121,7 @@ struct ChatShareSelectionView: View {
                     PsycheLabel(String(format: AppLocalized("Share (%lld)"), selection.count), icon: .share, iconSize: 17)
                         .frame(maxWidth: .infinity)
                         .frame(minHeight: 44)
-                        .foregroundStyle(selection.isEmpty ? Color.secondary : Color.primary)
+                        .foregroundStyle(selection.isEmpty ? Color.secondary : PsycheColors.textPrimary)
                 }
                 .buttonStyle(PsychePressableButtonStyle())
                 .modifier(PsycheFloatingGlassSurface(shape: Capsule()))
@@ -153,8 +153,8 @@ struct ChatShareSelectionView: View {
             // show nothing extra.
             .padding(.vertical, 8)
             .overlay {
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .strokeBorder(isOn ? Color.accentColor : PsycheSettingsHairline.strokeColor,
+                RoundedRectangle(cornerRadius: PsycheRadius.card, style: .continuous)
+                    .strokeBorder(isOn ? PsycheColors.messageHighlight : PsycheColors.hairline,
                                   lineWidth: isOn ? 1.5 : PsycheSpacing.px)
                     .allowsHitTesting(false)
             }
@@ -163,7 +163,7 @@ struct ChatShareSelectionView: View {
                     // Small, tucked into the 16pt side margin and centred on the row's
                     // height, so it marks the row without covering the reply's text.
                     PsycheIconView(systemName: "checkmark", size: 13)
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(PsycheColors.messageHighlight)
                         .padding(.leading, 1)
                         .allowsHitTesting(false)
                 }
@@ -263,7 +263,7 @@ struct ChatShareSelectionView: View {
     private func floatingLabel(_ title: String, systemImage: String) -> some View {
         HStack(spacing: 4) {
             PsycheIconView(systemName: systemImage, size: 16)
-                .foregroundStyle(Color.primary)
+                .foregroundStyle(PsycheColors.textPrimary)
             Text(title)
                 .foregroundStyle(.primary)
         }
@@ -473,7 +473,7 @@ private struct ChatSharePreviewSheet: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
-            .foregroundStyle(active ? Color.accentColor : Color.primary)
+            .foregroundStyle(active ? PsycheColors.messageHighlight : PsycheColors.textPrimary)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 6)
             .contentShape(Rectangle())
@@ -506,9 +506,9 @@ private struct ChatSharePreviewSheet: View {
                                 .foregroundStyle(.secondary)
                         }
                         .padding(20)
-                        .psycheFloatingGlassSheet(cornerRadius: 20)
+                        .psycheFloatingGlassSheet(cornerRadius: PsycheRadius.card)
                     } else if let errorText, rendered[key] == nil {
-                        Text(errorText).foregroundStyle(.red).padding()
+                        Text(errorText).foregroundStyle(PsycheColors.destructiveLabel).padding()
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -690,7 +690,7 @@ private struct ChatExportPDFPreview: UIViewRepresentable {
         view.displayMode = .singlePageContinuous
         view.displayDirection = .vertical
         view.autoScales = false
-        view.backgroundColor = .secondarySystemBackground
+        view.backgroundColor = PsycheUIColors.bgSecondary
         let doubleTap = UITapGestureRecognizer(target: context.coordinator,
                                                action: #selector(Coordinator.doubleTapped(_:)))
         doubleTap.numberOfTapsRequired = 2
@@ -808,7 +808,7 @@ private struct ChatShareFormatSwitch: View {
         } label: {
             PsycheLabel(title, systemName: icon, iconSize: 13)
                 .font(.footnote.weight(isOn ? .semibold : .medium))
-                .foregroundStyle(Color.primary)
+                .foregroundStyle(PsycheColors.textPrimary)
                 .lineLimit(1)
                 .fixedSize()
                 .padding(.horizontal, 14)
@@ -816,7 +816,7 @@ private struct ChatShareFormatSwitch: View {
                 .background {
                     if isOn {
                         Capsule()
-                            .fill(Color.primary.opacity(0.12))
+                            .fill(PsycheColors.textPrimary.opacity(0.12))
                             .matchedGeometryEffect(id: "pill", in: pill)
                     }
                 }

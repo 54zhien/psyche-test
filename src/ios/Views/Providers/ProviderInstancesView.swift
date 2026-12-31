@@ -244,18 +244,7 @@ struct ProviderInstancesView: View {
         }
         .overlay(alignment: .top) {
             if let msg = forceSyncToast {
-                Text(msg)
-                    .font(PsycheTypography.labelLarge)
-                    .foregroundStyle(PsycheColors.interactivePrimaryLabel)
-                    .padding(.horizontal, PsycheSpacing.lg)
-                    .padding(.vertical, PsycheSpacing.smPlus)
-                    .background(PsycheColors.interactivePrimaryBg, in: Capsule())
-                    .overlay {
-                        Capsule()
-                            .strokeBorder(PsycheColors.borderLight, lineWidth: PsycheSpacing.px)
-                            .allowsHitTesting(false)
-                    }
-                    .shadow(color: .black.opacity(0.12), radius: 8, y: 4)
+                PsycheNotice(title: Text(verbatim: msg), tone: .info)
                     .padding(.top, PsycheSpacing.sm)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
@@ -264,35 +253,21 @@ struct ProviderInstancesView: View {
     }
 
     private var providerSetup: some View {
-        VStack(spacing: 18) {
-            HStack(spacing: 10) {
-                ForEach([ProviderBrand.anthropic, .openAI, .gemini], id: \.self) { brand in
-                    ProviderBrandMark(brand: brand, size: 38)
-                        .padding(9)
-                        .floatingGlassControl(in: Circle(), interactive: false)
-                }
+        VStack(spacing: PsycheSpacing.sm) {
+            PsycheEmptyState(
+                icon: .cloud,
+                title: Text("Model Providers"),
+                message: Text("Sign in with your provider or enter an API key."),
+                actionTitle: Text("Add Provider")
+            ) {
+                showAddProvider = true
             }
-            Text("Sign in with your provider or enter an API key.")
-                .font(.body)
-                .foregroundStyle(PsycheColors.textSecondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-            Button { showAddProvider = true } label: {
-                PsycheLabel("Add Provider", icon: .plus, iconSize: 17)
-                    .font(.headline)
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 12)
-                    .frame(minHeight: 48)
-                    .floatingGlassControl(in: Capsule(), style: .selected)
-            }
-            Button { showImportFile = true } label: {
-                PsycheLabel("Import Provider", icon: .download, iconSize: 16)
-                    .font(.subheadline.weight(.medium))
-                    .frame(minHeight: 44)
+            PsycheActionButton(Text("Import Provider"), icon: .download,
+                               emphasis: .secondary, fillsWidth: false) {
+                showImportFile = true
             }
         }
-        .buttonStyle(.plain)
-        .padding(.vertical, 40)
+        .padding(.vertical, PsycheSpacing.xl)
         .frame(maxWidth: .infinity)
     }
 
@@ -511,13 +486,13 @@ private struct InstanceRow: View {
     @ViewBuilder
     private var statusBadge: some View {
         if !instance.isEnabled {
-            PsycheStatusPill("Disabled", tone: .neutral)
+            PsycheStatusBadge(title: Text("Disabled"), tone: .neutral)
         } else if credentialDisplay.needsReauth {
-            PsycheStatusPill(localized: AppLocalized("Sign-in expired"), tone: .error, dotColor: PsycheColors.statusErrorText)
+            PsycheStatusBadge(title: Text(AppLocalized("Sign-in expired")), tone: .error)
         } else if isConfigured {
-            PsycheStatusPill("Active", tone: .success, dotColor: PsycheColors.connectionReady)
+            PsycheStatusBadge(title: Text("Active"), tone: .success)
         } else {
-            PsycheStatusPill("Not configured", tone: .warning)
+            PsycheStatusBadge(title: Text("Not configured"), tone: .warning)
         }
     }
 
@@ -546,7 +521,7 @@ private struct ShadowVoiceRow: View {
                 .foregroundStyle(PsycheColors.textPrimary)
             Spacer(minLength: PsycheSpacing.sm)
             if isHidden {
-                PsycheStatusPill("Hidden", tone: .neutral)
+                PsycheStatusBadge(title: Text("Hidden"), tone: .neutral)
             }
         }
         .padding(.vertical, PsycheSpacing.xxs)
@@ -577,77 +552,6 @@ extension View {
 
     func psycheSectionHeaderText() -> some View {
         settingsSectionHeading()
-    }
-}
-
-struct PsycheStatusPill: View {
-    @Environment(\.isPsycheSettings) private var settings
-    enum Tone {
-        case neutral, success, warning, error, accent
-    }
-
-    private let titleKey: LocalizedStringKey?
-    private let localizedText: String?
-    let tone: Tone
-    var dotColor: Color? = nil
-
-    init(_ title: LocalizedStringKey, tone: Tone = .neutral, dotColor: Color? = nil) {
-        self.titleKey = title
-        self.localizedText = nil
-        self.tone = tone
-        self.dotColor = dotColor
-    }
-
-    init(localized: String, tone: Tone = .neutral, dotColor: Color? = nil) {
-        self.titleKey = nil
-        self.localizedText = localized
-        self.tone = tone
-        self.dotColor = dotColor
-    }
-
-    private var backgroundColor: Color {
-        switch tone {
-        case .neutral, .accent: return PsycheColors.bgSecondary
-        case .success: return PsycheColors.statusSuccessBg
-        case .warning: return PsycheColors.statusWarningBg
-        case .error: return PsycheColors.statusErrorBg
-        }
-    }
-
-    private var foregroundColor: Color {
-        switch tone {
-        case .neutral: return PsycheColors.textSecondary
-        case .accent: return PsycheColors.textAccent
-        case .success: return PsycheColors.statusSuccessText
-        case .warning: return PsycheColors.statusWarningText
-        case .error: return PsycheColors.statusErrorText
-        }
-    }
-
-    var body: some View {
-        HStack(spacing: PsycheSpacing.xs) {
-            if let dotColor {
-                Circle()
-                    .fill(settings ? PsycheColors.iconSecondary : dotColor)
-                    .frame(width: 6, height: 6)
-                    .accessibilityHidden(true)
-            }
-            if let titleKey {
-                Text(titleKey)
-                    .lineLimit(1)
-            } else if let localizedText {
-                Text(localizedText)
-                    .lineLimit(1)
-            }
-        }
-        .font(PsycheTypography.labelSmall.weight(.semibold))
-        .foregroundStyle(settings ? PsycheColors.textSecondary : foregroundColor)
-        .padding(.horizontal, settings ? 0 : PsycheSpacing.sm)
-        .padding(.vertical, settings ? 0 : PsycheSpacing.xxs)
-        .background {
-            if !settings { Capsule().fill(backgroundColor) }
-        }
-        .fixedSize()
     }
 }
 
@@ -955,7 +859,7 @@ struct PsycheModalityCapsule: View {
             .font(PsycheTypography.labelSmall.weight(.medium))
             .foregroundStyle(PsycheColors.textSecondary)
             .padding(.horizontal, PsycheSpacing.xsPlus)
-            .padding(.vertical, 1)
+            .padding(.vertical, PsycheSpacing.px)
             .background(PsycheColors.bgSecondary, in: Capsule())
             .fixedSize()
     }
@@ -980,26 +884,12 @@ struct PsycheEmptyStateCard<Action: View>: View {
     }
 
     var body: some View {
+        let icon = systemImage == "chart.bar" ? PsycheIcon.chart
+            : PsycheIcon.allCases.first(where: { $0.systemName == systemImage }) ?? .info
         VStack(spacing: PsycheSpacing.md) {
-            PsycheIconView(systemName: systemImage, size: 30)
-                .foregroundStyle(PsycheColors.iconTertiary)
-                .frame(width: PsycheSpacing.s56, height: PsycheSpacing.s56)
-                .accessibilityHidden(true)
-
-            VStack(spacing: PsycheSpacing.xs) {
-                Text(title)
-                    .font(PsycheTypography.titleSmall)
-                    .foregroundStyle(PsycheColors.textSecondary)
-                Text(subtitle)
-                    .font(PsycheTypography.bodySmall)
-                    .foregroundStyle(PsycheColors.textTertiary)
-                    .multilineTextAlignment(.center)
-            }
-
+            PsycheEmptyState(icon: icon, title: Text(title), message: Text(subtitle))
             action()
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, PsycheSpacing.xl)
     }
 }
 

@@ -11,8 +11,8 @@ struct RoomReplyIndicator: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var expanded = false
 
-    private let pillHeight: CGFloat = 40
-    private let gap: CGFloat = 8
+    private let pillHeight = PsycheControlHeight.standard
+    private let gap = PsycheSpacing.sm
     private var step: CGFloat { pillHeight + gap }
     private var spring: Animation { .spring(response: 0.38, dampingFraction: 0.86) }
 
@@ -35,7 +35,7 @@ struct RoomReplyIndicator: View {
     private var indicator: some View {
         let queue = expanded ? Array(participants.dropFirst()) : []
         let visible = min(queue.count, verticalSizeClass == .compact ? 1 : 3)
-        return PsycheLiquidGlassContainer(spacing: 5) {
+        return PsycheLiquidGlassContainer(spacing: PsycheSpacing.xsPlus) {
             ZStack(alignment: .bottom) {
                 if expanded {
                     collapseButton
@@ -86,14 +86,14 @@ struct RoomReplyIndicator: View {
     }
 
     private var statusPill: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: PsycheSpacing.sm) {
             if !participants.isEmpty { portraits }
             if expanded, let first = participants.first {
                 Text(verbatim: first.name)
                     .transition(.opacity)
             }
             if expanded, participants.first?.id != speakerID {
-                Text("Queued").font(.caption).foregroundStyle(.secondary)
+                Text("Queued").font(PsycheTypography.bodySmall).foregroundStyle(PsycheColors.textSecondary)
             } else if speakerID != nil {
                 BotActivityLabel(activity: speakerMotion).layoutPriority(1)
             } else {
@@ -103,10 +103,10 @@ struct RoomReplyIndicator: View {
         .font(PsycheTypography.labelLarge)
         .lineLimit(1)
         .foregroundStyle(PsycheColors.textPrimary)
-        .padding(.leading, 13).padding(.trailing, 17)
+        .padding(.leading, PsycheSpacing.md).padding(.trailing, PsycheSpacing.lg)
         .frame(height: pillHeight)
         .modifier(PsycheFloatingGlassSurface(shape: Capsule(), interactive: true))
-        .contentShape(Capsule().inset(by: -2))
+        .contentShape(Capsule().inset(by: -PsycheSpacing.xxs))
         .onLongPressGesture(minimumDuration: PsycheMotion.longPressDuration, perform: toggle)
         .onTapGesture { if expanded { toggle() } }
         .accessibilityElement(children: .combine)
@@ -116,13 +116,13 @@ struct RoomReplyIndicator: View {
     }
 
     private func queuedPill(_ bot: BotProfile) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: PsycheSpacing.sm) {
             portrait(bot)
             Text(verbatim: bot.name).lineLimit(1)
-            Text("Queued").font(.caption).foregroundStyle(.secondary).layoutPriority(1)
+            Text("Queued").font(PsycheTypography.bodySmall).foregroundStyle(PsycheColors.textSecondary).layoutPriority(1)
         }
         .font(PsycheTypography.labelLarge)
-        .padding(.leading, 13).padding(.trailing, 17)
+        .padding(.leading, PsycheSpacing.md).padding(.trailing, PsycheSpacing.lg)
         .frame(height: pillHeight)
         .modifier(PsycheFloatingGlassSurface(shape: Capsule(), interactive: false))
         .accessibilityElement(children: .combine)
@@ -150,11 +150,11 @@ struct RoomReplyIndicator: View {
 
     private var collapseButton: some View {
         Button(action: toggle) {
-            PsycheIconView(.chevronDown, size: 18)
+            PsycheIconView(.chevronDown, size: PsycheIconMetrics.inline)
                 .foregroundStyle(PsycheColors.iconPrimary)
-                .frame(width: 36, height: 36)
+                .frame(width: PsycheControlHeight.compact, height: PsycheControlHeight.compact)
                 .modifier(PsycheFloatingGlassSurface(shape: Circle()))
-                .frame(width: 44, height: 44)
+                .frame(width: PsycheControlHeight.standard, height: PsycheControlHeight.standard)
                 .contentShape(Circle())
         }
         .buttonStyle(PsychePressableButtonStyle())
@@ -171,7 +171,7 @@ struct RoomReplyIndicator: View {
 
     private var portraits: some View {
         let visible = Array(participants.prefix(expanded ? 1 : 4))
-        return HStack(spacing: -8) {
+        return HStack(spacing: -PsycheSpacing.sm) {
             ForEach(visible) { bot in
                 // Erase the exact silhouette and its rim from earlier portraits
                 // before drawing this one. The glass underneath stays visible.
@@ -186,8 +186,8 @@ struct RoomReplyIndicator: View {
             }
             if !expanded, participants.count > visible.count {
                 Text(verbatim: "+\(participants.count - visible.count)")
-                    .font(.caption.bold())
-                    .padding(.leading, 10)
+                    .font(PsycheTypography.captionBold)
+                    .padding(.leading, PsycheSpacing.smPlus)
             }
         }
         .compositingGroup()
@@ -196,7 +196,7 @@ struct RoomReplyIndicator: View {
     @ViewBuilder
     private func portrait(_ bot: BotProfile, rim: CGFloat = 0) -> some View {
         let speaking = bot.id == speakerID
-        BloubAvatar(name: bot.name, size: 27, botID: bot.id, ringColor: .black, ringWidth: rim,
+        BloubAvatar(name: bot.name, size: 27, botID: bot.id, ringColor: PsycheColors.bgCanvas, ringWidth: rim,
                     activity: speaking ? speakerMotion : .idle, live: speaking,
                     shape: bot.flatShape, expression: bot.flatExpression, hex: bot.flatColor,
                     keepsPlayerWhenStill: true)

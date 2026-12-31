@@ -344,7 +344,7 @@ struct ProviderInstanceDetailView: View {
                                 .foregroundStyle(PsycheColors.textPrimary)
                             Spacer()
                             if store.isVoiceShadowDisabled(instance.id) {
-                                PsycheStatusPill("Hidden", tone: .neutral)
+                                PsycheStatusBadge(title: Text("Hidden"), tone: .neutral)
                             }
                         }
                     }
@@ -507,21 +507,21 @@ struct ProviderInstanceDetailView: View {
                     Group {
                         if showKeyRevealed {
                             TextField(keyPlaceholder(instance.providerType), text: $keyInputText)
+                                .textContentType(.oneTimeCode)
                         } else {
                             SecureField(keyPlaceholder(instance.providerType), text: $keyInputText)
+                                .textContentType(.oneTimeCode)
                         }
                     }
-                        .focused($keyFieldFocused)
-                        .multilineTextAlignment(.trailing)
-                        .textContentType(.oneTimeCode)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .privacySensitive()
-                        .foregroundStyle(showKeyRevealed || keyInputText.isEmpty ? PsycheColors.textPrimary : Color.clear)
-
-                        .accessibilityLabel(Text("API Key"))
-                        .accessibilityValue(showKeyRevealed ? Text(verbatim: keyInputText)
-                            : keyInputText.isEmpty ? Text(verbatim: "") : Text("Configured"))
+                    .focused($keyFieldFocused)
+                    .multilineTextAlignment(.trailing)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .privacySensitive()
+                    .foregroundStyle(showKeyRevealed || keyInputText.isEmpty ? PsycheColors.textPrimary : Color.clear)
+                    .accessibilityLabel(Text("API Key"))
+                    .accessibilityValue(showKeyRevealed ? Text(verbatim: keyInputText)
+                        : keyInputText.isEmpty ? Text(verbatim: "") : Text("Configured"))
                     if !showKeyRevealed && !keyInputText.isEmpty {
                         Text(verbatim: "••••••••")
                             .lineLimit(1)
@@ -553,27 +553,18 @@ struct ProviderInstanceDetailView: View {
                     }
                 }
 
-                Button {
+                PsycheIconButton(icon: showKeyRevealed ? .eyeSlash : .eye,
+                                 label: showKeyRevealed ? Text("Hide") : Text("Show"), emphasis: .plain) {
                     let keepFocus = keyFieldFocused
                     showKeyRevealed.toggle()
                     if keepFocus {
                         DispatchQueue.main.async { keyFieldFocused = true }
                     }
-                } label: {
-                    PsycheInlineIcon(showKeyRevealed ? "eye.slash" : "eye")
-                        .foregroundStyle(PsycheColors.iconSecondary)
-                        .frame(width: 40, height: 44)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(showKeyRevealed ? AppLocalized("Hide") : AppLocalized("Show"))
             }
             if let credentialSaveError {
-                Text(credentialSaveError)
-                    .font(PsycheTypography.bodySmall)
-                    .foregroundStyle(PsycheColors.statusErrorText)
+                PsycheNotice(title: Text(verbatim: credentialSaveError), tone: .error)
                     .textSelection(.enabled)
-                    .settingsSectionFooter()
             }
         }
         .contextMenu {
@@ -625,22 +616,20 @@ struct ProviderInstanceDetailView: View {
                 Spacer()
                 if isAuth {
                     if !automaticAvailable && !hasManualToken {
-                        PsycheStatusPill(localized: AppLocalized("Unavailable"), tone: .error, dotColor: PsycheColors.statusErrorText)
+                        PsycheStatusBadge(title: Text(AppLocalized("Unavailable")), tone: .error)
                     } else if needsReauth {
-                        PsycheStatusPill(localized: AppLocalized("Sign-in expired"), tone: .error, dotColor: PsycheColors.statusErrorText)
+                        PsycheStatusBadge(title: Text(AppLocalized("Sign-in expired")), tone: .error)
                     } else {
-                        PsycheStatusPill(localized: AppLocalized("Authenticated"), tone: .success, dotColor: PsycheColors.connectionReady)
+                        PsycheStatusBadge(title: Text(AppLocalized("Authenticated")), tone: .success)
                     }
                 }
             }
 
             HStack(spacing: PsycheSpacing.sm) {
                 if needsReauth && automaticAvailable && !hasManualToken {
-                    Button(AppLocalized("Sign In Again")) {
+                    PsycheActionButton(Text(AppLocalized("Sign In Again")), icon: .key, fillsWidth: false) {
                         oauthStartSignIn(instance)
                     }
-                    .font(PsycheTypography.labelMedium)
-                    .buttonStyle(PsychePrimaryCapsuleButtonStyle())
                 }
                 if isAuth {
                     if (automaticAvailable && !needsReauth) || hasManualToken {
@@ -664,11 +653,9 @@ struct ProviderInstanceDetailView: View {
                         .controlSize(.small)
                     }
                 } else if automaticAvailable {
-                    Button(oauthSignInLabel(instance)) {
+                    PsycheActionButton(Text(oauthSignInLabel(instance)), icon: .key, fillsWidth: false) {
                         oauthStartSignIn(instance)
                     }
-                    .font(PsycheTypography.labelMedium)
-                    .buttonStyle(PsychePrimaryCapsuleButtonStyle())
                 }
             }
         }
@@ -948,7 +935,7 @@ struct ProviderInstanceDetailView: View {
                             .foregroundStyle(PsycheColors.textSecondary)
                     }
                     Spacer()
-                    PsycheStatusPill("Configured", tone: .success, dotColor: PsycheColors.connectionReady)
+                    PsycheStatusBadge(title: Text("Configured"), tone: .success)
                 }
                 .settingsListCardRow()
 
@@ -995,20 +982,13 @@ struct ProviderInstanceDetailView: View {
         let entries = store.entries(for: instance.id)
 
         if entries.isEmpty {
-            VStack(spacing: PsycheSpacing.smPlus) {
-                Text("No models")
-                    .font(PsycheTypography.bodyMedium)
-                    .foregroundStyle(PsycheColors.textSecondary)
-                Button {
-                    showAddCustomModel = true
-                } label: {
-                    PsycheLabel("Add Custom Model", icon: .plusCircle)
-                        .font(PsycheTypography.labelLarge)
-                }
-                .buttonStyle(PsychePrimaryCapsuleButtonStyle())
+            PsycheEmptyState(
+                icon: .cpu,
+                title: Text("No models"),
+                actionTitle: Text("Add Custom Model")
+            ) {
+                showAddCustomModel = true
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, PsycheSpacing.sm)
             .settingsListCardRow()
         }
 
@@ -1037,42 +1017,30 @@ struct ProviderInstanceDetailView: View {
                         .foregroundStyle(PsycheColors.textTertiary)
                         .lineLimit(1)
                     if entry.isCustom {
-                        PsycheStatusPill("Custom", tone: .warning)
+                        PsycheStatusBadge(title: Text("Custom"), tone: .warning)
                     }
                     // [T-model-absence-grace] The provider stopped listing this
                     // model. The entry (and its overrides) is kept for the grace
                     // window, so say why it is greyed out instead of letting it
                     // look normal — or, as before, letting it silently vanish.
                     if entry.isUnavailableFromProvider {
-                        PsycheStatusPill("Not listed by provider", tone: .warning)
+                        PsycheStatusBadge(title: Text("Not listed by provider"), tone: .warning)
                     }
                 }
             }
             Spacer(minLength: PsycheSpacing.xs)
-            Button {
+            PsycheIconButton(icon: entry.isHidden ? .eyeSlash : .eye,
+                             label: entry.isHidden ? Text("Show") : Text("Hide"),
+                             emphasis: .plain, iconSize: PsycheIconMetrics.compact) {
                 var updated = entry
                 updated.isHidden = !entry.isHidden
                 store.updateEntry(updated)
-            } label: {
-                PsycheInlineIcon(entry.isHidden ? "eye.slash" : "eye", size: 12, relativeTo: .caption)
-                    .font(PsycheTypography.bodySmall)
-                    .foregroundStyle(entry.isHidden ? PsycheColors.iconTertiary : PsycheColors.iconSecondary)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(entry.isHidden ? AppLocalized("Show") : AppLocalized("Hide"))
 
-            Button {
+            PsycheIconButton(icon: .trash, label: Text("Delete"), emphasis: .destructive,
+                             side: PsycheControlHeight.sm, iconSize: PsycheIconMetrics.compact) {
                 pendingDeleteModelEntry = entry
-            } label: {
-                PsycheIconView(.trash, size: PsycheIconMetrics.compact)
-                    .foregroundStyle(PsycheColors.statusErrorText)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("Delete"))
 
             PsycheIconView(systemName: "chevron.right")
                 .foregroundStyle(PsycheColors.iconDisclosure)

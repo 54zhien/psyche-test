@@ -234,17 +234,9 @@ struct AlarmListView: View {
         NavigationStack {
             Group {
                 if vm.alarms.isEmpty && !vm.isLoading {
-                    VStack(spacing: PsycheSpacing.md) {
-                        PsycheIconView(systemName: "alarm", size: PsycheIconMetrics.emptyState)
-                            .foregroundStyle(PsycheColors.iconTertiary)
-                            .frame(width: PsycheSpacing.s64, height: PsycheSpacing.s64)
-                            .accessibilityHidden(true)
-                        Text("No Alarms")
-                            .font(PsycheTypography.titleLarge)
-                            .foregroundStyle(PsycheColors.textSecondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(PsycheSettingsCanvas())
+                    PsycheEmptyState(icon: .alarm, title: Text("No Alarms"))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(PsycheSettingsCanvas())
                 } else {
                     List {
                         let sections = vm.groupedByWeek
@@ -308,7 +300,7 @@ private struct AlarmRowView: View {
         HStack(spacing: PsycheSpacing.md) {
             VStack(alignment: .leading, spacing: PsycheSpacing.xxs) {
                 Text(alarm.displayTime)
-                    .font(.system(size: 34, weight: .thin, design: .default))
+                    .font(PsycheTypography.display.weight(.ultraLight))
                     .monospacedDigit()
                     .foregroundStyle(PsycheColors.textPrimary)
                 if !alarm.label.isEmpty {
@@ -340,17 +332,17 @@ private struct AlarmRowView: View {
         switch alarm.state {
         case "alerting":
             if #available(iOS 17.0, *) {
-                PsycheIconView(systemName: "bell.fill", size: 16)
+                PsycheIconView(systemName: "bell.fill", size: PsycheIconMetrics.inline)
                     .foregroundStyle(PsycheColors.statusWarningText)
                     .symbolEffect(.pulse, isActive: !reduceMotion)
                     .accessibilityHidden(true)
             } else {
-                PsycheIconView(systemName: "bell.fill", size: 16)
+                PsycheIconView(systemName: "bell.fill", size: PsycheIconMetrics.inline)
                     .foregroundStyle(PsycheColors.statusWarningText)
                     .accessibilityHidden(true)
             }
         case "countdown":
-            PsycheIconView(systemName: "timer", size: 16)
+            PsycheIconView(systemName: "timer", size: PsycheIconMetrics.inline)
                 .foregroundStyle(PsycheColors.textAccent)
                 .accessibilityHidden(true)
         default:

@@ -777,17 +777,17 @@ struct AIChatView: View {
             bodyBase
         // Only the canvas extends through the keyboard. Keep keyboard
         // avoidance on the transcript and composer, just like room chat.
-        .background(ChatColors.background.ignoresSafeArea())
+        .background(PsycheColors.bgCanvas.ignoresSafeArea())
         .onDrop(of: [.image, .movie, .fileURL, .data], isTargeted: $isDropTargeted) { providers in
             handleDropProviders(providers)
             return true
         }
         .overlay {
             if isDropTargeted {
-                RoundedRectangle(cornerRadius: 16)
-                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [8]))
-                    .background(Color.accentColor.opacity(0.08).clipShape(RoundedRectangle(cornerRadius: 16)))
-                    .padding(8)
+                let shape = RoundedRectangle(cornerRadius: PsycheRadius.surface, style: .continuous)
+                shape.strokeBorder(PsycheColors.messageHighlight, style: StrokeStyle(lineWidth: 2, dash: [8]))
+                    .background(PsycheColors.glassButtonGold.opacity(0.08), in: shape)
+                    .padding(PsycheSpacing.sm)
                     .allowsHitTesting(false)
             }
         }
@@ -843,12 +843,12 @@ struct AIChatView: View {
         .overlay(alignment: .top) {
             if let msg = forcePullToast {
                 Text(msg)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(Color.accentColor, in: Capsule())
-                    .padding(.top, 8)
+                    .font(PsycheTypography.bodyMedium.weight(.medium))
+                    .foregroundStyle(PsycheColors.interactivePrimaryLabel)
+                    .padding(.horizontal, PsycheSpacing.lg)
+                    .padding(.vertical, PsycheSpacing.smPlus)
+                    .background(PsycheColors.interactivePrimaryBg, in: Capsule())
+                    .padding(.top, PsycheSpacing.sm)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }

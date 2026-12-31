@@ -603,14 +603,14 @@ final class ImageAttachment: NSTextAttachment, @unchecked Sendable {
         shadowView.layer.shadowOpacity = 0.15
         shadowView.layer.shadowRadius = 4
         shadowView.layer.shadowOffset = CGSize(width: 0, height: 2)
-        shadowView.layer.shadowPath = UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: imgWidth, height: h), cornerRadius: 8).cgPath
+        shadowView.layer.shadowPath = UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: imgWidth, height: h), cornerRadius: PsycheRadius.md).cgPath
 
         // Image view — clipped to rounded corners, black background for transparent/white images
         let imageView = UIImageView(image: img)
         imageView.contentMode = .scaleAspectFit
         imageView.backgroundColor = .black
         imageView.frame = shadowView.bounds
-        imageView.layer.cornerRadius = 8
+        imageView.layer.cornerRadius = PsycheRadius.md
         imageView.clipsToBounds = true
         imageView.isUserInteractionEnabled = true
 
@@ -631,8 +631,8 @@ final class ImageAttachment: NSTextAttachment, @unchecked Sendable {
         let container = UIView(frame: CGRect(x: 0, y: 0, width: width, height: h))
 
         let bg = UIView(frame: CGRect(x: 0, y: 0, width: min(width, 400), height: h))
-        bg.backgroundColor = .secondarySystemBackground
-        bg.layer.cornerRadius = 8
+        bg.backgroundColor = PsycheUIColors.bgSecondary
+        bg.layer.cornerRadius = PsycheRadius.md
         bg.clipsToBounds = true
         container.addSubview(bg)
 
@@ -652,7 +652,7 @@ final class ImageAttachment: NSTextAttachment, @unchecked Sendable {
             return container
         }
         let icon = UIImageView(image: PsycheIcon.uiImage(for: "photo", pointSize: 32))
-        icon.tintColor = .tertiaryLabel
+        icon.tintColor = PsycheUIColors.textTertiary
         icon.sizeToFit()
         icon.center = CGPoint(x: bg.bounds.midX, y: bg.bounds.midY - 12)
         bg.addSubview(icon)
@@ -664,8 +664,8 @@ final class ImageAttachment: NSTextAttachment, @unchecked Sendable {
         } else {
             label.text = filename
         }
-        label.font = .systemFont(ofSize: 12)
-        label.textColor = .secondaryLabel
+        label.font = .preferredFont(forTextStyle: .caption1)
+        label.textColor = PsycheUIColors.textSecondary
         label.textAlignment = .center
         label.frame = CGRect(x: 8, y: icon.frame.maxY + 8, width: bg.bounds.width - 16, height: 16)
         bg.addSubview(label)

@@ -78,9 +78,9 @@ struct MusicStatus: View {
     @ObservedObject var state: MusicReviewState
     var body: some View {
         if state.busy {
-            HStack(spacing: 12) {
+            HStack(spacing: PsycheSpacing.md) {
                 ProgressView()
-                Text(state.progress ?? AppLocalized("Checking Apple Music…")).font(.subheadline)
+                Text(state.progress ?? AppLocalized("Checking Apple Music…")).font(PsycheTypography.bodyMedium)
                 Spacer()
             }.libraryCard()
         } else if let message = state.message {
@@ -100,29 +100,29 @@ struct MusicNavigationRow: View {
     var selection: Bool? = nil
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: PsycheSpacing.md) {
             if let artwork {
                 ArtworkImage(artwork, width: 44, height: 44)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: PsycheRadius.control, style: .continuous))
             } else {
                 Image(systemName: icon)
-                    .font(.system(size: 18, weight: .medium))
+                    .font(PsycheTypography.bodyLarge.weight(.medium))
                     .frame(width: 44, height: 44)
-                    .background(PsycheSettingsPalette.recess, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(PsycheColors.bgRecess, in: RoundedRectangle(cornerRadius: PsycheRadius.control, style: .continuous))
             }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.body.weight(.medium)).lineLimit(2)
+            VStack(alignment: .leading, spacing: PsycheSpacing.glassRim) {
+                Text(title).font(PsycheTypography.bodyLarge.weight(.medium)).lineLimit(2)
                 if !detail.isEmpty {
-                    Text(detail).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                    Text(detail).font(PsycheTypography.sectionHeader).foregroundStyle(PsycheColors.textSecondary).lineLimit(2)
                 }
             }.multilineTextAlignment(.leading)
             Spacer(minLength: 0)
             if let selection {
                 Image(systemName: selection ? "checkmark.circle.fill" : "circle")
-                    .font(.title2)
-                    .foregroundStyle(selection ? Color(uiColor: PsycheUIColors.messageHighlight) : Color.secondary)
+                    .font(PsycheTypography.headlineSmall.weight(.regular))
+                    .foregroundStyle(selection ? PsycheColors.messageHighlight : PsycheColors.textSecondary)
             } else {
-                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+                Image(systemName: "chevron.right").font(PsycheTypography.captionBold).foregroundStyle(PsycheColors.textTertiary)
             }
         }
         .padding(.vertical, 7)
@@ -136,20 +136,7 @@ struct MusicQueryField: View {
     @Binding var query: String
     var submit: (() -> Void)?
     var body: some View {
-        HStack(spacing: 9) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField(AppLocalized("Search"), text: $query)
-                .autocorrectionDisabled().submitLabel(.search).onSubmit { submit?() }
-            if !query.isEmpty {
-                Button { query = "" } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                        .frame(width: 36, height: 42)
-                }.accessibilityLabel(AppLocalized("Clear"))
-            }
-        }
-        .padding(.leading, 16).padding(.trailing, 6)
-        .frame(minHeight: 46)
-        .floatingGlassControl(in: Capsule(), interactive: false)
+        PsycheSearchField(query: $query, prompt: Text(AppLocalized("Search")), floating: true, onCommit: submit)
     }
 }
 

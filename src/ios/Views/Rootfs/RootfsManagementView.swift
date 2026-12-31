@@ -3,7 +3,6 @@ import SwiftUI
 struct RootfsManagementView: View {
     @StateObject private var viewModel = RootfsManagementViewModel()
     @State private var showFileBrowser = false
-    @Environment(\.isPsycheSettings) private var isSettings
 
     var body: some View {
         PsycheSettingsScrollPage {
@@ -18,16 +17,15 @@ struct RootfsManagementView: View {
                         .font(PsycheTypography.bodyLarge)
                         .foregroundStyle(PsycheColors.textPrimary)
                     Spacer()
-                    PsycheStatusPill(
-                        viewModel.isInstalled ? "Installed" : "Not Installed",
+                    PsycheStatusBadge(
+                        title: Text(viewModel.isInstalled ? "Installed" : "Not Installed"),
                         tone: viewModel.isInstalled ? .success : .error,
-                        dotColor: viewModel.isInstalled ? PsycheColors.connectionReady : nil
                     )
                 }
                 .settingsCardRow()
 
                 if viewModel.isInstalled {
-                    if isSettings { PsycheSettingsDivider() }
+                    PsycheSettingsDivider()
                     HStack {
                         Text("Size")
                             .font(PsycheTypography.bodyLarge)
@@ -45,7 +43,7 @@ struct RootfsManagementView: View {
                     }
                     .settingsCardRow()
 
-                    if isSettings { PsycheSettingsDivider() }
+                    PsycheSettingsDivider()
                     HStack {
                         Text("Path")
                             .font(PsycheTypography.bodyLarge)
@@ -112,7 +110,7 @@ struct RootfsManagementView: View {
                     .buttonStyle(PsychePressableButtonStyle())
                     .disabled(viewModel.isProcessing)
 
-                    if isSettings { PsycheSettingsDivider(leadingInset: PsycheMetrics.Settings.iconSize + PsycheSpacing.md) }
+                    PsycheSettingsDivider(leadingInset: PsycheMetrics.Settings.iconSize + PsycheSpacing.md)
                     Button(action: { viewModel.showResetWithBackupConfirmation = true }) {
                         HStack(spacing: PsycheSpacing.md) {
                             SettingsLeadingIcon(systemImage: "archivebox.fill")
@@ -127,7 +125,7 @@ struct RootfsManagementView: View {
                 }
 
                 if viewModel.hasBackup {
-                    if isSettings { PsycheSettingsDivider(leadingInset: PsycheMetrics.Settings.iconSize + PsycheSpacing.md) }
+                    PsycheSettingsDivider(leadingInset: PsycheMetrics.Settings.iconSize + PsycheSpacing.md)
                     Button(action: { viewModel.restoreBackup() }) {
                         HStack(spacing: PsycheSpacing.md) {
                             SettingsLeadingIcon(systemImage: "arrow.up.circle.fill")
@@ -326,7 +324,6 @@ class RootfsManagementViewModel: ObservableObject {
 struct ContainerNetworkSection: View {
     @AppStorage(ContainerDnsSettings.modeKey) private var modeRaw = ContainerDnsSettings.Mode.auto.rawValue
     @AppStorage(ContainerDnsSettings.serversKey) private var savedServers = ""
-    @Environment(\.isPsycheSettings) private var isSettings
     @State private var draft = ""
     @State private var inUse: [String] = []
 
@@ -345,7 +342,7 @@ struct ContainerNetworkSection: View {
             .foregroundStyle(PsycheColors.textPrimary)
             .settingsCardRow()
             if mode == .custom {
-                if isSettings { PsycheSettingsDivider() }
+                PsycheSettingsDivider()
                 TextField("One IPv4 or IPv6 address per line", text: $draft, axis: .vertical)
                     .lineLimit(1...6)
                     .font(PsycheTypography.bodyLarge)
@@ -364,7 +361,7 @@ struct ContainerNetworkSection: View {
                         .foregroundStyle(PsycheColors.statusWarningText)
                         .settingsFooter()
                 }
-                if isSettings { PsycheSettingsDivider() }
+                PsycheSettingsDivider()
                 Button(action: save) {
                     Text("Save DNS Servers")
                         .foregroundStyle(PsycheColors.textAccent)
@@ -374,7 +371,7 @@ struct ContainerNetworkSection: View {
                 .disabled(!parsed.invalid.isEmpty || parsed.servers.isEmpty || !draftChanged)
             }
             if !inUse.isEmpty {
-                if isSettings { PsycheSettingsDivider() }
+                PsycheSettingsDivider()
                 LabeledContent("In Use") {
                     Text(verbatim: inUse.joined(separator: "\n"))
                         .monospacedDigit()

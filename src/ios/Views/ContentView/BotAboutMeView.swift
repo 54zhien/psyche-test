@@ -25,10 +25,7 @@ struct BotAboutMeView: View {
             List {
                 if let errorMessage {
                     Section {
-                        Text(verbatim: errorMessage)
-                            .font(PsycheTypography.bodySmall)
-                            .foregroundStyle(PsycheColors.statusErrorText)
-                            .fixedSize(horizontal: false, vertical: true)
+                        PsycheNotice(title: Text(verbatim: errorMessage), tone: .error)
                     }
                     .settingsOutlinedListRows()
                 }

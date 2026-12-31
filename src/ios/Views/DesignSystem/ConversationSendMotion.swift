@@ -133,7 +133,7 @@ private final class FlyingTile: UIView {
             badge.image = badge.image?.withRenderingMode(.alwaysTemplate)
             badge.tintColor = .white
             badge.contentMode = .center
-            badge.backgroundColor = UIColor.black.withAlphaComponent(0.5)
+            badge.backgroundColor = PsycheUIColors.mediaBadgeScrim
             badge.layer.cornerRadius = 10
             badge.clipsToBounds = true
             addSubview(badge)

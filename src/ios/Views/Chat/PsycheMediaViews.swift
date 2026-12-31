@@ -349,7 +349,7 @@ struct AttachmentMediaTile: View {
     let fingerprint: String
     let side: CGFloat
     let video: Bool
-    var radius: CGFloat = 8
+    var radius: CGFloat = PsycheRadius.md
     var showsPlay = true
     let resolve: () -> URL?
     @Environment(\.displayScale) private var scale
@@ -378,7 +378,7 @@ struct AttachmentMediaTile: View {
                 PsycheIconView(.play, size: 11)
                     .foregroundStyle(.white)
                     .frame(width: 20, height: 20)
-                    .background(.black.opacity(0.5), in: Circle())
+                    .background(Color(uiColor: PsycheUIColors.mediaBadgeScrim), in: Circle())
                     .padding(4)
             }
         }
@@ -413,8 +413,8 @@ struct UserMediaAttachmentTile: View {
                 return resolvePsycheFileURLCached(url: url)
             }
             .overlay {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: PsycheRadius.md, style: .continuous)
+                    .strokeBorder(PsycheColors.hairline, lineWidth: 0.5)
             }
             .shadow(color: .black.opacity(0.08), radius: 2, x: 0, y: 1)
         }
@@ -958,7 +958,7 @@ struct PsycheImageFilePreviewView: View {
                 Button { dismiss() } label: {
                     PsycheIconView(systemName: "xmark")
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(ChatColors.primaryText)
+                        .foregroundStyle(PsycheColors.textPrimary)
                         .frame(width: 44, height: 44)
                         .contentShape(Circle())
                         .modifier(PsycheFloatingGlassSurface(shape: Circle()))
@@ -1035,7 +1035,7 @@ struct PsycheTextPreviewView: View {
     var body: some View {
         NavigationView {
             ZStack {
-                ChatColors.secondaryBg.ignoresSafeArea()
+                PsycheColors.bgSecondary.ignoresSafeArea()
                 if isLoading {
                     ProgressView()
                 } else {
@@ -1047,7 +1047,7 @@ struct PsycheTextPreviewView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: {
                         PsycheIconView(systemName: "xmark.circle.fill")
-                            .foregroundStyle(ChatColors.secondaryText)
+                            .foregroundStyle(PsycheColors.textSecondary)
                     }
                 }
                 ToolbarItem(placement: .principal) {
@@ -1152,7 +1152,7 @@ struct PsycheMarkdownPreviewView: View {
     var body: some View {
         NavigationView {
             ZStack {
-                ChatColors.background.ignoresSafeArea()
+                PsycheColors.bgCanvas.ignoresSafeArea()
                 if isLoading {
                     ProgressView()
                 } else {
@@ -1170,7 +1170,7 @@ struct PsycheMarkdownPreviewView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: {
                         PsycheIconView(systemName: "xmark.circle.fill")
-                            .foregroundStyle(ChatColors.secondaryText)
+                            .foregroundStyle(PsycheColors.textSecondary)
                     }
                 }
                 ToolbarItem(placement: .principal) {
@@ -1253,7 +1253,7 @@ struct PsycheHTMLPreviewView: View {
                     ToolbarItem(placement: .cancellationAction) {
                         Button { dismiss() } label: {
                             PsycheIconView(systemName: "xmark.circle.fill")
-                                .foregroundStyle(ChatColors.secondaryText)
+                                .foregroundStyle(PsycheColors.textSecondary)
                         }
                     }
                     ToolbarItem(placement: .principal) {

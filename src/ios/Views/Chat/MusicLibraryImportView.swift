@@ -361,7 +361,7 @@ struct MusicLibraryImportView: View {
                 } label: {
                     Image(systemName: row.selected ? "checkmark.circle.fill" : "circle")
                         .font(.title2)
-                        .foregroundStyle(row.selected ? Color(uiColor: PsycheUIColors.messageHighlight) : Color.secondary)
+                        .foregroundStyle(row.selected ? PsycheColors.messageHighlight : PsycheColors.textSecondary)
                         .frame(width: 34, height: 44)
                 }
                 .disabled(!row.isAvailable)
@@ -465,7 +465,7 @@ struct MusicMatchTitle: View {
         HStack(spacing: 11) {
             if let art = song.artwork {
                 ArtworkImage(art, width: 48, height: 48)
-                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: PsycheRadius.md, style: .continuous))
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(song.title).font(.body.weight(.medium)).lineLimit(2)
